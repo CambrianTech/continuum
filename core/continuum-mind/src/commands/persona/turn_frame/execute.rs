@@ -290,7 +290,7 @@ fn settle_step_to_json(
     use crate::cognition::act_observe::SettleStep;
     let mut base = match step {
         SettleStep::Spoke(text) => serde_json::json!({ "outcome": "spoke", "text": text }),
-        SettleStep::Acted { calls, intent } => serde_json::json!({
+        SettleStep::Acted { calls, intent, .. } => serde_json::json!({
             "outcome": "acted", "intent": intent, "calls": calls.len(),
         }),
         SettleStep::WouldAct { calls, intent, .. } => serde_json::json!({
@@ -305,6 +305,9 @@ fn settle_step_to_json(
         } => match &error.cause {
             crate::cognition::workspace::CapacityCause::NoPlace { bytes } => serde_json::json!({
                 "outcome": "capacityRefused", "noPlaceBytes": bytes, "replayInput": replay_input,
+            }),
+            crate::cognition::workspace::CapacityCause::Genes(why) => serde_json::json!({
+                "outcome": "capacityRefused", "genesUnread": why.to_string(), "replayInput": replay_input,
             }),
             crate::cognition::workspace::CapacityCause::Window(tokens) => serde_json::json!({
                 "outcome": "capacityRefused", "requiredTokens": tokens.required_tokens,

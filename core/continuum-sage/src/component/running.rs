@@ -17,6 +17,21 @@ impl<P: Component> Clone for Teller<P> {
 }
 
 impl<P: Component> Teller<P> {
+    /// Submit once from a synchronous owner. Keep the original act on
+    /// backpressure, including any leases and reply channels it carries.
+    pub fn try_tell(&self, input: P::Input) -> Result<(), continuum_flow::PushError<P::Input>> {
+        use continuum_flow::PushError;
+        let act = |delivery: Delivered<P::Input>| match delivery.what {
+            super::delivered::What::Input(input) => input,
+            super::delivered::What::Rest => unreachable!("only an act was submitted"),
+        };
+        match self.input.push(Delivered::act(input)) {
+            Ok(_) => Ok(()),
+            Err(PushError::Full(d)) => Err(PushError::Full(act(d))),
+            Err(PushError::Stopped(d)) => Err(PushError::Stopped(act(d))),
+        }
+    }
+
     /// A sayer of its own for a thread that must never wait.
     pub fn sayer(&self) -> Sayer<P> {
         Sayer { out: Outbox::new(self.input.clone()) }

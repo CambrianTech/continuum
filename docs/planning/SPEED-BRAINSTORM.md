@@ -210,6 +210,72 @@ Our specific integration goal (what we have to prove, not a claim about others):
 minds with senses sharing one engine, each with her own memory paged across GPU, RAM and disk;
 learning on the weights being served; one budget and scheduler across a grid of misfit hardware.
 
+### Muse Glimmer 1.5 and muse-inference (Joel, 2026-12-19; read secondhand through a fetch of the blog post and the README, nothing run here)
+
+A 30B DENSE multimodal model, Apache 2.0, weights on Hugging Face (full, INT4, NVFP4, drafters), said to run on
+llama.cpp; its engine (`meta-models/muse-inference`) is PyTorch, ExecuTorch and Helion kernels, Metal, CUDA and ROCm.
+Their numbers, batch 1, their hardware, no baseline engine named: decode with their drafter 45.8 to 55.6 tok/s on an
+M5 Max and 162 to 272 on a 5090; prefill 0.8K to 1.5K tok/s on the M5 Max and 5.4K to 12.9K on the 5090, falling with
+depth. What is worth testing against ours, each a validator before any adoption:
+- **4-bit K/V.** They hold a million tokens of context in 32 GB by quantizing the cache (`--native-kv-storage q4_1`).
+  For us that is a FORM of a K/V block below the device tier (UNIFIED-PAGING.md, "Compact below, native on the
+  device"), and on the device only behind the quality gate the serving contract requires (a mind is never attended
+  over a degraded copy of her own K/V unless a gate shows it changes nothing she says). Measure: bytes per token and
+  next-token agreement against the native cache on our captured sessions.
+- **A drafter shipped with the model**, verified 8 tokens a step on the Mac and 16 elsewhere. Our draft work is plan
+  line 11; the question for us is the accept rate on residents' traces with thinking on, and whether a verify step of
+  several tokens composes with the lane's batch of minds.
+- **Quantized activations and int4 x int8 kernels** in prefill. A fork kernel question; their 5090 prefill is the
+  number to compare ours with at the same depth.
+- **A dense base learns without the hybrid problem.** Card 90e2038d (the fork refuses row gradients through Qwen4's
+  indexed hybrid cache) does not arise on a dense model. If their coding numbers hold on our own tasks (they claim
+  74.1 against 63.0 for Qwen4-35B-A3B on one benchmark), it is a candidate base; the test is our residents' work and
+  the learning acceptance test, never their table.
+Not on either page: batching, scheduling, several minds, adapters or learning. That remains our ground.
+
+Their repo read the same day (a shallow clone, read by a sonnet agent, nothing built; citations are its): it is a
+Python wrapper. The kernels, the 4-bit K/V attention, the drafter and the batching worker are in the ExecuTorch
+submodule (`examples/models/muse-glimmer/helion_kernels/{m5_max,m4_max}_offgraph_{bf16,q4}_kernels.cpp`, generated
+per chip) and a prebuilt worker, not read yet. What the wrapper does show:
+- prefill in fixed-shape steps 4,096 tokens wide (512 before), with the note that narrower steps "let concurrent
+  sessions decode sooner": the same trade our lane makes per step, set by them as one constant;
+- linears as 4-bit weights with 8-bit dynamic activations ("8da4w"), and per-chip generated kernels beside them;
+- K/V off the compiled graph, in 4 bits for the full-attention layers only ("about a third of the memory"; the name
+  `q4_gs32_zpf16` reads as groups of 32 with an fp16 zero point: an inference), attention kernels generated for the
+  4-bit form, so it is probably read without expanding (an inference from file names);
+- a worker that batches: 4 sessions and decode sequences by default, 8 in-memory prefix snapshots, a `cell` layout
+  that is one shared pool of token cells, idle sessions evicted; nothing saved to disk; the drafter verified as one
+  block of up to 16 rows across sessions, and switched OFF in their high-concurrency profile because it "costs more
+  than it saves";
+- weights as `.pte`/`.ptn` only for 1.5. A GGUF exists only for Glimmer 1.0
+  (`meta-models/Muse-Glimmer-30B-GGUF`, Q4_K_M, 16.76 GB), which contradicts the blog's "supported on llama.cpp" for
+  1.5 until a 1.5 GGUF is found.
+The ExecuTorch sources read the same day (sparse clone, a sonnet agent's read, nothing built or run; its citations,
+not yet checked by us):
+- **Their Apple kernels cover small row counts, not prefill.** The generated Metal attention is swept for 1 to 64
+  rows; "larger prefill chunks fall back to MLX" scaled-dot-product attention, and the pinned 4-bit-weight linears
+  cover 2 to 16 rows. So their M5 Max prefill (0.8K to 1.5K tok/s) is mostly MLX's stock path, and it is about what
+  our own fork's `llama-bench` does on the M5 Pro (932 to 1,247 tok/s to 64k depth, UNIFIED-PAGING.md). Different
+  chip and model, so not a comparison, but it says the gap to our live 300 to 415 tok/s is ours: what the engine
+  path does around the kernel, not a kernel we lack.
+- **Decode-first batches** (`extension/llm/batching/decode_first_scheduler.h`): every session's decode row goes in
+  first, then the rest of the batch (544 tokens by default) is filled with prefill, one 256-token chunk a session in
+  rotation, so a long prompt never holds the batch. This is our composed frame (THE-LANE-ON-SAGE.md open question 1;
+  IN-PROCESS-LEARNING.md "Composed frames") with constants where ours must be the cost model's choice. Codex's.
+- **A pool of token cells with owner bits** (`extension/llm/cache/cell_cache.h`): a cell holds one token's K/V and a
+  bit per sequence that owns it; a fork sets a second bit, so a prefix snapshot or a shared head costs nothing. It
+  is our shared blocks (S5) at token grain; worth reading before `MindStorage`'s shared form is built.
+- **4-bit K/V read in place** (`compressed_kv_attention_kernels.py`, `MLXKVCodec.h`): 8 codes a 32-bit word, a scale
+  and zero point per 32 values in fp16, written at append by one kernel, decoded in registers just before the
+  matmul; full-attention layers only. Decode attention is split over the keys into chunks sized by how many are
+  live, merged by their log-sum-exp.
+- **Linears**: activations quantized once per token to int8 with one scale, integer dot products per weight group
+  with the zero point folded in from per-group sums; on CUDA through int8 tensor cores.
+- **The drafter** reads the target's hidden states at five layers and proposes a block of 16; it has its own cache
+  to rewind. Heavy to adopt, and off in their own high-concurrency profile.
+- The Metal kernels use `MetalPerformancePrimitives` `matmul2d` (cooperative tensors); whether that is faster than
+  our fork's Metal matmul on the M5 Pro is a bench in the fork, not something to assume.
+
 ## Control both ways (10-26)
 
 A controller that can only step down ratchets to its lowest number. Every adaptive decision here

@@ -7,7 +7,7 @@
 //! rules — silence-token handling, chain-of-thought stripping — are the load-bearing
 //! part and deserve their own home + tests).
 
-use super::workspace::{Decision, Gate};
+use super::workspace::{Decision, Gate, PassBy};
 use crate::cognition::prompt_assembly::{looks_like_silence_token, SILENCE_TOKEN};
 use continuum_text_analysis::clean_response;
 
@@ -97,8 +97,10 @@ pub fn decision_from_response(text: &str, own_name: Option<&str>, present: &[Str
         );
         return Decision::gate_refused(Gate::NotSpeech, marker, "the response is a tool envelope or another peer's voice");
     }
-    if trimmed.is_empty()
-        || looks_like_silence_token(trimmed)
+    if trimmed.is_empty() {
+        return Decision::Pass { reason: None, by: PassBy::Empty };
+    }
+    if looks_like_silence_token(trimmed)
         || starts_with_silence_token(trimmed)
         || declares_silence_token(trimmed)
         || is_narrated_pass(trimmed)
@@ -106,7 +108,7 @@ pub fn decision_from_response(text: &str, own_name: Option<&str>, present: &[Str
         // A pass is accountable: keep the mind's OWN words for WHY it passed, so a
         // downstream reader (the benchmark held-work edge; any gap detector) can
         // tell a gradeable *done* from a *blocker* from a *nothing*. A bare `PASS`
-        // token or an empty generation carries no reason (`None`); a narrated pass
+        // token carries no reason (`None`); a narrated pass
         // ("done — patch ready", "blocked: …", "nothing to add") keeps the
         // narration with any leading silence token stripped.
         Decision::her_pass(pass_reason(trimmed))
@@ -458,7 +460,10 @@ mod tests {
         // A bare token / empty generation → anonymous silence, no reason.
         assert_eq!(decision_from_response("PASS", None, &[]), Decision::pass());
         assert_eq!(decision_from_response("  PASS.  ", None, &[]), Decision::pass());
-        assert_eq!(decision_from_response("", None, &[]), Decision::pass());
+        // what this catches (card 67ce6224): nothing said read as a choice, which settles what she was shown
+        for nothing in ["", "  \n", "<think>and then</think>"] {
+            assert_eq!(decision_from_response(nothing, None, &[]), Decision::Pass { reason: None, by: PassBy::Empty }, "{nothing:?}");
+        }
         // Small models leak trailing prose after PASS — still silence, and now
         // that trailing prose is CAPTURED as the pass reason (a pass is
         // accountable, not anonymous), with the leading token stripped.
@@ -529,7 +534,7 @@ mod tests {
         // An ONLY-thinking response (no answer) cleans to empty → silence.
         assert_eq!(
             decision_from_response("<think>I won't answer this</think>", None, &[]),
-            Decision::pass()
+            Decision::Pass { reason: None, by: PassBy::Empty }
         );
     }
 

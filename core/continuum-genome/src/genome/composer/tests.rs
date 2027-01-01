@@ -55,6 +55,21 @@ fn scale(sel: &Selection, name: &str) -> f64 {
     sel.phenotype.scale_of(&format!("/genes/{name}.gguf"))
 }
 
+// what this catches (the 5090, 2026-12-28 11:14Z, card ae4df23c): a gene signed by one text, its edge rounded just above 1,
+// running at full depth on a turn it has nothing to do with: three of Sahar's ran at similarity 0.216 to 0.309.
+#[test]
+fn a_gene_whose_edge_rounds_past_one_stays_off_far_from_it() {
+    for edge in [1.0, 1.0 + f32::EPSILON] {
+        let one_text = signature([1.0, 0.0, 0.0], Some(edge));
+        let far = pick([0.3, 1.0, 0.0], &[("one-text", Some(&one_text))], &[]);
+        assert!(far.phenotype.genes.is_empty(), "edge {edge}: {:?}", far.considered);
+        assert_eq!((depth(0.309, edge), depth(edge, edge)), (0.0, 0.0));
+    }
+    assert_eq!(depth(1.0 + f32::EPSILON, 1.0), 1.0);
+    assert_eq!((depth(0.4, 0.5), depth(0.75, 0.5), depth(1.0, 0.5)), (0.0, 0.5, 1.0), "and the rest is as it was");
+    assert_eq!((depth(f32::NAN, 0.5), depth(0.75, f32::NAN)), (0.0, 0.0), "what is not a number is inside nothing");
+}
+
 // what this catches (the M5, 2026-11-29 17:39:05, Cormac's ask): the embedder failed (its VRAM
 // lease refused) and returned an empty vector; read as a perception, every gene ran unrouted at
 // 1.0, a new signature, and her whole context re-prefilled. A failed embedding is no perception:
@@ -176,6 +191,18 @@ fn unroutable_genes_run_at_their_trained_scale_and_no_perception_keeps_the_genom
     let kept = select(None, &candidates, 1, &held(std::slice::from_ref(&before)));
     assert_eq!(kept.phenotype.genes, vec![before]);
     assert!(!kept.changed);
+}
+
+// what this catches (Codex on #6633): a turn with nothing said carrying the genes her last turn wore in another activity,
+// or one retired since, because the blocks it continues could not be matched whole.
+#[test]
+fn a_turn_with_nothing_said_keeps_its_own_blocks_genes_but_not_a_retired_one() {
+    let (here, there) = (signature([1.0, 0.0, 0.0], None), signature([0.0, 1.0, 0.0], None));
+    let runnable = [Candidate { gene: gene("here"), signature: Some(&here) }, Candidate { gene: gene("there"), signature: Some(&there) }];
+    let kept = |previous: &[ActiveAdapterRequest]| select(None, &runnable, 2, &held(previous)).phenotype.genes;
+    assert_eq!(kept(&[ran("here", 0.25), ran("retired", 0.5)]), [ran("here", 0.25)], "at the scale her blocks hold it, and the retired one is gone");
+    assert_eq!(kept(&[ran("there", 0.5)]), [ran("there", 0.5)], "another activity's blocks keep their own");
+    assert!(kept(&[]).is_empty(), "blocks that hold none: nothing said gives her none back");
 }
 
 // what this catches: an examiner's P ∖ g that moves the other genes (renormalized), which would

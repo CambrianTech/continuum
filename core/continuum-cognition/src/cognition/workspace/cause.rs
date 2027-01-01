@@ -60,7 +60,135 @@ impl Cause {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CameraCause {
+    Room(TurnSource),
+    Notice(uuid::Uuid),
+}
+
+impl CameraCause {
+    fn matches(self, turn: &BurstTurn) -> bool {
+        match self {
+            Self::Room(event) => !event.event.is_nil() && turn.source == Some(event) && turn.notice.is_none(),
+            Self::Notice(id) => !id.is_nil() && turn.voice == TurnVoice::Perception && turn.source.is_none() && turn.notice == Some(id),
+        }
+    }
+}
+
+/// A choice is owned by one incoming event. Frame leases are acquired
+/// later, by the scheduler, after fitting and admission.
+#[derive(Clone)]
+pub(super) struct CameraStimulus {
+    source: CameraCause,
+    selection: continuum_live::media::CameraSelection,
+}
+
+impl std::fmt::Debug for CameraStimulus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CameraStimulus").field("source", &self.source).finish_non_exhaustive()
+    }
+}
+
 impl Burst {
+    /// A selected live observation fixes the activity across fits and tool
+    /// continuations, even once consumed. The checkout remains in her hands.
+    /// A wake alone has no such authority. Dispatch still checks the grant.
+    pub(crate) fn observing_in(&self, viewer: Uuid) -> Option<Uuid> {
+        let camera = self.camera.as_ref()?;
+        let room = self.room.as_uuid();
+        camera.selection.belongs_to(viewer, room).then_some(room)
+    }
+
+    /// Keep an outstanding fit intact through retries, including silent ones.
+    pub(crate) fn can_refresh_view(&self) -> bool {
+        self.camera.as_ref().is_none_or(|c| c.selection.pending().is_none())
+    }
+
+    /// A continuation has one visual placement. Keep a fresh camera offer in
+    /// Senses while the active tool batch occupies it, even for additional frames.
+    pub(crate) fn can_refresh_after_action(&self, memory: &crate::cognition::working_memory::WorkingMemory) -> bool {
+        self.can_refresh_view() && !matches!(memory.active_images(|images| images.next().is_some()), Some((_, true)))
+    }
+
+    /// An unread selection must still have every opening it was assembled with.
+    /// A completed look never prevents a later thought from being retried.
+    pub(crate) fn lost_opening(&self) -> bool {
+        self.camera.as_ref().and_then(|c| c.selection.pending())
+            .is_some_and(|selection| selection.camera().views().iter().any(|view| !view.opening_live()))
+    }
+
+    /// Only a newly admitted line in this activity can be the speaker.
+    pub(crate) fn fresh_view_source(&self, start: usize) -> Option<TurnSource> {
+        let room = self.room.as_uuid();
+        let line = self.room_updates.get(start..)?.iter().rev()
+            .find(|line| line.room_id == room && line.work.is_none() && !line.event_id.is_nil())?;
+        Some(TurnSource { room, event: line.event_id, lamport: line.lamport })
+    }
+
+    /// Keep the speaker as the required Ask. The camera notice is independent
+    /// evidence and never a second speaker or a replacement for the question.
+    pub fn attach_view(&mut self, source: TurnSource, views: continuum_live::media::NoticedViews) -> Result<(), continuum_engine::ai::inference_error::InferenceError> {
+        let (id, selection) = views.into_parts();
+        if !self.place_view_source(source, id) {
+            return Err(continuum_engine::ai::inference_error::InferenceError::Protocol(
+                "camera requires one identifiable incoming turn".into(),
+            ));
+        }
+        self.camera = Some(CameraStimulus { source: CameraCause::Room(source), selection });
+        Ok(())
+    }
+
+    // A consumed selection no longer owns the slot, whether the next line
+    // has already been attributed or is still in the room's update stream.
+    fn place_view_source(&mut self, source: TurnSource, id: Uuid) -> bool {
+        if !self.can_refresh_view() || source.room != self.room.as_uuid() || id.is_nil() || source.event.is_nil() {
+            return false;
+        }
+        if self.turns.iter().any(|turn| turn.source == Some(source)) {
+            return stimulus_position(&self.turns, Some(CameraCause::Room(source))).is_some();
+        }
+        let Some(line) = self.room_updates.iter().rev().find(|line| {
+            line.room_id == source.room && line.event_id == source.event && line.lamport == source.lamport && line.work.is_none()
+        }) else { return false };
+        self.turns.push(BurstTurn::attributed(false, line.peer_id.to_string(), line.render_content(), None).from_event(source));
+        true
+    }
+    /// A silent camera owns one perception slot across an ongoing act.
+    /// Only its provenance changes. Speech, causal root and rendered text stay put.
+    fn place_notice(&mut self, id: uuid::Uuid) -> bool {
+        if id.is_nil() || !self.can_refresh_view() {
+            return false;
+        }
+        let mut notices = self.turns.iter_mut().filter(|t| t.notice.is_some());
+        if let Some(turn) = notices.next() {
+            if notices.next().is_some() || turn.is_self || turn.voice != TurnVoice::Perception
+                || turn.source.is_some() || turn.notice == Some(id)
+            {
+                return false;
+            }
+            turn.notice = Some(id);
+        } else {
+            let turn = BurstTurn::noticed(id, "A view from your open camera.");
+            turn.write_line(&mut self.rendered);
+            self.turns.push(turn);
+        }
+        true
+    }
+
+    pub fn attach_notice(
+        &mut self,
+        views: continuum_live::media::NoticedViews,
+    ) -> Result<(), continuum_engine::ai::inference_error::InferenceError> {
+        let (id, selection) = views.into_parts();
+        if !self.place_notice(id) {
+            return Err(continuum_engine::ai::inference_error::InferenceError::Protocol(
+                "a burst needs one unambiguous camera stimulus".into(),
+            ));
+        }
+        self.camera = Some(CameraStimulus { source: CameraCause::Notice(id), selection });
+        Ok(())
+    }
+
     /// Assemble an attributed burst: a `[room {room}]` header followed by each
     /// turn rendered to its historical line format. The header is rendered INTO
     /// `rendered` (so `world_state` is byte-identical to the old
@@ -115,6 +243,7 @@ impl Burst {
             said: Arc::default(),
             hands: None,
             effects: None,
+            camera: None,
         }
     }
 
@@ -163,6 +292,7 @@ impl Burst {
             said: Arc::default(),
             hands: None,
             effects: None,
+            camera: None,
         }
     }
 }
@@ -187,6 +317,7 @@ impl From<String> for Burst {
             said: Arc::default(),
             hands: None,
             effects: None,
+            camera: None,
         }
     }
 }
@@ -318,12 +449,22 @@ impl TurnFraming {
     }
 }
 
+/// What is before her eyes in the room of a turn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InView {
+    #[default]
+    Nothing,
+    /// A live camera the look would show her now ([`crate::media::PerceptionBuffer::shows`]).
+    Camera,
+}
+
 /// The bounded global workspace: the consolidated world-state being reasoned
 /// over (channel/recipe-shaped — a text thread, a game space + player
 /// positions, an AR scene, a code diff) plus what won attention and is
 /// broadcast back to all faculties.
 #[derive(Debug, Clone)]
 pub struct Workspace {
+    camera: Option<CameraStimulus>,
     /// Additional room inputs; the active turn's room and task remain separate.
     pub room_updates: Arc<Vec<Arc<crate::cognition::conversation::IncomingMessage>>>,
     /// The consolidated burst / world-state at service time, as flat text — the
@@ -408,6 +549,9 @@ pub struct Workspace {
     /// what she can do follows her card's state (STATE-DRIVEN-SURFACE.md). Empty for a turn
     /// with no body and for a read that failed.
     pub held: Arc<super::HeldWork>,
+    /// What is before her eyes in this turn's room, read once by the cycle: a camera puts the look in her hands
+    /// ([`Self::moves`]).
+    pub in_view: InView,
     /// The persona's NOW at burst assembly (see [`Burst::now_ms`]) — rendered as a
     /// [now …] line in the system prompt so time is a fact she can perceive (#125).
     pub now_ms: Option<u64>,
@@ -427,7 +571,41 @@ pub struct Workspace {
     pub token_sink: Option<tokio::sync::mpsc::UnboundedSender<crate::ai::adapter::GenerationChunk>>,
 }
 
+fn stimulus_position(turns: &[BurstTurn], selected: Option<CameraCause>) -> Option<usize> {
+    let Some(source) = selected else {
+        return turns
+            .iter()
+            .rposition(|turn| !turn.is_self && turn.voice == TurnVoice::Speech);
+    };
+    // The fitted request needs one unambiguous source. A later speaker cannot
+    // inherit a view, and a perception can be selected in a silent room.
+    let mut matches = turns
+        .iter()
+        .enumerate()
+        .filter(|(_, turn)| source.matches(turn));
+    let (index, turn) = matches.next()?;
+    (!turn.is_self && matches.next().is_none()).then_some(index)
+}
+
+#[cfg(test)]
+mod stimulus_tests;
+
 impl Workspace {
+    pub(crate) fn stimulus_index(&self) -> Option<usize> {
+        stimulus_position(&self.turns, self.camera.as_ref().map(|camera| camera.source))
+    }
+
+    pub(crate) fn stimulus_camera(&self) -> Result<Option<&continuum_live::media::CameraSelection>, continuum_engine::ai::inference_error::InferenceError> {
+        let Some(camera) = &self.camera else { return Ok(None) };
+        let wrong_room = matches!(camera.source, CameraCause::Room(event) if event.room != self.room_id);
+        if self.stimulus_index().is_none() || wrong_room || self.room_id != self.activity_room_id {
+            return Err(continuum_engine::ai::inference_error::InferenceError::Protocol(
+                "camera selection no longer belongs to this stimulus".into(),
+            ));
+        }
+        Ok(camera.selection.pending())
+    }
+
     /// TEST-ONLY faculty-isolation shorthand. Production has no roomless
     /// workspaces (#425): the burst carries its [`ActivityRoom`](crate::identity::ActivityRoom)
     /// and [`from_burst`](Self::from_burst) is the one live constructor.
@@ -455,6 +633,7 @@ impl Workspace {
             world_state: burst.rendered,
             turns: burst.turns,
             room_updates: burst.room_updates,
+            camera: burst.camera,
             said: burst.said,
             room_id: burst.room.as_uuid(),
             activity_room_id: burst.room.as_uuid(),
@@ -466,6 +645,7 @@ impl Workspace {
             workspace_deliverable: false,
             room_affordances: Vec::new(),
             held: Arc::default(),
+            in_view: InView::Nothing,
             now_ms: burst_now,
             token_sink: None,
         }
@@ -514,6 +694,30 @@ impl Workspace {
     pub fn room_affordances(mut self, commands: Vec<String>) -> Self {
         self.room_affordances = commands;
         self
+    }
+
+    /// Say what is before her eyes in this turn's room (builder form; see [`in_view`](Self::in_view)).
+    pub fn in_view(mut self, in_view: InView) -> Self {
+        self.in_view = in_view;
+        self
+    }
+
+    /// The command names her state puts in her hands beside the room's declared set and her core hands: the moves of
+    /// the cards she holds, and the look while a camera is before her. They only add. Each once, in canonical order.
+    /// Her view names the look beside every face on a call, and she did not hold it (Sahar on the 5090, 2026-12-29:
+    /// asked four times what the camera showed, four tries, no verb to look with).
+    pub fn moves(&self) -> Vec<String> {
+        let mut moves = self.held.move_commands();
+        match self.in_view {
+            InView::Nothing => {}
+            InView::Camera => {
+                let look = <crate::perception::look::LookCommand as crate::sdk_codegen::ActionCommand>::NAME;
+                if let Err(at) = moves.binary_search_by(|held| held.as_str().cmp(look)) {
+                    moves.insert(at, look.to_owned());
+                }
+            }
+        }
+        moves
     }
 
     /// Stamp her held work for this tick (builder form; see [`held`](Self::held)). The cycle

@@ -23,7 +23,6 @@ pub mod cache;
 pub mod consciousness;
 pub mod corpus;
 pub mod corpus_reporter;
-pub mod embedding;
 pub mod recall;
 pub mod timeline;
 pub mod types;
@@ -31,7 +30,7 @@ pub mod types;
 pub use cache::MemoryCache;
 pub use consciousness::build_consciousness_context;
 pub use corpus::MemoryCorpus;
-pub use embedding::{DeterministicEmbeddingProvider, EmbeddingProvider};
+pub use continuum_embedding::{DeterministicEmbeddingProvider, EmbeddingProvider};
 pub use recall::{MultiLayerRecall, RecallLayer, RecallQuery, ScoredMemory};
 pub use types::*;
 
@@ -519,7 +518,7 @@ mod tests {
         async fn batch_width(&self) -> std::num::NonZeroUsize {
             std::num::NonZeroUsize::MAX // a stand-in holds no lease: the whole set is one batch
         }
-        async fn embed(&self, _text: &str) -> crate::ai::embedding::Embedded {
+        async fn embed(&self, _text: &str) -> continuum_embedding::Embedded {
             Ok(vec![0.1; 384])
         }
     }
@@ -644,13 +643,13 @@ mod tests {
         async fn batch_width(&self) -> std::num::NonZeroUsize {
             self.width
         }
-        async fn embed(&self, _text: &str) -> crate::ai::embedding::Embedded {
-            Err(crate::ai::embedding::EmbedUnavailable::Failed("down".into()))
+        async fn embed(&self, _text: &str) -> continuum_embedding::Embedded {
+            Err(continuum_embedding::EmbedUnavailable::Failed("down".into()))
         }
-        async fn embed_many(&self, texts: &[String]) -> Vec<crate::ai::embedding::Embedded> {
+        async fn embed_many(&self, texts: &[String]) -> Vec<continuum_embedding::Embedded> {
             self.batches.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.texts.fetch_add(texts.len(), std::sync::atomic::Ordering::SeqCst);
-            texts.iter().map(|_| Err(crate::ai::embedding::EmbedUnavailable::Failed("down".into()))).collect()
+            texts.iter().map(|_| Err(continuum_embedding::EmbedUnavailable::Failed("down".into()))).collect()
         }
     }
 
@@ -940,7 +939,7 @@ mod tests {
             async fn batch_width(&self) -> std::num::NonZeroUsize {
                 std::num::NonZeroUsize::MIN.saturating_add(7) // 8
             }
-            async fn embed(&self, text: &str) -> crate::ai::embedding::Embedded {
+            async fn embed(&self, text: &str) -> continuum_embedding::Embedded {
                 self.asked.lock().insert(text.to_string());
                 Ok(vec![1.0; 4])
             }

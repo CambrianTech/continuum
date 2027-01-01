@@ -69,9 +69,9 @@ impl EmbeddingBatch {
 
     pub(crate) fn width(&self) -> u32 { self.widest }
 
-    /// Embed every piece in one context sized to the widest; KV is cleared between pieces.
+    /// Embed every piece in one context sized to the widest; each piece is independent.
     pub(crate) fn embed(self, model: &Model) -> Result<Vec<Vec<f32>>, String> {
-        let mut ctx = model.new_pooled_context(pooled_params(self.widest))?;
+        let mut ctx = model.new_embedding_window(pooled_params(self.widest))?;
         embed_plans(&self.sequences, &self.plans, |tokens| {
             ctx.memory_clear(true);
             ctx.embed(tokens).map_err(|refusal| refusal.to_string()) // cold: a refusal's text, once per refused embed at this String seam

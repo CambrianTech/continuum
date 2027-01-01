@@ -163,7 +163,9 @@ work with everything").
 - **No second forward.** Her forward over the image rows already ran when she perceived the
   frame. Only the predictor and the backward are extra.
 - **No frame is kept to learn from.** If the rows were evicted, the pair is gone. Learning
-  never pins a frame.
+  never pins a frame. This is the rule for predicting the next view. A turn's own image rows,
+  kept so her words in it replay exactly, are a different record with its own permission
+  ([SAGE-MEDIA](SAGE-MEDIA.md#a-picture-in-a-lesson)).
 - **Concurrent with serving.** A `UnitStage` on the lane, yielding at every unit; the GPU
   never waits on it.
 

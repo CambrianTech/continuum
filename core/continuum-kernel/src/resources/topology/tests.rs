@@ -28,7 +28,7 @@ pub(super) fn granted(daemon: &ResourceDaemon, kind: ResourceKind) -> u64 {
 // lease that outlives its region. Each region is a lease on the board, on memory while the board has room for it and
 // on flash once it does not; dropping the region returns its lease.
 #[tokio::test]
-async fn each_region_is_a_lease_on_the_fastest_tier_the_board_has_room_on_now() {
+async fn each_region_is_a_lease_on_the_fastest_tier_the_board_has_room_on_now() -> std::io::Result<()> {
     let daemon = daemon(64 * 1024, 1 << 20);
     let Ok(dir) = tempfile::tempdir() else { panic!("test: a temp dir") };
     let topology = Topology::new(Arc::clone(&daemon), TierKind::Ram, &[super::scratch::Scratch::of_test_dir(dir.path())]);
@@ -42,8 +42,13 @@ async fn each_region_is_a_lease_on_the_fastest_tier_the_board_has_room_on_now() 
     assert_eq!((granted(&daemon, ResourceKind::Ram), granted(&daemon, ResourceKind::Disk(crate::system_resources::volume::Volume::temp()))), (0, 32 * 1024), "both leases went with their region");
     let Ok(third) = topology.region(32 * 1024) else { panic!("test: memory has room again") };
     assert_eq!(third.tier(), TierKind::Ram, "memory given back is chosen again at once");
-    assert!(std::fs::read_dir(dir.path()).is_ok_and(|mut entries| entries.next().is_none()), "scratch files have no names");
+    // A live scratch file is either nameless or inaccessible to another reader.
+    for entry in std::fs::read_dir(dir.path())? {
+        assert!(std::fs::File::open(entry?.path()).is_err(), "scratch must be private to its mapping");
+    }
     drop((second, third));
+    assert_eq!(std::fs::read_dir(dir.path())?.count(), 0, "no backing survives its last region");
+    Ok(())
 }
 
 // what this catches: the 5090 on 2026-12-14, C: past its line refusing every region 1,238 times
@@ -138,4 +143,76 @@ async fn memory_a_device_allocates_is_a_claim_released_by_its_last_holder() {
     assert_eq!(granted(&daemon, ResourceKind::Vram), 40 * 1024, "the newer generation's release took only its own claim");
     drop(reader);
     assert_eq!(granted(&daemon, ResourceKind::Vram), 0, "the last holder gone: the claim went with it");
+}
+
+// A sparse file can fault long after creation. Refusal precedes creation and returns every earlier claim.
+#[tokio::test]
+async fn named_backing_uses_its_parent_volume_and_unwinds_every_refusal() {
+    let Ok(dir) = tempfile::tempdir() else { panic!("test: a temp dir") };
+    let path = dir.path().join("named");
+    let disk = ResourceKind::Disk(crate::system_resources::volume::Volume::temp());
+    const N: usize = 65536;
+    for (ram, flash, short) in [(2 * N, N - 1, TierKind::Flash), (N - 1, 2 * N, TierKind::Ram)] {
+        let board = daemon(ram as u64, flash as u64);
+        let topology = Topology::new(Arc::clone(&board), TierKind::Ram, &[]);
+        assert!(matches!(topology.create_named(&path, N), Err(RegionRefusal::NoRoom { bytes: N, tier }) if tier == short));
+        assert!(!path.exists());
+        assert_eq!((granted(&board, disk), granted(&board, ResourceKind::Ram)), (0, 0));
+    }
+    let board = daemon(2 * N as u64, 2 * N as u64);
+    let topology = Topology::new(Arc::clone(&board), TierKind::Ram, &[]);
+    assert!(matches!(topology.create_named(&path, 0), Err(RegionRefusal::Empty)));
+    let Ok(region) = topology.create_named(&path, N) else { panic!("test: both grants") };
+    let first = Arc::new(region);
+    let reader = Arc::clone(&first);
+    drop(first);
+    assert!(matches!(topology.create_named(&path, N), Err(RegionRefusal::Mapping(e)) if e.kind() == std::io::ErrorKind::AlreadyExists));
+    assert_eq!((granted(&board, disk), granted(&board, ResourceKind::Ram)), (N as u64, N as u64));
+    drop(reader);
+    assert_eq!((granted(&board, disk), granted(&board, ResourceKind::Ram)), (0, 0));
+}
+
+// what this catches (IntelMac, 2026-12-29): a camera's frame refused for "no room for 35376 bytes on Flash", its working
+// rows asking the drive for a backing nothing would read again, so a full drive took a mind's sight; tight memory taking
+// it instead; the charge going before the last reader; and host bytes charged to a device's own memory.
+#[tokio::test]
+async fn working_memory_needs_a_drive_only_when_memory_has_no_room() {
+    let Ok(page) = continuum_host::page::size() else { panic!("test: a page size") };
+    let disk = ResourceKind::Disk(crate::system_resources::volume::Volume::temp());
+    let Ok(dir) = tempfile::tempdir() else { panic!("test: a temp dir") };
+    let on = |daemon: &Arc<ResourceDaemon>, tier| Topology::new(Arc::clone(daemon), tier, &[Scratch::of_test_dir(dir.path())]);
+
+    let full = daemon(8 * page as u64, 1); // a byte: the axis is on the board, with no room
+    let Ok(rows) = on(&full, TierKind::Ram).working(1) else { panic!("a full drive refused working memory") };
+    assert_eq!((rows.tier(), rows.len()), (TierKind::Ram, page), "whole pages, in memory");
+    let first = Arc::new(rows);
+    let reader = Arc::clone(&first);
+    drop(first);
+    assert_eq!((granted(&full, ResourceKind::Ram), granted(&full, disk)), (page as u64, 0), "charged while a reader holds it");
+    drop(reader);
+    assert_eq!(granted(&full, ResourceKind::Ram), 0);
+
+    let tight = daemon(1, 8 * page as u64);
+    let Ok(rows) = on(&tight, TierKind::Ram).working(page) else { panic!("tight memory refused working memory with a drive free") };
+    assert_eq!(rows.tier(), TierKind::Flash);
+
+    let neither = daemon(1, 1);
+    assert!(matches!(on(&neither, TierKind::Ram).working(page), Err(RegionRefusal::NoRoom { bytes, .. }) if bytes == page));
+    let device = board(ResourceKind::Vram, 8 * page as u64, 1);
+    assert!(matches!(on(&device, TierKind::Vram).working(page), Err(RegionRefusal::NotHost { tier: TierKind::Vram })));
+    assert_eq!(granted(&device, ResourceKind::Vram), 0, "refused with nothing held");
+}
+
+// what this catches: a pager moving bytes whose hold was taken on one tier, so the charge stays where the bytes left.
+#[tokio::test]
+async fn a_hold_refuses_to_move_its_bytes_to_another_tier() {
+    use continuum_blocks::{Claim, ClaimRefused, Placement};
+    let daemon = daemon(1 << 20, 0);
+    let topology = Topology::new(Arc::clone(&daemon), TierKind::Ram, &[]);
+    let Ok(mut hold) = topology.held(4096) else { panic!("test: memory has room") };
+    assert_eq!(hold.reserve(Placement::Resident(TierKind::Ram)), Ok(()));
+    for elsewhere in [Placement::Paged, Placement::Resident(TierKind::Flash), Placement::Resident(TierKind::Vram)] {
+        assert_eq!(hold.reserve(elsewhere), Err(ClaimRefused { to: elsewhere }));
+    }
+    assert_eq!(granted(&daemon, ResourceKind::Ram), 4096);
 }

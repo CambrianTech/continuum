@@ -227,10 +227,12 @@
         let compute = Arc::new(SharedCompute::new());
         let describer: Arc<dyn FrameDescriber> = Arc::new(StubDescriber);
 
+        let original = MediaFrame::from_bytes(png(120, 90));
+        let encoded = Arc::clone(original.encoded().expect("encoded fixture"));
         // Two sources present (via the ingest path — the head is what a look reads).
         buffer.observe(
             source("alice"),
-            MediaFrame::from_bytes(png(120, 90)),
+            original,
             compute.clone(),
             Some(describer.clone()),
             "image/png",
@@ -255,7 +257,7 @@
             .await;
         assert_eq!(a.len(), 1, "source scope → just that source");
         assert_eq!(a[0].source.participant.as_ref(), "alice");
-        let bytes = a[0].image.as_ref().as_ref().expect("thumbnail resolved");
+        let bytes = a[0].bytes().expect("thumbnail resolved");
         assert_eq!(
             image::load_from_memory(bytes).unwrap().width(),
             AMBIENT.width,
@@ -271,7 +273,7 @@
             )
             .await;
         assert!(
-            Arc::ptr_eq(&a[0].image, &a2[0].image),
+            std::ptr::eq(bytes, a2[0].bytes().unwrap()),
             "repeat pull is compute-once/shared, not recomputed"
         );
 
@@ -288,14 +290,14 @@
             )
             .await;
         assert_eq!(
-            image::load_from_memory(r[0].image.as_ref().as_ref().unwrap())
+            image::load_from_memory(r[0].bytes().unwrap())
                 .unwrap()
                 .width(),
             hi.width,
             "higher-res honored"
         );
         assert!(
-            !Arc::ptr_eq(&a[0].image, &r[0].image),
+            !std::ptr::eq(bytes, r[0].bytes().unwrap()),
             "different fidelity → different cell"
         );
 
@@ -307,8 +309,10 @@
                 &compute,
             )
             .await;
+        assert!(std::ptr::eq(encoded.as_slice(), f[0].bytes().unwrap()),
+            "a full look must borrow the original allocation");
         assert_eq!(
-            image::load_from_memory(f[0].image.as_ref().as_ref().unwrap())
+            image::load_from_memory(f[0].bytes().unwrap())
                 .unwrap()
                 .width(),
             120,
@@ -430,6 +434,28 @@
         buffer.remove(&screen);
         assert_eq!(buffer.current_percepts(camera.room, &compute)[0].source, camera);
         assert_eq!(buffer.current_percepts(other.room, &compute)[0].source, other);
+    }
+
+    // what this catches: a mind handed the look with nothing to look at: no camera, one in another room, or one whose
+    // call she has left; or kept from it while a camera of her room is before her.
+    #[test]
+    fn something_is_before_her_only_while_the_look_would_show_it() {
+        use crate::media::perception_registry::audience;
+        let (buffer, her) = (PerceptionBuffer::new(AMBIENT), uuid::Uuid::new_v4());
+        let room = source("alice").room;
+        assert!(!buffer.shows(her, room), "no camera yet");
+        buffer.seed_frame_for_test(source("alice"), MediaFrame::from_bytes(png(10, 10)));
+        assert!(buffer.shows(her, room) && !buffer.shows(her, uuid::Uuid::from_u128(13)), "of this room and no other");
+        buffer.remove(&source("alice"));
+        assert!(!buffer.shows(her, room));
+        let call = uuid::Uuid::new_v4();
+        let frame = MediaFrame::from_planes(camera(2).shoot(1, 128).unwrap(), call, "camera");
+        buffer.seed_frame_for_test(VideoSource { call, ..source("alice") }, frame);
+        assert!(!buffer.shows(her, room), "she is not in that call");
+        audience::enters(call, her);
+        assert!(buffer.shows(her, room));
+        audience::leaves(call, her);
+        assert!(!buffer.shows(her, room), "she left it, the frame still there");
     }
 
     // what this catches: remove drops a participant who left the call.
@@ -574,11 +600,11 @@
         assert!(first.scaled(&compute, None, AMBIENT).await.is_ok());
         buffer.seed_frame_for_test(source("alice"), first);
         let selected = buffer.observations(source("alice").room, &LookScope::Everyone).pop().unwrap();
-        assert!(buffer.head_planes(&selected).is_some());
+        assert!(buffer.head_planes(&selected, crate::media::CameraMoment::Exact).is_some());
 
         let second = shot(&mut camera, 2, 16);
         buffer.seed_frame_for_test(source("alice"), second);
-        assert!(buffer.head_planes(&selected).is_none(), "a superseded frame's id is not a hold");
+        assert!(buffer.head_planes(&selected, crate::media::CameraMoment::Exact).is_none(), "a superseded frame's id is not a hold");
         let history: Vec<MediaFrame> = buffer.rings.lock()[&source("alice")].window(2).cloned().collect();
         let (head, superseded) = (&history[0], &history[1]);
         assert!(head.planes().is_some() && superseded.planes().is_none());
@@ -634,6 +660,21 @@
         assert_eq!(buffer.close_track(track.call, &track.track, now.opening()), Close::Unshown);
     }
 
+    // What this catches: a valid camera observation reused from a different activity.
+    #[test]
+    fn another_activity_cannot_open_an_observed_camera() {
+        let buffer = PerceptionBuffer::new(AMBIENT);
+        let mut cam = camera(2);
+        let track = source("alice");
+        let room = track.room;
+        buffer.seed_frame_for_test(track, shot(&mut cam, 1, 99));
+        let view = buffer.observations(room, &LookScope::Everyone).pop().unwrap();
+        assert!(matches!(
+            view.watch_luma(uuid::Uuid::from_u128(2), uuid::Uuid::from_u128(99)),
+            Err(crate::media::rings::RingRefused::WrongRoom)
+        ));
+    }
+
     // Normal ingest, with no async runtime. A native head must not launch
     // a thumbnail, signature or caption job just to make this frame addressable.
     #[test]
@@ -656,9 +697,9 @@
             assert!(head.thumbnail.is_none() && head.description.is_none());
             let observation = head.observation.unwrap();
             assert_eq!(observation.source(), &track);
-            assert_eq!(buffer.head_planes(&observation).unwrap().plane(0).unwrap()[0], y);
+            assert_eq!(buffer.head_planes(&observation, crate::media::CameraMoment::Exact).unwrap().0.plane(0).unwrap()[0], y);
             if let Some(old) = previous.replace(observation) {
-                assert!(buffer.head_planes(&old).is_none());
+                assert!(buffer.head_planes(&old, crate::media::CameraMoment::Exact).is_none());
             }
         }
         assert_eq!(camera.skipped_held(), 0);
@@ -689,7 +730,7 @@
         assert_eq!(sources, [&main, &screen, &other]);
         assert_eq!(buffer.observations(room, &LookScope::Everyone).len(), 4);
         buffer.remove(&screen);
-        assert!(buffer.head_planes(&selected[0]).is_none());
+        assert!(buffer.head_planes(&selected[0], crate::media::CameraMoment::Exact).is_none());
         assert!(buffer.observations(room, &LookScope::Track(screen)).is_empty());
     }
 
@@ -704,3 +745,171 @@
             LookFidelity::Full, &SharedCompute::new()).await;
         assert!(images.is_empty());
     }
+
+    #[test]
+    fn latest_cannot_rewind_while_a_mind_waits_for_dispatch() {
+        use crate::media::CameraMoment::Latest;
+        let buffer = PerceptionBuffer::new(AMBIENT);
+        let track = source("alice");
+        let seed = |frame| buffer.seed_frame_for_test(VideoSource::clone(&track), frame);
+        let mut cam = camera(3);
+        let delayed = shot(&mut cam, 3, 16);
+        seed(shot(&mut cam, 4, 80));
+        let view = buffer.observations(track.room, &LookScope::Everyone).pop().unwrap();
+        assert!(buffer.head_planes(&view, Latest).is_some());
+        seed(delayed);
+        assert!(buffer.head_planes(&view, Latest).is_none());
+        seed(shot(&mut cam, 5, 99));
+        assert!(buffer.head_planes(&view, Latest).is_some());
+    }
+
+    #[test]
+    fn a_notice_can_prompt_a_later_glance_but_cannot_substitute_it_for_evidence() {
+        use crate::media::{CameraMoment::{Exact, Latest}, rings::Publication, noticing::SampleRef};
+        let buffer = PerceptionBuffer::new(AMBIENT);
+        let track = source("alice");
+        let seed = |frame| buffer.seed_frame_for_test(VideoSource::clone(&track), frame);
+        let mut cam = camera(2);
+        seed(shot(&mut cam, 3, 16));
+        let view = buffer.observations(track.room, &LookScope::Everyone).pop().unwrap();
+        let id = view.surface.id;
+        let mut sample = SampleRef {
+            of: Publication { activity: track.call, channel: Arc::clone(&track.track) },
+            opening: cam.opening(),
+            source: id.source, generation: id.generation, seq: id.seq,
+            captured_at: view.surface.captured_at, full_frame: true,
+        };
+        assert!(view.matches_sample(&sample, Exact));
+        assert_eq!(buffer.matching_head(&sample, Exact).unwrap().surface.id, id);
+        sample.full_frame = false;
+        assert!(!view.matches_sample(&sample, Exact));
+        sample.full_frame = true;
+        seed(shot(&mut cam, 4, 80));
+        let next = buffer.observations(track.room, &LookScope::Everyone).pop().unwrap();
+        assert!(next.matches_sample(&sample, Latest));
+        assert!(buffer.matching_head(&sample, Exact).is_none());
+        assert_eq!(buffer.matching_head(&sample, Latest).unwrap().surface.id, next.surface.id);
+        assert!(!next.matches_sample(&sample, Exact));
+        sample.seq = continuum_frame::CaptureSeq(next.surface.id.seq.0 + 1);
+        assert!(!next.matches_sample(&sample, Latest));
+        sample.seq = id.seq;
+        let mut replacement = camera(2);
+        seed(shot(&mut replacement, 5, 99));
+        let after = buffer.observations(track.room, &LookScope::Everyone).pop().unwrap();
+        assert!(!after.matches_sample(&sample, Latest));
+        assert!(buffer.matching_head(&sample, Latest).is_none());
+    }
+
+/// What a mind may look at: only what she has open now, whatever her buffer still holds.
+mod granted {
+    use super::*;
+    use crate::media::openings::{Attendance, ChannelKind, Offered, Wanted, Wants, OPENED};
+    use crate::media::perception_registry::{attendance, audience};
+    use crate::media::rings::Publication;
+    use continuum_flow::dataflow::{state, OwnerId, Provenance, Publisher, RunId, StageId, StageIncarnation};
+    use uuid::Uuid;
+
+    /// A mind in the call of `desk`, who says what she has open as her senses do.
+    struct Mind {
+        id: Uuid,
+        wants: Wants,
+        said: Publisher<Openings>,
+        times: u64,
+        buffer: PerceptionBuffer,
+        desk: VideoSource,
+    }
+
+    impl Mind {
+        fn in_a_call() -> Self {
+            let id = Uuid::new_v4();
+            let desk = VideoSource { room: Uuid::new_v4(), call: Uuid::new_v4(), ..source("joel") };
+            audience::enters_call(desk.call, id, desk.room);
+            let mut wants = Wants::of_mind("viewer".into());
+            wants.members(&[desk.room]);
+            let (said, opened) = state(OPENED);
+            let buffer = PerceptionBuffer::new(AMBIENT);
+            buffer.opens_by(opened);
+            Self { id, wants, said, times: 0, buffer, desk }
+        }
+
+        /// Her senses say what is open to her of the desk's camera, as `camera` offers it, its newest frame `newest`.
+        fn says(&mut self, camera: Opening, newest: Option<continuum_frame::CaptureTime>) {
+            let of = Publication { activity: self.desk.call, channel: Arc::clone(&self.desk.track) };
+            let offered = Offered { of, kind: ChannelKind::Camera, opening: camera, newest };
+            let id = self.id;
+            let open = self.wants.of(|call| attendance(call, id), [&offered]);
+            self.times += 1;
+            let incarnation = StageIncarnation { stage: StageId::named("openings"), owner: OwnerId(id), epoch: 1 };
+            self.said.publish(open, Provenance { by: RunId { incarnation, seq: self.times }, from: Vec::new() });
+        }
+
+        /// How many pictures a look at everyone in the desk's room gives her, and how many cameras she is told of.
+        async fn sees(&self) -> (usize, usize) {
+            let looked = self.buffer.look(self.id, self.desk.room, LookScope::Everyone, LookFidelity::Full, &SharedCompute::new()).await;
+            (looked.len(), self.buffer.sources_for(self.id).len())
+        }
+
+        fn shows(&self, frame: MediaFrame) {
+            self.buffer.seed_frame_for_test(self.desk.to_owned(), frame);
+        }
+
+        fn camera_is(&mut self, open: bool) {
+            let desk = Wanted::One(ChannelKind::Camera, Arc::clone(&self.desk.track));
+            let chose = if open { self.wants.open(self.desk.room, desk) } else { self.wants.close(self.desk.room, &desk) };
+            chose.expect("test: she is in the room");
+        }
+    }
+
+    // what this catches (Codex on #6676): being in the call and still holding the bytes taken for the camera being open.
+    // Closed, its last frame is held and not shown; opened again, only what was captured since is hers.
+    #[tokio::test]
+    async fn a_camera_she_closed_is_not_seen_though_its_frame_is_held() {
+        let (mut mind, mut cam) = (Mind::in_a_call(), camera(4));
+        mind.says(cam.opening(), None);
+        let first = shot(&mut cam, 1, 80);
+        let at = first.planes().expect("test: a camera's frame").frame().desc.captured_at;
+        mind.shows(first);
+        assert_eq!(mind.sees().await, (1, 1), "open: she sees it");
+        mind.camera_is(false);
+        mind.says(cam.opening(), Some(at));
+        assert_eq!((mind.sees().await, mind.buffer.len()), ((0, 0), 1), "closed: held, and not hers");
+        mind.camera_is(true);
+        mind.says(cam.opening(), Some(at));
+        assert_eq!(mind.sees().await, (0, 0), "opened again: the frame from before is still not hers");
+        mind.shows(shot(&mut cam, 2, 90));
+        assert_eq!(mind.sees().await, (1, 1), "the next one is");
+    }
+
+    // what this catches: a camera that took a closed one's name shown under the grant to the first, or the first's last
+    // frame shown under the grant to the second.
+    #[tokio::test]
+    async fn a_frame_is_seen_only_under_the_opening_it_came_from() {
+        let (mut mind, mut first, mut second) = (Mind::in_a_call(), camera(3), camera(3));
+        mind.says(first.opening(), None);
+        mind.shows(shot(&mut first, 1, 80));
+        mind.says(second.opening(), None);
+        assert_eq!(mind.sees().await, (0, 0), "the first one's frame, the second's grant");
+        mind.shows(shot(&mut second, 1, 90));
+        assert_eq!(mind.sees().await, (1, 1));
+    }
+
+    // what this catches: a grant that outlives her place in the call, or the senses that said it.
+    #[tokio::test]
+    async fn leaving_the_call_or_stopping_ends_every_grant() {
+        let (mut mind, mut cam) = (Mind::in_a_call(), camera(3));
+        assert!(Attendance::room_only(mind.desk.room) != attendance(mind.desk.call, mind.id), "a call's place, not a room's");
+        mind.shows(shot(&mut cam, 1, 80));
+        assert_eq!(mind.sees().await, (0, 0), "nothing said yet: nothing is open");
+        mind.says(cam.opening(), None);
+        assert_eq!(mind.sees().await, (1, 1));
+        audience::leaves(mind.desk.call, mind.id);
+        assert_eq!(mind.sees().await, (0, 0), "she left");
+        audience::enters_call(mind.desk.call, mind.id, mind.desk.room);
+        assert_eq!(mind.sees().await, (0, 0), "back, and what was open was open to her last visit");
+        mind.says(cam.opening(), None);
+        assert_eq!(mind.sees().await, (1, 1));
+        let Mind { said, buffer, id, .. } = mind;
+        drop(said);
+        assert!(buffer.sources_for(id).is_empty(), "her senses stopped");
+    }
+}

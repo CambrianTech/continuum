@@ -5,7 +5,8 @@
 
 use super::*;
 use crate::inference::engine_residency::EngineIncarnation;
-use crate::inference::llama_server::{LlamaServerError, PromptCacheLimit, PromptCacheRefusal};
+use crate::inference::engine_control::{PromptCacheLimit, PromptCacheRefusal};
+use crate::inference::engine_control::LlamaServerError;
 use crate::system_resources::memory_pressure::HeldAtPriority;
 use async_trait::async_trait;
 use std::num::NonZeroU64;
@@ -74,6 +75,7 @@ pub(crate) fn serving(grant_mib: u32) -> ServingSnapshot {
         lanes: 5,
         host_prompt_cache_mib: grant_mib,
         degraded_reason: None,
+        native_projection_incarnation: None,
         vision_ready: false,
         vision_base_url: None,
         vision_model: None,

@@ -83,6 +83,10 @@
       "command": "code/git/commit"
     },
     {
+      "verb": "git-log",
+      "command": "code/git/log"
+    },
+    {
       "verb": "claim",
       "command": "work/claim"
     },

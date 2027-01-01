@@ -148,8 +148,7 @@ impl LlmDeliberationFaculty {
         request: TextGenerationRequest,
         // What the adapter enforces at dispatch (`DispatchTerms`): her think budget and admission.
         terms: crate::ai::types::DispatchTerms,
-        // The allocation her prompt was fitted under: the receipt carries it with the capture.
-        allocation: Option<crate::ai::provenance::AllocationReceipt>,
+        planned: Planned<'_>,
         receipts: &mut Vec<crate::ai::provenance::GenerationReceipt>,
     ) -> Option<Result<TextGenerationResponse, crate::ai::inference_error::InferenceError>> {
         // Identity belongs to the submitted adapter request. Provider response IDs
@@ -162,7 +161,20 @@ impl LlmDeliberationFaculty {
         // The genome this turn runs on, read before the request moves: the receipt names it,
         // so the room's outcome for the turn can be credited to the genes that produced it.
         let genes = crate::ai::provenance::genes_of(request.active_adapters.as_deref());
+        // Whether this prompt carries what only she may keep, said to the engine on every turn, captured or not: who
+        // keeps her turns reads it there (`inference::kept_turns`).
+        // Read where her view was rendered into this prompt and carried with it here: her view is not read again.
+        let hers = planned.hers.as_sent(planned.fitted, request.messages.len());
+        let privacy = hers.privacy();
+        let terms = crate::ai::types::DispatchTerms { privacy, ..terms };
         let mut capture = self.prompt_capture.as_ref().map(|sink| {
+            // What a capture may keep: her private blocks projected away (CONTINUUM-ENGINE 5.1), and with any of them
+            // here, none of the prompt's tokens.
+            let kept = hers.projected(&request);
+            let keep = match privacy {
+                crate::inference::kept_turns::Privacy::Open => crate::inference::lived::Keep::Whole,
+                crate::inference::kept_turns::Privacy::Private => crate::inference::lived::Keep::WithoutPrompt,
+            };
             super::super::prompt_capture::CaptureLease::start(
                 Arc::clone(sink),
                 &super::super::prompt_capture::PromptCall {
@@ -177,9 +189,9 @@ impl LlmDeliberationFaculty {
                     replay_of: None,
                     thread: None,
                     terms: super::super::prompt_capture::CapturedTerms::of(&terms),
+                    keep,
                 },
-                // What a capture may keep: her private blocks projected away (CONTINUUM-ENGINE 5.1).
-                &self.projected_for_capture(crate::cognition::context_streams::activity::of_step(ws), &request),
+                &kept,
             )
         });
         // #169 STREAMING: when THIS turn carries a token sink (a live Speak the caller
@@ -211,14 +223,20 @@ impl LlmDeliberationFaculty {
             Some(target) => target,
             None => Arc::clone(&binding.adapter),
         };
+        // Her camera views go through the door of THIS resolved lane, or nowhere: one that cannot show them refuses
+        // the turn here, before a lane is asked for, her
+        // pulse is touched or a frame is acquired. The refusal is accounted below like any failed generation.
+        let lane = Lane::resolved(Arc::clone(&adapter), planned.frames, binding.requested_model(), seeing::door);
         if ws.attention.requires_priority() {
             // #2561: foreground engagement marks the organism ACTIVE (with linger).
             // Human opportunity remains active without asserting a literal address.
             crate::cognition::activity_gate::note_directed();
         }
-        let gen_result = {
+        let gen_result = match lane {
+            Err(refused) => Err(refused),
+            Ok(lane) => {
             let _admission = self
-                .admit_generation(ws, &request, adapter.generation_admission(), &mut capture)
+                .admit_generation(super::admission::Asked { ws, request: &request, expected: planned.expected }, adapter.generation_admission(), &mut capture)
                 .await?;
             // COGNITION PULSE per generation, not only per turn start. The claim-renewal
             // gate reads this stamp, and a single service-loop turn can run many acts: on
@@ -234,7 +252,6 @@ impl LlmDeliberationFaculty {
                 continuum_base::time::EpochMs::now().millis(), // pre-1970 reads 0: a pre-1970 clock stamps 0, which DENIES renewal — the conservative direction, same as no stamp
             );
             crate::cognition::vitals_pulse::record_reasoning(self.persona_id);
-            let expected = self.expected_occupancy();
             // THE DROP WITNESS (card ebce2ba0). From here the model IS producing, and
             // the only thing that still runs if this future is torn down is a `Drop`.
             // `InFlight` is that Drop: it counts the loss on the hour's ledger and says
@@ -250,11 +267,11 @@ impl LlmDeliberationFaculty {
                 let mut witness = crate::cognition::generation_drop::InFlight::arm(
                     &self.persona_name,
                     request_id,
-                    expected,
+                    planned.expected,
                     None,
                 );
                 let result = _admission
-                    .run(self.urgency_of(ws), adapter.generate_admitted(request, terms, sink.clone()))
+                    .run(self.urgency_of(ws), lane.generate(request, terms, tokio::sync::mpsc::UnboundedSender::clone(sink)))
                     .await;
                 witness.disarm();
                 result
@@ -266,14 +283,15 @@ impl LlmDeliberationFaculty {
                 let mut witness = crate::cognition::generation_drop::InFlight::arm(
                     &self.persona_name,
                     request_id,
-                    expected,
+                    planned.expected,
                     Some(receiver),
                 );
                 let result = _admission
-                    .run(self.urgency_of(ws), adapter.generate_admitted(request, terms, sink))
+                    .run(self.urgency_of(ws), lane.generate(request, terms, sink))
                     .await;
                 witness.disarm();
                 result
+            }
             }
         };
         // The actual submitted identity survives a provider-owned response ID.
@@ -314,7 +332,7 @@ impl LlmDeliberationFaculty {
             receipt
                 .with_capture(completed.as_deref())
                 .with_genes(genes)
-                .with_allocation(allocation),
+                .with_allocation(planned.allocation),
         );
         Some(gen_result)
     }
@@ -427,8 +445,65 @@ impl LlmDeliberationFaculty {
             persona_id: Some(self.persona_id.to_string()),
             // The turn's bound on the wire: her measured expectation with headroom
             // (card ba82d0a0). Every waiting seam takes max(its floor, this).
-            turn_bound: self.turn_bound(),
+            turn_bound: None, // each attempt carries its own prompt's (`verdict/contribute.rs`)
             ..TextGenerationRequest::mint(Vec::new())
+        }
+    }
+}
+
+/// What a prompt's plan says of the call that sends it.
+pub(super) struct Planned<'p> {
+    /// What in the fitted prompt is hers alone, as read when her view was rendered into it.
+    pub(super) hers: &'p super::prompt::Hers,
+    /// How many messages the prompt had as fitted: the request leaves with these, or without its leading ones when
+    /// it follows a generation of hers.
+    pub(super) fitted: usize,
+    /// The allocation her prompt was fitted under: the receipt carries it with the capture.
+    pub(super) allocation: Option<crate::ai::provenance::AllocationReceipt>,
+    /// What this prompt is expected to take (`expected_occupancy`).
+    pub(super) expected: Option<std::time::Duration>,
+    /// The camera views bound to this fit, when her stimulus is a camera: they travel beside the request.
+    pub(super) frames: Option<FrameInputs>,
+}
+
+use continuum_engine::inference::llamacpp_adapter::frames::{seeing::{self, SeesFrames}, FrameInputs};
+
+/// The lane one generation runs on, resolved once: the same handle admits it and dispatches it.
+enum Lane {
+    /// No camera view rides this turn: the adapter's own admitted verb.
+    Text(Arc<dyn crate::ai::adapter::AIProviderAdapter>),
+    /// Her views and the door of the lane they go through: this node's engine, or a peer that sees.
+    Seeing(Arc<dyn SeesFrames>, FrameInputs),
+}
+
+impl Lane {
+    /// `door` answers for the lane ([`seeing::door`]). A turn that carries views on a
+    /// lane with no door is `SightUncarried`: nothing is sent without what she was to see, and no frame is acquired.
+    fn resolved(
+        adapter: Arc<dyn crate::ai::adapter::AIProviderAdapter>,
+        frames: Option<FrameInputs>,
+        model: &str,
+        door: impl FnOnce(&Arc<dyn crate::ai::adapter::AIProviderAdapter>) -> Option<Arc<dyn SeesFrames>>,
+    ) -> Result<Self, crate::ai::inference_error::InferenceError> {
+        let Some(frames) = frames else { return Ok(Self::Text(adapter)) };
+        match door(&adapter) {
+            Some(door) => Ok(Self::Seeing(door, frames)),
+            None => Err(crate::ai::inference_error::InferenceError::SightUncarried {
+                lane: adapter.provider_id().to_owned(),
+                model: model.to_owned(),
+            }),
+        }
+    }
+
+    async fn generate(
+        self,
+        request: TextGenerationRequest,
+        terms: crate::ai::types::DispatchTerms,
+        sink: tokio::sync::mpsc::UnboundedSender<crate::ai::adapter::GenerationChunk>,
+    ) -> Result<TextGenerationResponse, crate::ai::inference_error::InferenceError> {
+        match self {
+            Self::Text(adapter) => adapter.generate_admitted(request, terms, sink).await,
+            Self::Seeing(door, frames) => door.generate_admitted_seeing(request, frames, terms, sink).await,
         }
     }
 }
@@ -445,4 +520,98 @@ pub(super) struct TurnShape {
     pub(super) input: u32,
     pub(super) cached: u32,
     pub(super) output: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai::adapter::GenerationChunk;
+    use crate::ai::heuristic_adapter::HeuristicInferenceAdapter;
+    use crate::ai::inference_error::InferenceError;
+    use crate::ai::types::{ChatMessage, DispatchTerms, Think};
+    use continuum_frame_block::{Acquired, CameraViews, FrameSource, Unacquired};
+    use std::sync::Mutex;
+    use uuid::Uuid;
+
+    type Recorded = Arc<Mutex<Vec<TextGenerationRequest>>>;
+
+    /// A view nobody may acquire in these tests: the door under test is a recorder, and a lane without one
+    /// must refuse before it reaches a frame.
+    struct Unleased;
+    impl FrameSource for Unleased {
+        fn opening_live(&self) -> bool { true }
+
+        fn acquire(&self, _: Uuid, _: Uuid) -> Result<Acquired, Unacquired> {
+            panic!("a frame was acquired")
+        }
+    }
+
+    /// The in-process door, standing in: it records what came through with views, and answers as a lane does.
+    struct Door {
+        seen: Mutex<Vec<(crate::ai::RequestId, FrameInputs)>>,
+        answers: HeuristicInferenceAdapter,
+    }
+
+    #[async_trait::async_trait]
+    impl SeesFrames for Door {
+        async fn generate_admitted_seeing(
+            &self,
+            request: TextGenerationRequest,
+            frames: FrameInputs,
+            terms: DispatchTerms,
+            sink: tokio::sync::mpsc::UnboundedSender<GenerationChunk>,
+        ) -> Result<TextGenerationResponse, InferenceError> {
+            self.seen.lock().expect("door record").push((request.request_id, frames)); // a poisoned record is a failed test
+            crate::ai::adapter::DispatchTermsPolicy::generate_admitted(&self.answers, request, terms, sink).await
+        }
+    }
+
+    /// A request with one camera view bound beside it, and the wire lane's record of what it was sent.
+    fn seeing_turn() -> (TextGenerationRequest, FrameInputs, Arc<dyn crate::ai::adapter::AIProviderAdapter>, Recorded) {
+        let (viewer, room) = (Uuid::from_u128(5), Uuid::from_u128(9));
+        let mut request = TextGenerationRequest::mint(vec![ChatMessage::text("user", "what moved?")]);
+        request.persona_id = Some(viewer.to_string()); // cold: a test builds its own request
+        request.room_id = Some(room.to_string()); // cold: a test builds its own request
+        let camera = CameraViews::new(viewer, room, vec![Box::new(Unleased) as Box<dyn FrameSource>].into());
+        let frames = FrameInputs::attach_camera(&mut request, &camera, 0).expect("her own room's view binds"); // a failed setup fails the test
+        let sent: Recorded = Arc::default();
+        let wire = Arc::new(HeuristicInferenceAdapter::new().with_request_recorder(Arc::clone(&sent)));
+        (request, frames, wire, sent)
+    }
+
+    // what this catches: a turn with views reaching the adapter's wire verb (where the views would be lost and
+    // the turn answered blind), or the door being handed a different request or called twice.
+    #[tokio::test]
+    async fn views_go_through_the_door_once_with_the_request_they_were_bound_to() {
+        let (request, frames, wire, sent) = seeing_turn();
+        let door = Arc::new(Door { seen: Mutex::default(), answers: HeuristicInferenceAdapter::new() });
+        let through: Arc<dyn SeesFrames> = Arc::<Door>::clone(&door);
+        let lane = Lane::resolved(wire, Some(frames), "a-model", |_| Some(through)).expect("a lane with a door carries her views"); // a failed setup fails the test
+        let id = request.request_id;
+        let (sink, _chunks) = tokio::sync::mpsc::unbounded_channel();
+        lane.generate(request, DispatchTerms::thinking(Think::ModelDefault), sink).await.expect("the door answers"); // a failed setup fails the test
+        let seen = door.seen.lock().expect("door record"); // a failed setup fails the test
+        assert_eq!(seen.iter().map(|(request, _)| *request).collect::<Vec<_>>(), vec![id]);
+        assert!(sent.lock().expect("wire record").is_empty(), "the wire lane was sent a turn that carries views"); // a failed setup fails the test
+    }
+
+    // what this catches: a placement that moved her off the in-process engine after her view was bound turning
+    // the turn into a text-only wire call, or leasing a frame for a lane that cannot carry it. `Unleased` panics
+    // on any acquire, and the wire lane's record stays empty.
+    #[tokio::test]
+    async fn a_lane_with_no_door_refuses_before_a_frame_is_acquired_or_anything_is_sent() {
+        let (_request, frames, wire, sent) = seeing_turn();
+        let refused = Lane::resolved(wire, Some(frames), "a-model", |_| None).err();
+        assert!(matches!(&refused, Some(InferenceError::SightUncarried { model, .. }) if model == "a-model"), "{refused:?}");
+        assert!(sent.lock().expect("wire record").is_empty()); // a failed setup fails the test
+    }
+
+    // what this catches: a text turn asking the engine for a door it has no use for, or being refused for
+    // lacking one.
+    #[test]
+    fn a_turn_without_views_takes_the_lane_as_it_is() {
+        let (_request, _frames, wire, _sent) = seeing_turn();
+        let lane = Lane::resolved(wire, None, "a-model", |_| panic!("the door was asked for a turn that carries no view"));
+        assert!(matches!(lane, Ok(Lane::Text(_))));
+    }
 }

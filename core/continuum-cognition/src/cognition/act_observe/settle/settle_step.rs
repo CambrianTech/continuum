@@ -67,6 +67,9 @@ pub async fn settle_step(
     // One Instant and one probe; no signature change, and the caller's arithmetic
     // is unchanged.
     let cycle_started = std::time::Instant::now();
+    // How far her answer may close: her last act in this workspace as the turn begins. A bound, not evidence it was shown:
+    // a newer result, before the request is built or while she thinks, stays hers.
+    let through = cycle.acting().and_then(|body| body.working_memory.active_action_full()).map(|(seq, _)| seq);
     let ws = cycle.run_situated(burst, framing, situation).await;
     let cycle_ms = cycle_started.elapsed().as_millis() as u64;
     // The cost of THIS tick's deliberation generation — latency + tokens of the
@@ -151,7 +154,7 @@ pub async fn settle_step(
                     .await
                     .produced_an_act()
                 {
-                    SettleStep::Acted { calls, intent }
+                    SettleStep::Acted { calls, intent, origin }
                 } else {
                     SettleStep::ActUnfulfilled { calls, intent, origin }
                 }
@@ -176,6 +179,9 @@ pub async fn settle_step(
                 // Whole: what of it her trail shows is the trail's levels in her view's one
                 // allocation, never a head cut at a window share here (FLOW §2d).
                 body.working_memory.record_settlement(&text, Some(ws.activity_room_id));
+                if let Some(through) = through {
+                    body.working_memory.settles(through);
+                }
                 // Unfulfilled-promise backstop (#122): a Speak that NARRATES action
                 // (first-person intent + fence) which nothing lifted/executed —
                 // reaching this arm means no format recognized it — leaves her
@@ -365,8 +371,14 @@ pub async fn settle_step(
                 SettleStep::Spoke(text)
             }
         }
-        Some(Decision::Pass { reason, by }) => SettleStep::Passed { reason, by },
-        None => SettleStep::Passed { reason: None, by: crate::cognition::workspace::PassBy::Her },
+        Some(Decision::Pass { reason, by }) => {
+            // Her own choice closes what she was shown; a gate's refusal of her draft, or an empty generation, is none.
+            if let (crate::cognition::workspace::PassBy::Her, Some(body), Some(through)) = (&by, cycle.acting(), through) {
+                body.working_memory.settles(through);
+            }
+            SettleStep::Passed { reason, by }
+        }
+        None => SettleStep::Passed { reason: None, by: crate::cognition::workspace::PassBy::Empty },
     };
     reported(cycle, (step, metrics, step_receipts))
 }

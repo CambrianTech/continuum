@@ -113,7 +113,7 @@ impl LoadedGene {
     }
 }
 
-impl From<GeneLoadRefused> for crate::ai::inference_error::InferenceError {
+impl From<GeneLoadRefused> for continuum_types::ai::inference_error::InferenceError {
     fn from(refused: GeneLoadRefused) -> Self {
         match refused {
             GeneLoadRefused::NoBoard => Self::Unavailable(refused.to_string()), // cold: refusal path
@@ -121,14 +121,14 @@ impl From<GeneLoadRefused> for crate::ai::inference_error::InferenceError {
             GeneLoadRefused::Unleased { kind, bytes, .. } => Self::NoPlace {
                 bytes: usize::try_from(bytes).map_or(usize::MAX, |b| b), // a buffer past usize::MAX saturates; none reaches it
                 tier: match kind {
-                    ResourceKind::Vram => crate::ai::inference_error::TierKind::Vram,
-                    _ => crate::ai::inference_error::TierKind::Ram,
+                    ResourceKind::Vram => continuum_types::ai::inference_error::TierKind::Vram,
+                    _ => continuum_types::ai::inference_error::TierKind::Ram,
                 },
                 consumer: GENES_CONSUMER_ID,
             },
-            GeneLoadRefused::Load(load) => Self::GeneUnloadable(crate::ai::inference_error::GeneRefusal::Load(load)),
+            GeneLoadRefused::Load(load) => Self::GeneUnloadable(continuum_types::ai::inference_error::GeneRefusal::Load(continuum_types::ai::engine_cause::EngineCause::of(load))),
             GeneLoadRefused::Unread { path, kind } => {
-                Self::GeneUnloadable(crate::ai::inference_error::GeneRefusal::Unread { path: path.display().to_string(), kind }) // cold: refusal path
+                Self::GeneUnloadable(continuum_types::ai::inference_error::GeneRefusal::Unread { path: path.display().to_string(), kind }) // cold: refusal path
             }
             // read again, its identity is what it holds now: the turn asked again loads that
             GeneLoadRefused::Changed { .. } => Self::Transient(refused.to_string()), // cold: refusal path

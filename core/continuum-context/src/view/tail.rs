@@ -39,6 +39,11 @@ pub struct Judged<T> {
 }
 
 impl<T: Block> Judged<T> {
+    /// Who may read it: what a capture of a prompt carrying it withholds.
+    pub fn visibility(&self) -> crate::perceived::Visibility {
+        self.visibility
+    }
+
     /// Her tail with no view to judge it against (none could start, or her view is not placed
     /// yet): every item at `level`, as a view that holds nothing judges it (nothing is held, so
     /// nothing is a repeat or already shown).
@@ -126,6 +131,7 @@ impl<T: Block> View<T> {
     /// it is held, so her next prompt extends this one.
     pub fn append_tail(&mut self, judged: Vec<Judged<T>>) -> Advance {
         self.offered.clear(); // answered, or held now: nothing stays in flight
+        self.unanswered = false; // [`View::hold_offered`] says otherwise
         let mut advance = Advance::default();
         for Judged { id, element, level, text, visibility, attribution } in judged {
             if matches!(level, Level::Repeat { .. }) {
@@ -154,12 +160,39 @@ impl<T: Block> View<T> {
     /// attempt prefilled it again (prompt 239,207, reused 25,845; four times between 07:04Z and 08:25Z, no turn served).
     pub fn offer_tail(&mut self, judged: Vec<Judged<T>>) {
         self.offered = judged;
+        self.unanswered = true;
+    }
+
+    /// Whether the prompt this view was sent in still waits for its answer: the engine read it, or is part way through, and
+    /// the act that follows goes on with it. What it may hold was decided when it was sent. Deciding again while it waits
+    /// gives a prompt that parts from what was read near its start, and on a node whose reading takes longer than its
+    /// restarts are apart no act ends at all (Eitan, the Intel Mac, 2026-12-26: 122,000 to 126,000 tokens asked for at
+    /// 16:49, 18:41, 21:02 and 22:33Z, each read again from token 12,233 or so with 63,845 of them held).
+    pub fn unanswered(&self) -> bool {
+        self.unanswered
     }
 
     /// The engine refused the offered prompt before holding any of it (it does not fit, her grant moved): her next
     /// render judges her tail afresh, as if it had never been offered.
     pub fn withdraw_tail(&mut self) {
         self.offered.clear();
+        self.unanswered = false;
+    }
+
+    /// Let go of a tail offered and never answered when its engine would read past it sooner by starting it again: her
+    /// newest result then comes back sized by what she can read in an act (`crate::allocation`), and the act can end.
+    /// Held, it costs what is left of it to read, at least all but one act's worth; offered again it costs at most one
+    /// act's worth. So it goes only past twice what she `reads` in an act, and a tail sized by that rule never does,
+    /// however her rate drifts. Unmeasured, it stays. Eitan, the Intel Mac, 2026-12-26: a 312,223-char result, sent before
+    /// results were sized by her reading, was held as sent at every resume, and no act of theirs ended from 10:22Z on.
+    /// What it cost, if it was let go.
+    pub fn release_unreadable(&mut self, reads: Option<u32>, estimate: &dyn crate::cost::Estimate<T>) -> Option<usize> {
+        let tokens: usize = self.offered.iter().map(|judged| estimate.block(&judged.text)).sum();
+        if tokens <= (reads? as usize).saturating_mul(2) {
+            return None;
+        }
+        self.withdraw_tail();
+        Some(tokens)
     }
 
     /// Hold the tail offered and never answered, at the start of her next act: appended as it was offered, and
@@ -173,6 +206,7 @@ impl<T: Block> View<T> {
         let advance = self.append_tail(offered);
         self.sent_events = self.epoch.events().len();
         self.act = None;
+        self.unanswered = true;
         Some(advance)
     }
 }

@@ -246,7 +246,7 @@ fn a_cold_boot_below_the_floor_serves_rather_than_booting_dark() {
 // read VRAM; a VRAM-only implementation (the pre-fix code) fails the first assert.
 #[test]
 fn physical_capacity_follows_the_placement_not_the_installed_device() {
-    use crate::inference::llama_server::LanePlacement;
+    use crate::inference::engine_control::LanePlacement;
     // The measured Intel tier: 3.89 GB Radeon Pro 560X at used_mb 0.0, 32 GB RAM.
     let vram = 3_891_000_000u64;
     let ram = 32 * GB;
@@ -688,7 +688,7 @@ fn the_live_free_read_keeps_the_same_os_floor_the_planned_term_keeps() {
 // slot, eight exiled to a remote lane). The GPU arm is byte-identical to before.
 #[tokio::test]
 async fn a_cpu_placed_lane_budgets_against_the_ram_row_not_the_card() {
-    use crate::inference::llama_server::LanePlacement;
+    use crate::inference::engine_control::LanePlacement;
     use crate::resources::{DaemonConfig, GovernorConfig, MockCapacitySource, ResourceDaemon};
     let vram = Arc::new(MockCapacitySource::new(
         crate::resources::ResourceKind::Vram,

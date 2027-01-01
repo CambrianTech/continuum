@@ -68,6 +68,7 @@ mod tests {
 
     fn mind(id: u8, left: u64, step: Duration, switch: Duration) -> Mind<u8> {
         Mind {
+            request: None,
             mind: id,
             urgency: Urgency::Want,
             waited: Duration::ZERO,
@@ -83,6 +84,7 @@ mod tests {
             depth: Known::new(0.0, Basis::Hers),
             prefix_hit: Measured::Unmeasured,
             unserved: Measured::Unmeasured,
+            visit: crate::decide::cases::lane::DecodeVisit::Open,
             switch_unpriced: false,
         }
     }

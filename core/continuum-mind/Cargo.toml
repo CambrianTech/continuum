@@ -2,6 +2,7 @@
 name = "continuum-mind"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 publish = false
 repository = "https://github.com/CambrianTech/continuum"
 # The mind stamps her captures, continuity and rest seats with the build they ran on
@@ -10,6 +11,7 @@ repository = "https://github.com/CambrianTech/continuum"
 build = "../continuum-core/build.rs"
 
 [dependencies]
+continuum-machine = { workspace = true } # cut 4: governor and paging moved here
 continuum-process = { workspace = true }
 continuum-academy = { workspace = true }
 continuum-kernel = { workspace = true }
@@ -19,6 +21,7 @@ continuum-engine = { workspace = true }
 continuum-hands = { workspace = true }
 continuum-embedding = { workspace = true }  # work/similar and work/duplicates rank card text with its vector math
 continuum-live = { workspace = true }
+continuum-frame-block = { workspace = true } # delivery::Consumption: whether her look at a camera was read
 continuum-memory = { workspace = true }
 continuum-perception = { workspace = true }
 continuum-genome = { workspace = true }

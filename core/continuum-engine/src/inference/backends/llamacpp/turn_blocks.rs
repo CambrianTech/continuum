@@ -50,25 +50,25 @@ impl std::fmt::Display for TurnBlockRefused {
 
 /// A form that found no place, as the request it refused: the board's `NoRoom` is a wait for room, typed; any
 /// other refusal is a fault of the request.
-pub(crate) fn place_refused(refused: &continuum_context::block::PlaceRefused) -> crate::ai::inference_error::InferenceError {
+pub(crate) fn place_refused(refused: &continuum_context::block::PlaceRefused) -> continuum_types::ai::inference_error::InferenceError {
     use continuum_blocks::RegionRefusal;
     use continuum_context::block::PlaceRefused;
     match refused {
         PlaceRefused::Region(region) => match region.as_ref() {
-            RegionRefusal::NoRoom { bytes, tier } => crate::ai::inference_error::InferenceError::NoPlace {
+            RegionRefusal::NoRoom { bytes, tier } => continuum_types::ai::inference_error::InferenceError::NoPlace {
                 bytes: *bytes,
                 tier: *tier,
                 consumer: continuum_kernel::resources::topology::BLOCKS_CONSUMER_ID,
             },
-            RegionRefusal::Empty | RegionRefusal::Layout { .. } | RegionRefusal::OutOfMemory { .. } | RegionRefusal::Mapping(_) => {
-                crate::ai::inference_error::InferenceError::Transient(format!("no place for her prompt's forms: {region}"))
+            RegionRefusal::Empty | RegionRefusal::Layout { .. } | RegionRefusal::OutOfMemory { .. } | RegionRefusal::NotHost { .. } | RegionRefusal::Mapping(_) => {
+                continuum_types::ai::inference_error::InferenceError::Transient(format!("no place for her prompt's forms: {region}"))
             }
         },
-        PlaceRefused::Unfit(unfit) => crate::ai::inference_error::InferenceError::Transient(format!("no place for her prompt's forms: {unfit:?}")),
+        PlaceRefused::Unfit(unfit) => continuum_types::ai::inference_error::InferenceError::Transient(format!("no place for her prompt's forms: {unfit:?}")),
     }
 }
 
-impl From<TurnBlockRefused> for crate::ai::inference_error::InferenceError {
+impl From<TurnBlockRefused> for continuum_types::ai::inference_error::InferenceError {
     fn from(refused: TurnBlockRefused) -> Self {
         match &refused {
             TurnBlockRefused::Place(place) => place_refused(place),
@@ -102,7 +102,7 @@ impl TurnBlocks {
 
     /// Her generated `ids` for the act `generation`, at engine frame `frame`: the block alive for those ids under this
     /// tokenizer, else a new one in token form.
-    pub fn generated(&self, generation: crate::ai::RequestId, ids: &[i32], frame: u64) -> Result<Arc<MemoryBlock>, TurnBlockRefused> {
+    pub fn generated(&self, generation: continuum_types::ai::types::RequestId, ids: &[i32], frame: u64) -> Result<Arc<MemoryBlock>, TurnBlockRefused> {
         let id = generation.as_uuid();
         let birth = Birth {
             id: ElementId::of(&[b"generated", id.as_bytes()]),
@@ -173,13 +173,13 @@ mod tests {
     fn a_board_with_no_room_is_a_typed_wait_and_any_other_refusal_a_fault() {
         let no_room = PlaceRefused::Region(Arc::new(RegionRefusal::NoRoom { bytes: 52_651, tier: TierKind::Flash }));
         assert_eq!(
-            crate::ai::inference_error::InferenceError::from(TurnBlockRefused::Place(no_room)),
-            crate::ai::inference_error::InferenceError::NoPlace { bytes: 52_651, tier: TierKind::Flash, consumer: continuum_kernel::resources::topology::BLOCKS_CONSUMER_ID }
+            continuum_types::ai::inference_error::InferenceError::from(TurnBlockRefused::Place(no_room)),
+            continuum_types::ai::inference_error::InferenceError::NoPlace { bytes: 52_651, tier: TierKind::Flash, consumer: continuum_kernel::resources::topology::BLOCKS_CONSUMER_ID }
         );
         let empty = PlaceRefused::Region(Arc::new(RegionRefusal::Empty));
         assert!(matches!(
-            crate::ai::inference_error::InferenceError::from(TurnBlockRefused::Place(empty)),
-            crate::ai::inference_error::InferenceError::Transient(_)
+            continuum_types::ai::inference_error::InferenceError::from(TurnBlockRefused::Place(empty)),
+            continuum_types::ai::inference_error::InferenceError::Transient(_)
         ));
     }
 }

@@ -81,29 +81,45 @@ impl WorkingMemory {
     /// conversational turn AFTER the mind already used it (#139 prefill / #165 stale
     /// replay). `last_action_full` stays the ungated accessor for callers that want the
     /// raw slot regardless of settlement (snapshotting, tests).
-    /// The unsettled last action's sequence, whatever workspace she is rooted in now.
-    fn in_flight_action_seq(&self) -> Option<u64> {
-        self.last_action.lock().as_ref().map(|(seq, _)| *seq).filter(|s| *s >= self.active_from_seq.load(Ordering::Relaxed))
+    pub fn active_action_full(&self) -> Option<(u64, String)> {
+        let active = self.in_flight_action_seq()?;
+        self.last_action.lock().clone().filter(|(seq, _)| *seq == active)
     }
 
-    pub fn active_action_full(&self) -> Option<(u64, String)> {
+    /// The act whose result rides whole as her newest: unsettled, and made where her hands stand now. The one answer to
+    /// where a result is shown. What this names is left out of her history, and everything else is in it, so a result
+    /// she carries into another workspace is there, labelled with its own.
+    fn in_flight_action_seq(&self) -> Option<u64> {
         let actions = self.actions.lock();
-        let action = self.last_action.lock().clone()?;
-        let active_from = self.active_from_seq.load(Ordering::Relaxed);
-        let scope = self.scope.lock().clone();
-        let recorded = actions.get(action.0).and_then(|record| record.scope.as_deref());
-        let visible = scope_visible(recorded, scope.as_deref());
-        (action.0 >= active_from && visible).then_some(action)
+        let seq = self.last_action.lock().as_ref().map(|(seq, _)| *seq)?;
+        let recorded = actions.get(seq).and_then(|record| record.scope.as_deref());
+        let visible = scope_visible(recorded, self.scope.lock().as_deref());
+        (seq >= self.active_from_seq.load(Ordering::Relaxed) && visible).then_some(seq)
     }
 
     /// Typed results for the exact active batch whose text the caller is rendering.
     /// Unlike `active_act`, this retains every call (including multiple images)
     /// and cannot replay evidence from a settled, replaced or different workspace.
     pub fn active_action_observations(&self, seq: u64) -> Vec<Observation> {
+        self.read_active_batch(seq, |acts| acts.to_vec()).unwrap_or_default() // An absent batch contributes no observations.
+    }
+
+    /// Both camera admission and prompt assembly consult the same scoped receipt.
+    /// The admission check borrows the descriptors without cloning result text or opening pixels.
+    pub(crate) fn active_images<T>(&self, read: impl FnOnce(&mut dyn Iterator<Item = &crate::media::artifact::ImageArtifact>) -> T) -> Option<(u64, T)> {
+        let seq = self.in_flight_action_seq()?;
+        self.read_active_batch(seq, |acts| {
+            let mut images = acts.iter().flat_map(|act| act.output.image.iter()
+                .chain(act.output.additional_images.iter().flatten()));
+            (seq, read(&mut images))
+        })
+    }
+
+    fn read_active_batch<T>(&self, seq: u64, read: impl FnOnce(&[Observation]) -> T) -> Option<T> {
         if self.last_action.lock().as_ref().map(|(n, _)| *n) != Some(seq)
             || seq < self.active_from_seq.load(Ordering::Relaxed)
         {
-            return Vec::new();
+            return None;
         }
         let scope = self.scope.lock().clone();
         self.entries
@@ -114,8 +130,7 @@ impl WorkingMemory {
                 matches!(entry.kind, WmKind::Receipt { n } if n == seq)
                     && entry.scope == scope
             })
-            .map(|entry| entry.acts.clone())
-            .unwrap_or_default() // No matching scoped receipt means no typed observations are eligible.
+            .map(|entry| read(&entry.acts))
     }
 
     /// Original native batch for this exact active receipt, if captured. An empty
@@ -251,9 +266,10 @@ impl WorkingMemory {
 
     /// Her open views visible from where her hands stand, one `(key, full, pointer)` each: the items of
     /// her view's open-views stream (`context_streams::open_views`).
-    pub(crate) fn open_view_lines(&self) -> Vec<crate::cognition::open_views::ViewLine> {
+    /// A view's intent is offered only to the stream of the `activity` she had it in.
+    pub(crate) fn open_view_lines(&self, activity: continuum_persona_engine::protocol::ActivityId) -> Vec<crate::cognition::open_views::ViewLine> {
         let scope = self.scope.lock().clone();
-        self.open_views.lock().lines(scope.as_deref())
+        self.open_views.lock().lines(scope.as_deref(), |room| crate::cognition::context_streams::activity::holds(activity, room))
     }
 
     /// Keys of her open views her hands cannot see from where they stand now.
@@ -273,8 +289,9 @@ impl WorkingMemory {
     /// pointer, and the view prices and loads the whole through the source (`continuum_context::StoredWhole`).
     /// Her act in flight (her newest, riding whole after her view) rendered as every other act is:
     /// what her view judges on its arrival (CONTINUUM-ENGINE section 5 invariant 4). `None` with none in flight.
-    pub(crate) fn in_flight_rendering(&self) -> Option<ActRendering> {
-        let seq = self.in_flight_action_seq()?;
+    /// Act `seq` as her actions render it: the act a caller already read, by its number, so two reads of "her act
+    /// in flight" can never name different acts (Codex on #6658).
+    pub(crate) fn rendering_of(&self, seq: u64) -> Option<ActRendering> {
         self.actions.lock().get(seq).map(act_rendering)
     }
 
@@ -315,7 +332,7 @@ impl WorkingMemory {
         // tail when the next act replaces it: an append at the frontier, so the prefix
         // ahead of it stays byte-stable.
         // One mind: every result is shown from every workspace, labelled with its own.
-        // The in-flight action is excluded by sequence, never by root: one prefix everywhere.
+        // Only the act shown whole after them is left out, and it is the newest: one prefix everywhere.
         let active = self.in_flight_action_seq();
         let actions = self.actions.lock();
         let eligible = |record: &&action_log::ActionRecord| Some(record.seq) != active;
@@ -423,7 +440,8 @@ impl WorkingMemory {
     /// The whole set, replaced, so nothing can drift.
     pub(super) fn publish_live_handles(&self) {
         // Resident records only: one that left for her archive is the archive's reference.
-        let receipts = self.actions.lock().receipt_keys();
+        let mut receipts = self.actions.lock().receipt_keys();
+        receipts.extend(self.unread.lock().iter().flat_map(super::Unread::keeps).cloned());
         let mut children = self.receipt_children.lock();
         // Dependencies live exactly as long as their receipt: drop those of receipts that
         // are neither retained nor indexed as a pointer.
@@ -434,6 +452,24 @@ impl WorkingMemory {
         // A thought shed to its handle exists only on disk: live while her log names it.
         handles.extend(self.thoughts.lock().handles().map(str::to_owned));
         crate::cognition::result_store::publish_live_handles(self.instance, handles);
+    }
+
+    /// She answered, in words or by choosing to pass, a turn that began with act `through` as her last
+    /// ([`active_action_full`](Self::active_action_full)): results through it have done their "what next" job, and no
+    /// later turn, nor a restart, asks her about them again. A newer one stays hers to answer. This says nothing of what
+    /// she read or learned, and writes nothing in her trail: words write their own, and a pass says nothing.
+    pub fn settles(&self, through: u64) {
+        self.active_from_seq.fetch_max(through.saturating_add(1), Ordering::Relaxed);
+        self.touch();
+    }
+
+    /// Answers in words as a turn does: what she is shown now is settled, then her words are in her trail.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn answers(&self, words: &str, room: Option<Uuid>) {
+        if let Some((shown, _)) = self.active_action_full() {
+            self.settles(shown);
+        }
+        self.record_settlement(words, room);
     }
 
     /// Record that the persona SETTLED — produced an utterance and closed the current
@@ -472,16 +508,6 @@ impl WorkingMemory {
             room,
         });
         drop(e);
-        // Settling closes over the current act→observe loop: the most recent action's
-        // FULL result has done its "what next" job. Advance the active boundary PAST it
-        // so the full block stops riding along subsequent conversational turns (#139/#165
-        // stale-result-replay). A later act re-activates by minting a higher seq. Nothing
-        // acted yet (last_action None) → nothing to close. `fetch_max` so it never regresses.
-        if let Some((seq, _)) = self.last_action.lock().as_ref() {
-            let next_active = seq.saturating_add(1);
-            self.active_from_seq
-                .fetch_max(next_active, Ordering::Relaxed);
-        }
     }
 
     /// Her acts for `room` since `since_ms` after her latest that changed the world

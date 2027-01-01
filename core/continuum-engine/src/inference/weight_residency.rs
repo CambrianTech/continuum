@@ -46,8 +46,8 @@ impl WeightResidency {
     ///   offloaded lane still keeps some (Metal=4.7GB CPU_Mapped=0.3GB), so a host staging
     ///   buffer never makes a GPU lane read as CPU;
     /// - no bytes, or any non-host backend this does not know: `None`, fail closed.
-    pub fn observed_placement(&self) -> Option<crate::inference::llama_server::LanePlacement> {
-        use crate::inference::llama_server::LanePlacement;
+    pub fn observed_placement(&self) -> Option<crate::inference::engine_control::LanePlacement> {
+        use crate::inference::engine_control::LanePlacement;
         if self.total_bytes() == 0 {
             return None;
         }
@@ -193,6 +193,25 @@ pub enum KvHolding {
     /// files of 1.47 GiB each, every one sized for the full 262,144 tokens, while the grants divided
     /// one stream's 262,144 among the minds and served them 18,898 to 35,238).
     PerMind,
+}
+
+impl KvHolding {
+    /// How an engine launched at `placement` will hold its minds' KV, known before it loads: per mind where the device
+    /// it computes on views her host block in place, shared where her rows are copied into device memory. The device's
+    /// half of what a running engine reports (`EngineGeometry::holding`); the Core's paged K/V cache is the other half.
+    /// A launch with no saved stream cost reads it, so a first boot never sizes a mapped window as resident memory nor
+    /// a copied one as free.
+    pub fn before_load(placement: crate::inference::engine_control::LanePlacement) -> Self {
+        use crate::inference::engine_control::LanePlacement;
+        let offload = match placement {
+            LanePlacement::Gpu => true,
+            LanePlacement::Cpu => false,
+        };
+        match llama::HostMemory::before_load(offload) {
+            llama::HostMemory::Viewed => Self::PerMind,
+            llama::HostMemory::Copied => Self::Shared,
+        }
+    }
 }
 
 impl ContextGeometry {
@@ -382,7 +401,7 @@ mod tests {
     // bytes, or no field at all decide nothing.
     #[test]
     fn a_lane_placement_is_read_from_where_its_weights_live() {
-        use crate::inference::llama_server::LanePlacement;
+        use crate::inference::engine_control::LanePlacement;
         let r = |pairs: &[(&str, u64)]| WeightResidency {
             per_backend: pairs.iter().map(|(n, b)| (n.to_string(), *b)).collect(),
         };

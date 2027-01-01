@@ -5,12 +5,16 @@ use std::sync::{Arc, OnceLock, Weak};
 
 use super::{TrackedDir, CARGO_TARGET_CLASSES};
 use crate::orm::{adapter::StorageAdapter, OrmStore};
-use crate::paging::PressureBroker;
+use continuum_machine::paging::PressureBroker;
 use crate::system_resources::{CargoTargetPool, DiskPressureMonitor};
 use futures::FutureExt;
 use parking_lot::Mutex;
 mod record;
 use record::RootRecord;
+mod tree_use;
+pub use tree_use::{BuildStamp, Evicting, TreeHeld};
+#[cfg(any(test, feature = "test-fixtures"))]
+pub use tree_use::{admit_fixture_writer, fixture_tree_held};
 
 pub(super) static TRACKED_DIRS: OnceLock<Registry> = OnceLock::new();
 
@@ -66,6 +70,11 @@ struct State {
     consumers: Option<Consumers>,
     active: std::collections::HashMap<std::path::PathBuf, usize>,
     permanent: std::collections::HashSet<std::path::PathBuf>,
+    /// Open workspaces with the trees their builds hold, and the trees an eviction holds (`tree_use`).
+    workspaces: std::collections::HashMap<std::path::PathBuf, tree_use::OpenWorkspace>,
+    evicting: std::collections::HashSet<std::path::PathBuf>,
+    /// Published when an eviction ends: a writer waiting on that tree rechecks.
+    eviction_ended: Arc<tokio::sync::Notify>,
 }
 #[derive(Clone, Debug)]
 struct Observation {
@@ -100,6 +109,8 @@ struct DurableRoots {
 pub struct CargoAdmission {
     grant: Option<crate::system_resources::confinement::CargoTargetGrant>,
     lease: Arc<RootLease>,
+    /// The tree's build stamp when this command was admitted (`tree_use`).
+    before: BuildStamp,
 }
 impl CargoAdmission {
     pub fn grant(&self) -> Option<&crate::system_resources::confinement::CargoTargetGrant> {
@@ -130,6 +141,31 @@ impl Drop for RootLease {
     }
 }
 
+/// Why a stored root cannot be owned by this build.
+#[derive(Debug, thiserror::Error)]
+enum Unownable {
+    #[error("no cache class here has its name")]
+    Class,
+    #[error("its path does not decode")]
+    Path,
+    #[error("its path is not absolute")]
+    Relative,
+}
+
+async fn forget(store: &OrmStore<RootRecord>, record: &RootRecord) -> Result<(), String> {
+    let id = uuid::Uuid::parse_str(&record.base.id).map_err(|error| error.to_string())?;
+    store.delete(id).await.map(drop).map_err(|error| error.to_string())
+}
+
+/// The physical root `record` names.
+fn root_of(record: &RootRecord) -> Result<std::path::PathBuf, Unownable> {
+    if !CARGO_TARGET_CLASSES.contains(&record.class.as_str()) {
+        return Err(Unownable::Class);
+    }
+    let path = record.path.decode().map_err(|_undecodable| Unownable::Path)?;
+    if path.is_absolute() { Ok(path) } else { Err(Unownable::Relative) }
+}
+
 impl Registry {
     pub(super) async fn new(dirs: Vec<Arc<TrackedDir>>) -> Self {
         let registry = Self(
@@ -140,6 +176,9 @@ impl Registry {
                 consumers: None,
                 active: Default::default(),
                 permanent: Default::default(),
+                workspaces: Default::default(),
+                evicting: Default::default(),
+                eviction_ended: Default::default(),
             })),
             tokio::sync::Mutex::new(None),
             Mutex::new(Default::default()),
@@ -431,13 +470,18 @@ impl Registry {
             .map_err(|error| error.to_string())?;
         let mut saved = std::collections::HashMap::new();
         for (_, record) in store.find_all().await.map_err(|error| error.to_string())? { // bounded: one record per tracked cargo root, retired when it empties
-            if !CARGO_TARGET_CLASSES.contains(&record.class.as_str()) {
-                return Err(format!("unknown tracked Cargo class {}", record.class));
-            }
-            let path = record.path.decode()?;
-            if !path.is_absolute() {
-                return Err("stored cache root is not absolute".into());
-            }
+            let path = match root_of(&record) {
+                Ok(path) => path,
+                Err(why) => {
+                    // Refusing here refused every writer on the node, on every tick, for one row (IntelMac, 2026-12-20 to
+                    // 12-26: no resident had a shell), and so would refusing because the row will not go. What it recorded
+                    // is derived: a writer that uses the root is admitted and recorded again.
+                    let kept = forget(&store, &record).await.err();
+                    continuum_base::probe!(class = "disk.root_record.unusable", record_class = %record.class, path = ?record.path, why = %why, kept = ?kept,
+                        "a stored cache root nothing here can own was left out, and dropped unless `kept` says why not; the others are restored");
+                    continue;
+                }
+            };
             // Stored paths already name physical roots. Offline volumes do not
             // need a filesystem probe to recover their durable ownership.
             self.register_resolved(path.clone(), record.citizen)?;
@@ -460,15 +504,13 @@ impl Registry {
     async fn admit_within(&self, path: &Path, bound: std::time::Duration) -> Result<Arc<RootLease>, String> {
         let observation = self.path_work_within(path, PathWork::Observe, bound).await?;
         let physical = observation.path;
+        // The writer's hold first, before the durable lock: an eviction of this tree in flight is waited out here
+        // without holding up any other tree's admission (`tree_use`).
+        let lease = self.writer(&physical).await;
         let mut durable = self.1.lock().await;
         let records = durable
             .as_mut()
             .ok_or_else(|| "disk root ownership has not restored yet".to_string())?;
-        *self.0.lock().active.entry(physical.clone()).or_default() += 1;
-        let lease = Arc::new(RootLease {
-            state: self.0.clone(),
-            path: physical.clone(),
-        });
         records
             .remember("cargo-target", &physical, observation.volume)
             .await?;
@@ -538,11 +580,7 @@ impl Registry {
                     continue;
                 }
             }
-            records
-                .store
-                .delete(uuid::Uuid::parse_str(&before.base.id).map_err(|error| error.to_string())?)
-                .await
-                .map_err(|error| error.to_string())?;
+            forget(&records.store, &before).await?;
             records.saved.remove(&path);
             let mut state = self.0.lock();
             if let Some(index) = state.dirs.iter().position(|dir| dir.path() == path) {
@@ -556,7 +594,7 @@ impl Registry {
                     }
                     if let Some(broker) = consumers.broker.upgrade() {
                         let pool = CargoTargetPool::new(dir, 0);
-                        broker.unregister(crate::paging::ResourcePool::tier_name(&pool));
+                        broker.unregister(continuum_machine::paging::ResourcePool::tier_name(&pool));
                     }
                 }
             }
@@ -663,10 +701,34 @@ pub async fn admit_cargo_target(
                 prepared.path,
                 policy,
             )),
+            before: BuildStamp::read(&lease.path).await,
             lease,
         });
     }
-    Ok(CargoAdmission { grant: None, lease })
+    Ok(CargoAdmission { grant: None, before: BuildStamp::read(&lease.path).await, lease })
+}
+
+/// The eviction of the cargo tree at `tree`, or who holds it (`tree_use`). No registry is installed only before
+/// boot binds one, and then no writer has been admitted to anything: `None`, and cargo's locks are the guard.
+pub(crate) fn evict_cargo_tree(tree: &Path) -> Result<Option<Evicting>, TreeHeld> {
+    match writer_registry() {
+        Ok(registry) => registry.evicting(tree).map(Some),
+        Err(_) => Ok(None),
+    }
+}
+
+/// Hands opened on `workspace` (`tree_use`). Before boot binds a registry there is nothing to record into.
+pub fn cargo_workspace_opened(workspace: &Path) {
+    if let Ok(registry) = writer_registry() {
+        registry.workspace_opened(workspace);
+    }
+}
+
+/// Hands on `workspace` were released: with its last hands its builds hold no cargo tree any more.
+pub fn cargo_workspace_released(workspace: &Path) {
+    if let Ok(registry) = writer_registry() {
+        registry.workspace_released(workspace);
+    }
 }
 
 fn register_pool(broker: &PressureBroker, dir: Arc<TrackedDir>) {
@@ -757,10 +819,13 @@ pub async fn adopt_discovered_cargo_trees() {
     let known: std::collections::HashSet<std::path::PathBuf> =
         registry.snapshot().iter().map(|dir| dir.path().to_path_buf()).collect();
     for tree in found.into_iter().filter(|tree| !known.contains(tree)) {
-        match registry.adopt(&tree).await {
-            Ok(_) => continuum_base::probe!(class = "disk.cargo.adopted", path = %tree.display(), "a build tree cargo wrote joined the eviction owner"),
-            Err(error) => continuum_base::probe!(class = "disk.cargo.adopt_refused", path = %tree.display(), %error, "a discovered build tree could not be registered; the next scan tries again"),
-        }
+        let refused = match registry.adopt(&tree).await {
+            Ok(_) => None,
+            Err(error) => Some(error),
+        };
+        let outcome = if refused.is_none() { "adopted" } else { "refused" };
+        continuum_base::probe!(class = "disk.cargo.adoption", path = %tree.display(), outcome, refused = ?refused,
+            "a discovered build tree joined the eviction owner, or was refused and is tried again by the next scan");
     }
 }
 

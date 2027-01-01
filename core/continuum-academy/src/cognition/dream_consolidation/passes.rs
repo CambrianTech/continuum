@@ -1,6 +1,9 @@
 //! The dream, review and supersession passes (free functions over a reflector).
 
+use super::part::Parts;
+use super::reader::Reader;
 use super::*;
+use crate::identity::PeerId;
 
 /// A lens reports the same typed reason the pass owner uses for retry.
 /// Raw inference errors can contain the resident's private text.
@@ -50,7 +53,9 @@ pub(super) struct Dream {
     pub(super) reflector: PersonaReflector,
     pub(super) distiller: SemanticDistiller,
     pub(super) persona_id: Uuid,
-    pub(super) consolidated: Arc<Mutex<HashMap<Uuid, Arc<HashSet<Uuid>>>>>,
+    /// The node it runs on.
+    pub(super) node: PeerId,
+    pub(super) digested: Arc<Digested>,
     pub(super) reviewed: Arc<Mutex<HashMap<Uuid, HashSet<Uuid>>>>,
 }
 
@@ -59,8 +64,9 @@ pub(super) struct Dream {
 /// Finished when every selected episode cluster was admitted or deduplicated; otherwise the first reason one was not.
 /// The existing historian and belief-review tails are optional follow-on work;
 /// their failures do not undo admitted cluster facts or claim a training result.
-pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, fresh: Vec<Engram>, settlement: Option<ReviewSettlement<'_>>) -> PassEnd {
-    let Dream { reflector, distiller, persona_id, consolidated, reviewed } = dream;
+pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, settlement: Option<ReviewSettlement<'_>>) -> PassEnd {
+    let Dream { reflector, distiller, persona_id, node, digested, reviewed } = dream;
+    let _working = distiller.hold();
     if let Some(captured) = &settlement {
         for id in captured.ids {
             continuum_base::probe!(class = "dream.review_selected", persona = %persona_id,
@@ -68,7 +74,7 @@ pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, fresh: 
                 "review selected for this pass");
         }
     }
-    let mut published = 0usize;
+    let mut facts: Vec<Engram> = Vec::new();
     let mut unfinished: Option<Unfinished> = None;
     let mut historian_admitted = false;
     // A cluster larger than one generation is read in turns: what one was not shown is the next one's.
@@ -133,9 +139,12 @@ pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, fresh: 
         reviewed.lock().entry(persona_id).or_default().extend(rotating.into_iter().filter(|id| fact.reviewed.contains(id)));
 
         match reflector.admission.admit_reflection(semantic_engram(&fact)) {
-            Ok(AdmissionDecision::Admit { .. }) => {
-                published += 1;
-                mark_consolidated(&consolidated, persona_id, shown);
+            Ok(AdmissionDecision::Admit { engram, .. }) => {
+                if let Err(error) = digested.mark(persona_id, shown, engram.id, &reflector.admission).await {
+                    digested::unanswered(persona_id, &error);
+                    unfinished.get_or_insert(Unfinished::Unrecorded);
+                }
+                facts.push(engram);
                 // Apply the model's supersession verdict (#221 slice 2):
                 // the replaced beliefs drop to the salience floor NOW —
                 // the new fact out-ranks them in recall immediately, and
@@ -148,11 +157,14 @@ pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, fresh: 
             Ok(AdmissionDecision::Drop { reason: AdmissionDropReason::NotMemorable { .. } | AdmissionDropReason::PolicyDeniedAdmission { .. } }) => {
                 unfinished.get_or_insert(Unfinished::Unadmitted);
             }
-            Ok(AdmissionDecision::Drop { reason: AdmissionDropReason::Duplicate { .. } }) => {
+            Ok(AdmissionDecision::Drop { reason: AdmissionDropReason::Duplicate { existing_engram_id } }) => {
                 // Content-hash dedup already has this fact (e.g. a
                 // post-restart re-distillation). Mark the sources
                 // consolidated so we stop re-spending inference on them.
-                mark_consolidated(&consolidated, persona_id, shown);
+                if let Err(error) = digested.mark(persona_id, shown, existing_engram_id, &reflector.admission).await {
+                    digested::unanswered(persona_id, &error);
+                    unfinished.get_or_insert(Unfinished::Unrecorded);
+                }
             }
             Ok(AdmissionDecision::Quarantine { .. }) => {
                 unfinished.get_or_insert(Unfinished::Unadmitted);
@@ -183,16 +195,13 @@ pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, fresh: 
         }
     }
 
-    // The wander pass (#145 outlier A): when the dream actually digested
-    // something, the historian takes ONE look across the same fresh window
-    // and leaves ONE provenance-tagged thought about the pattern in her own
-    // recent history. Gated on `published > 0` so it fires at most once per
-    // dreaming tick and never on already-consolidated material (the next
-    // tick finds nothing fresh and sleeps) — bounded interiority, not a
-    // second automaton.
-    if published > 0 {
+    // The wander pass (#145 outlier A): when the dream learned something, the historian takes ONE look across the facts it
+    // just distilled and leaves ONE provenance-tagged thought about the pattern in her own recent history. It reads the
+    // facts, not the episodes they came from: handed the episodes, every dream read her history twice (the M5, 2026-12-27:
+    // 955 observations until 17:59Z, then 966 from 18:01Z, 45 min more, no restart between them; card 1920596a).
+    if !facts.is_empty() {
         match distiller
-            .distill_with(LENS_HISTORIAN, Some(persona_id), &fresh)
+            .distill_with(LENS_HISTORIAN, Some(persona_id), &facts)
             .await
         {
             Ok(thought) => {
@@ -200,10 +209,7 @@ pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, fresh: 
                     .admission
                     .admit_reflection(thought_engram(&thought, LENS_HISTORIAN))
                 {
-                    Ok(AdmissionDecision::Admit { .. }) => {
-                        published += 1;
-                        historian_admitted = true;
-                    }
+                    Ok(AdmissionDecision::Admit { .. }) => historian_admitted = true,
                     Ok(_) => {}
                     Err(err) => {
                         tracing::warn!(
@@ -232,7 +238,7 @@ pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, fresh: 
     // Optional follow-on work: its failure is named here and never undoes the facts above.
     let backlog_review = match backlog.is_empty() {
         true => "none",
-        false => match review_pass(&reflector, persona_id, backlog, &reviewed).await {
+        false => match review_pass(&reflector, (persona_id, node), backlog, &reviewed).await {
             Ok(()) => "finished",
             Err(why) => why.name(),
         },
@@ -240,7 +246,7 @@ pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, fresh: 
 
     tracing::info!(
         persona = %persona_id,
-        published,
+        published = facts.len() + usize::from(historian_admitted),
         clusters = clusters.len(),
         clusters_processed = unfinished.is_none(),
         historian_admitted,
@@ -255,15 +261,24 @@ pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, fresh: 
 }
 
 /// Use this mind's granted budget. Only a shared lane can override its binding with a genome alias.
-pub(super) fn distiller_for(reflector: &PersonaReflector) -> Option<SemanticDistiller> {
+pub(super) fn distiller_for(reflector: &PersonaReflector, node: PeerId) -> Option<SemanticDistiller> {
+    distiller_by(reflector, |model| (Parts::served(model), Reader::served(model, node)))
+}
+
+/// [`distiller_for`], its parts and its reader chosen by `served` for the model the pass resolved, however it was resolved: the
+/// node's own engine is reached in process, never as a shared pool (`serves_on_shared_pool`). Only for a lane of this
+/// node: a mind placed on a peer that serves the same model is read there, at that node's cost and on no stream of ours.
+pub(super) fn distiller_by(reflector: &PersonaReflector, served: impl FnOnce(&str) -> (Parts, Reader)) -> Option<SemanticDistiller> {
     let model = if reflector.adapter.serves_on_shared_pool() {
         let live = crate::inference::llama_server::current_serving();
         if !live.ready { return None; }
         Some(live.active_model?)
     } else {
-        reflector.model.clone()
+        reflector.model.clone() // cold: once a pass
     };
-    Some(SemanticDistiller::new(Arc::clone(&reflector.adapter), reflector.observation_bytes()).with_model(model))
+    let here = reflector.adapter.capabilities().is_local;
+    let (parts, reader) = model.as_deref().filter(|_| here).map_or((Parts::Window, Reader::OneOff), served); // map_or: an adapter with one implicit model names none to measure or keep, a peer's lane is not ours to
+    Some(SemanticDistiller::new(Arc::clone(&reflector.adapter), reflector.observation_bytes()).with_model(model).in_parts(parts).read_by(reader))
 }
 
 /// Apply the model's supersession verdict: demote each replaced belief to the
@@ -304,11 +319,12 @@ fn apply_supersessions(reflector: &PersonaReflector, persona_id: Uuid, supersede
 /// evening and the review-only branch never once fired).
 pub(super) async fn review_pass(
     reflector: &PersonaReflector,
-    persona_id: Uuid,
+    (persona_id, node): (Uuid, PeerId),
     beliefs: Vec<Engram>,
     reviewed: &Arc<Mutex<HashMap<Uuid, HashSet<Uuid>>>>,
 ) -> Result<(), Unfinished> {
-    let distiller = distiller_for(reflector).ok_or(Unfinished::NoWindow)?;
+    let distiller = distiller_for(reflector, node).ok_or(Unfinished::NoWindow)?;
+    let _working = distiller.hold();
     // A failed generation leaves the batch unreviewed for a later attempt.
     let fact = distiller.review(LENS_REVIEWER, Some(persona_id), &beliefs).await
         .map_err(|err| undistilled(persona_id, LENS_REVIEWER, err))?;
@@ -330,15 +346,7 @@ pub(super) async fn review_pass(
     };
     let superseded: Vec<Uuid> = fact.supersedes.iter().copied().filter(|id| *id != survivor).collect();
     apply_supersessions(reflector, persona_id, &superseded);
-    let (covered, superseded_n) = (fact.reviewed, superseded.len());
-    reviewed.lock().entry(persona_id).or_default().extend(covered.iter().copied());
-    tracing::info!(
-        persona = %persona_id,
-        reviewed = covered.len(),
-        superseded = superseded_n,
-        probe_class = "persona.dream.review_pass",
-        "dream: quiet-day belief review complete"
-    );
+    reviewed.lock().entry(persona_id).or_default().extend(fact.reviewed);
     Ok(())
 }
 
@@ -352,33 +360,4 @@ pub(super) fn reviewable(
 ) -> Vec<Engram> {
     let before = continuum_base::time::EpochMs::now().millis().saturating_sub(REVIEW_MIN_AGE_MS);
     admission.semantic_beliefs_oldest_where(exclude, before, batch, |belief| distiller.can_review(belief))
-}
-
-/// Episodics not yet folded into a fact for this persona.
-#[cfg(test)]
-pub(super) fn fresh_episodics(
-    consolidated: &Arc<Mutex<HashMap<Uuid, Arc<HashSet<Uuid>>>>>,
-    persona_id: Uuid,
-    episodics: &[Engram],
-) -> Vec<Engram> {
-    let consolidated = consolidated.lock();
-    let seen = consolidated.get(&persona_id);
-    episodics
-        .iter()
-        .filter(|e| seen.map_or(true, |set| !set.contains(&e.id)))
-        .cloned()
-        .collect()
-}
-
-/// Record a cluster's episodics as consolidated (clustering-input dedup).
-fn mark_consolidated(
-    consolidated: &Arc<Mutex<HashMap<Uuid, Arc<HashSet<Uuid>>>>>,
-    persona_id: Uuid,
-    cluster: &[Engram],
-) {
-    let mut consolidated = consolidated.lock();
-    let set = Arc::make_mut(consolidated.entry(persona_id).or_default());
-    for e in cluster {
-        set.insert(e.id);
-    }
 }

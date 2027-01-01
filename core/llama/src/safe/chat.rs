@@ -31,7 +31,7 @@ use crate::sys;
 extern "C" {
     fn continuum_chat_init(model: *const sys::llama_model, override_template: *const c_char, reply: *mut Reply) -> c_int;
     fn continuum_chat_free(chat: *mut c_void);
-    fn continuum_chat_render_new(chat: *const c_void, request: *const c_char, reasoning: c_int, reply: *mut Reply) -> c_int;
+    fn continuum_chat_render_messages(chat: *const c_void, request: *const c_char, reasoning: c_int, shown: *const u32, count: usize, reply: *mut Reply) -> c_int;
 }
 
 /// A view into a native object, valid while that object lives.
@@ -148,9 +148,15 @@ impl ChatTemplates {
     /// `grammar`, `enable_thinking`, `add_generation_prompt`, `parallel_tool_calls`), parsing its
     /// reasoning as `reasoning`.
     pub fn render(&self, request: &str, reasoning: ReasoningFormat) -> Result<ChatRender, ChatRefusal> {
+        self.render_shown(request, reasoning, &[])
+    }
+
+    /// Wire indices must be strictly increasing. Only unchanged, rendered text
+    /// can yield a range. A template may omit or rearrange a nominated message.
+    pub fn render_shown(&self, request: &str, reasoning: ReasoningFormat, shown: &[u32]) -> Result<ChatRender, ChatRefusal> {
         let request = c_text("render", request)?;
         let mut reply = Reply::new();
-        let status = unsafe { continuum_chat_render_new(self.ptr.as_ptr(), request.as_ptr(), reasoning.code(), &mut reply) };
+        let status = unsafe { continuum_chat_render_messages(self.ptr.as_ptr(), request.as_ptr(), reasoning.code(), shown.as_ptr(), shown.len(), &mut reply) };
         ChatRender::taken(reply.taken("render", status)?)
     }
 }

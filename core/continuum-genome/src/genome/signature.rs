@@ -188,10 +188,36 @@ impl GeneSignature {
             return Err(MintRefusal::EmptyCorpus);
         }
         let started = std::time::Instant::now();
-        // One batched pass over the corpus (card d157d382): text by text cost a call and a
-        // lease per example.
-        let embeddings = embedder.embed_many(corpus_texts).await;
+        // A signature needs every vector. Ask for one full provider lease at a time so a
+        // refused batch ends the mint before any more work is scheduled. Borrow each slice
+        // in corpus order, keeping the vectors needed by the shared clustering kernel.
+        let width = embedder.batch_width().await.get();
         let dim = embedder.dim();
+        let mut embeddings = Vec::with_capacity(corpus_texts.len());
+        for texts in corpus_texts.chunks(width) {
+            let batch = embedder.embed_many(texts).await;
+            if batch.len() != texts.len() {
+                return Err(MintRefusal::Miscounted {
+                    embedder: embedder.id().to_owned(),
+                    asked: texts.len(),
+                    got: batch.len(),
+                });
+            }
+            for answer in batch {
+                let vector = answer.map_err(|unavailable| MintRefusal::Unembedded {
+                    embedder: embedder.id().to_owned(),
+                    unavailable,
+                })?;
+                if vector.len() != dim {
+                    return Err(MintRefusal::WrongDimensions {
+                        embedder: embedder.id().to_owned(),
+                        declared: dim,
+                        got: vector.len(),
+                    });
+                }
+                embeddings.push(vector);
+            }
+        }
         continuum_base::probe!(
             class = "genome.signature.embedded",
             embedder = %embedder.id(),
@@ -199,17 +225,6 @@ impl GeneSignature {
             ms = started.elapsed().as_millis() as u64,
             "a gene signature's corpus was embedded"
         );
-        if embeddings.len() != corpus_texts.len() {
-            return Err(MintRefusal::Miscounted { embedder: embedder.id().to_owned(), asked: corpus_texts.len(), got: embeddings.len() });
-        }
-        // A corpus text with no vector is refused, never minted into the centroid as zeros.
-        let embeddings: Vec<Vec<f32>> = embeddings
-            .into_iter()
-            .collect::<Result<_, _>>()
-            .map_err(|unavailable| MintRefusal::Unembedded { embedder: embedder.id().to_owned(), unavailable })?;
-        if let Some(e) = embeddings.iter().find(|e| e.len() != dim) {
-            return Err(MintRefusal::WrongDimensions { embedder: embedder.id().to_owned(), declared: dim, got: e.len() });
-        }
         // Centroid: mean of (already-normalized) embeddings, re-normalized.
         let mut centroid = vec![0.0f32; dim];
         for e in &embeddings {
@@ -401,9 +416,71 @@ mod tests {
         assert_eq!(err, MintRefusal::EmptyCorpus);
     }
 
+    struct TwoWide {
+        inner: crate::ai::embedding::CountingEmbedder,
+        refuse: Option<usize>,
+    }
+
+    #[async_trait::async_trait]
+    impl EmbeddingProvider for TwoWide {
+        fn id(&self) -> &str {
+            self.inner.id()
+        }
+
+        fn dim(&self) -> usize {
+            self.inner.dim()
+        }
+
+        async fn batch_width(&self) -> std::num::NonZeroUsize {
+            std::num::NonZeroUsize::MIN.saturating_add(1)
+        }
+
+        async fn embed(&self, _: &str) -> crate::ai::embedding::Embedded {
+            panic!("a mint must issue batches")
+        }
+
+        async fn embed_many(&self, texts: &[String]) -> Vec<crate::ai::embedding::Embedded> {
+            let mut answers = self.inner.embed_many(texts).await;
+            if Some(self.inner.batches.load(std::sync::atomic::Ordering::SeqCst)) == self.refuse {
+                answers[0] = Err(crate::ai::embedding::EmbedUnavailable::Degenerate);
+            }
+            answers
+        }
+    }
+
+    #[tokio::test]
+    async fn a_mint_stops_at_the_first_refused_lease_and_never_routes_a_partial_centroid() {
+        use std::sync::atomic::Ordering;
+        let texts = ["a", "bb", "ccc", "dddd", "eeeee"].map(String::from);
+        let provider = |refuse| {
+            Arc::new(TwoWide {
+                inner: crate::ai::embedding::CountingEmbedder::new("counting"),
+                refuse,
+            })
+        };
+        let refused = provider(Some(2));
+        let embedder: Arc<dyn EmbeddingProvider> = refused.clone();
+        let result = GeneSignature::mint(&texts, corpus_ref(), &embedder, 1_000).await;
+        assert!(matches!(result, Err(MintRefusal::Unembedded { .. })));
+        assert_eq!(refused.inner.batches.load(Ordering::SeqCst), 2);
+
+        let complete = provider(None);
+        let embedder: Arc<dyn EmbeddingProvider> = complete.clone();
+        let split = GeneSignature::mint(&texts, corpus_ref(), &embedder, 1_000)
+            .await
+            .expect("tail batch");
+        assert_eq!(complete.inner.batches.load(Ordering::SeqCst), 3);
+        let whole: Arc<dyn EmbeddingProvider> =
+            Arc::new(crate::ai::embedding::CountingEmbedder::new("counting"));
+        let reference = GeneSignature::mint(&texts, corpus_ref(), &whole, 1_000)
+            .await
+            .expect("single batch");
+        assert_eq!(split.centroid, reference.centroid);
+    }
+
     // what this catches (card d157d382, the 5090 2026-10-10): a signature minted text by
     // text cost one embed call (and one lease) per training example, ~75 min of a
-    // 113-example dispatch. The mint must embed its whole corpus in ONE batched call.
+    // 113-example dispatch. A corpus that fits one lease needs only one batch.
     #[tokio::test]
     async fn a_mint_embeds_its_corpus_in_one_batch() {
         let counting = Arc::new(crate::ai::embedding::CountingEmbedder::new("counting"));

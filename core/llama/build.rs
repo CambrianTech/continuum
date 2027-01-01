@@ -16,6 +16,7 @@ use std::path::PathBuf;
 mod cargo_cache_custody;
 mod cpu_target;
 mod msvc_cache;
+mod native_output;
 
 fn main() {
     let producer_out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR must be set"));
@@ -41,6 +42,7 @@ fn main() {
         .flag_if_supported("/EHsc")
         .include(submodule.join("include"))
         .include(submodule.join("ggml/include"))
+        .include(submodule.join("tools/mtmd"))
         .file(manifest_dir.join("decode_boundary.cpp"))
         .compile("continuum_decode_boundary");
     // A projector's facts from its file alone (mtmd's no-alloc load).
@@ -87,6 +89,7 @@ fn main() {
     println!("cargo:rerun-if-changed={}", submodule.display());
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=msvc_cache.rs");
+    println!("cargo:rerun-if-changed=native_output.rs");
     println!("cargo:rerun-if-changed=cpu_target.rs");
     println!("cargo:rerun-if-env-changed={}", cpu_target::PORTABLE_ENV);
 
@@ -177,7 +180,11 @@ fn main() {
         };
         // CMP0091 NEW so CMAKE_MSVC_RUNTIME_LIBRARY is honored (not the legacy
         // /MD-baked-into-flags path).
-        cfg.define("CMAKE_POLICY_DEFAULT_CMP0091", "NEW")
+        // cmake-rs supplies CMAKE_CXX_FLAGS, replacing the MSVC default. The native
+        // library throws on refused LoRA admission. Its own C++ frames need
+        // destructor unwinding even when the Rust-facing wrappers enable it.
+        cfg.cxxflag("/EHsc")
+            .define("CMAKE_POLICY_DEFAULT_CMP0091", "NEW")
             .define("CMAKE_MSVC_RUNTIME_LIBRARY", runtime);
     }
 
@@ -229,6 +236,13 @@ fn main() {
         cfg.define("GGML_CPU_ARM_ARCH", "armv8.2-a+dotprod+fp16");
     }
 
+    // The engine's Metal backend is built and linked: what `metal_frame` (a camera frame fitted into the projector
+    // input) is compiled for. One fact, said once here, as `llama_cuda` is below.
+    let metal = cfg!(feature = "metal") && target_os == "macos";
+    println!("cargo:rustc-check-cfg=cfg(llama_metal)");
+    if metal {
+        println!("cargo:rustc-cfg=llama_metal");
+    }
     let cuda = cfg!(feature = "cuda") && (target_os == "linux" || target_env == "msvc");
     println!("cargo:rustc-check-cfg=cfg(llama_cuda)");
     if cuda {
@@ -274,18 +288,20 @@ fn main() {
     // cmake-rs reads compiler-selection environment without telling Cargo to
     // track it. A CLI built with newer MSVC must not reuse those native objects
     // when the installer selects the older CUDA-compatible toolchain (#4056).
-    let native_identity = if target_env == "msvc" {
-        let identity = msvc_cache::environment_identity();
-        let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR must be set"));
-        msvc_cache::prepare(&out, &identity).expect("cannot prepare MSVC native cache");
-        Some((out, identity))
-    } else {
-        None
+    let toolchain = if target_env == "msvc" { msvc_cache::environment_identity() } else { String::new() };
+    let kept = native_output::Kept::asked(&submodule, &toolchain);
+    let dst = match &kept {
+        Some(kept) => kept
+            .output(|dir| cfg.out_dir(dir).build())
+            .expect("cannot keep the native output"),
+        None if target_env == "msvc" => {
+            msvc_cache::prepare(&producer_out, &toolchain).expect("cannot prepare MSVC native cache");
+            let dst = cfg.build();
+            msvc_cache::record(&producer_out, &toolchain).expect("cannot record MSVC native cache identity");
+            dst
+        }
+        None => cfg.build(),
     };
-    let dst = cfg.build();
-    if let Some((out, identity)) = native_identity {
-        msvc_cache::record(&out, &identity).expect("cannot record MSVC native cache identity");
-    }
 
     // Link the static libraries cmake produced. cmake's MULTI-config generators
     // (Visual Studio / windows-msvc) nest libs under a per-config subdir as
@@ -472,6 +488,7 @@ fn main() {
         .allowlist_function("llama_.*")
         .allowlist_function("ggml_.*")
         .allowlist_function("mtmd_.*")
+        .allowlist_function("gguf_.*")
         .allowlist_type("llama_.*")
         .allowlist_type("ggml_.*")
         .allowlist_type("mtmd_.*")
@@ -493,6 +510,8 @@ fn main() {
     if cfg!(feature = "metal") && target_os == "macos" {
         let metal_header = submodule.join("ggml").join("include").join("ggml-metal.h");
         builder = builder.header(metal_header.to_str().unwrap());
+        let frame_header = submodule.join("ggml").join("include").join("ggml-metal-frame.h");
+        builder = builder.header(frame_header.to_str().unwrap());
     }
     if cuda {
         let cuda_header = submodule.join("ggml").join("include").join("ggml-cuda.h");
@@ -511,6 +530,9 @@ fn main() {
     // These children supply static link inputs only; Metal's library is embedded
     // above. System runtime libraries remain outside this output. The generation
     // is also recorded in Cargo's captured producer output for legacy rollback.
+    if kept.is_some() {
+        return; // the libraries are not in this output: there is nothing of Cargo's to certify
+    }
     match std::fs::read_to_string(producer_out.join("build/CMakeCache.txt")) {
         Ok(resolved) if msvc_cache::static_inputs_only(&resolved) => {
             match cargo_cache_custody::publish_static_inputs(&producer_out) {

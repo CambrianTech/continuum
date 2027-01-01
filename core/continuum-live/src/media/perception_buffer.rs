@@ -12,6 +12,7 @@
 //! these percepts under the flexbox RAG budget so perception never dominates context
 //! ([[perception-feedback-must-not-blow-rag]]).
 
+use continuum_flow::dataflow::Reader;
 use parking_lot::Mutex;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,6 +21,7 @@ use std::sync::Arc;
 use super::frame::{FrameDescriber, MediaFrame};
 use super::frame_block::{Close, Opening};
 use super::image_ops::DestSize;
+use super::openings::{ChannelGrant, Openings};
 use crate::runtime::SharedCompute;
 
 /// The airc participant identity (peer id) a frame belongs to. Never a parallel
@@ -42,12 +44,49 @@ pub struct Observation {
     source: VideoSource,
     surface: continuum_frame::SurfaceDesc,
     admission: continuum_frame_block::Admission,
+    opening: Opening,
 }
 
 impl Observation {
+    pub(super) fn grant_in(&self, opened: &super::openings::Openings) -> Option<super::openings::ChannelGrant> {
+        let of = super::rings::Publication { activity: self.source.call, channel: Arc::clone(&self.source.track) };
+        opened.camera_at(&of, self.opening, self.surface.captured_at).filter(|grant| grant.room() == self.source.room)
+    }
+
+    /// A live glance may advance between selection and dispatch. It must
+    /// still be a descendant of the selected capture on the same stream.
+    fn advances(head: continuum_frame::FrameId, selected: continuum_frame::FrameId) -> bool {
+        head.source == selected.source && head.generation == selected.generation && head.seq.0 >= selected.seq.0
+    }
+    /// Resolve a notice against a view the mind already has. A luma-only
+    /// change may prompt a later glance, but cannot stand for exact evidence.
+    pub fn matches_sample(&self, sample: &super::noticing::SampleRef, moment: super::CameraMoment) -> bool {
+        let id = self.surface.id;
+        self.source.call == sample.of.activity
+            && self.source.track == sample.of.channel
+            && self.opening == sample.opening
+            && Self::advances(id, continuum_frame::FrameId { source: sample.source, generation: sample.generation, seq: sample.seq })
+            && match moment {
+                super::CameraMoment::Exact => sample.full_frame && id.seq == sample.seq && self.surface.captured_at == sample.captured_at,
+                super::CameraMoment::Latest => true,
+            }
+    }
+
+    /// Subscribe to this exact publication without keeping a decoder slot.
+    pub fn watch_luma(&self, viewer: uuid::Uuid, room: uuid::Uuid) -> Result<super::luma_ring::LumaWatch<'static>, super::rings::RingRefused> {
+        use super::rings::{Ask, Publication, RingRefused};
+        if room.is_nil() || self.source.room != room {
+            return Err(RingRefused::WrongRoom);
+        }
+        let of = Publication { activity: self.source.call, channel: Arc::clone(&self.source.track) };
+        super::luma_ring::rings().watch(Ask { reader: viewer, of }, self.opening)
+    }
+
+
+
     fn at(source: &VideoSource, frame: &MediaFrame) -> Option<Self> {
         let lease = frame.planes()?;
-        Some(Self { source: source.clone(), surface: lease.frame().desc, admission: lease.admission() })
+        Some(Self { source: source.clone(), surface: lease.frame().desc, admission: lease.admission(), opening: lease.opening() })
     }
 
     /// Check current membership before announcing a source. Acquisition checks again.
@@ -104,6 +143,7 @@ fn ambient_history() -> usize {
 /// a derivative across viewers. The window is what change-detection (compare consecutive
 /// heads) and "what did I miss" read; the head is the room-as-now view.
 struct FrameRing {
+    binding: continuum_frame_block::delivery::Binding<Option<Opening>>,
     gate: WarmGate,
     /// front = newest, back = oldest.
     frames: VecDeque<MediaFrame>,
@@ -114,6 +154,7 @@ impl FrameRing {
     fn with_capacity(capacity: usize) -> Self {
         let capacity = capacity.max(1);
         Self {
+            binding: continuum_frame_block::delivery::Binding::new(None),
             gate: WarmGate::default(),
             frames: VecDeque::with_capacity(capacity),
             capacity,
@@ -127,6 +168,7 @@ impl FrameRing {
     /// Only the head holds a call frame's planes: the frame it replaces keeps its warmed cells and gives its
     /// hold back, so a window of history never pins the producer's slots.
     fn push(&mut self, frame: MediaFrame) {
+        self.binding.replace(frame.planes().map(|lease| lease.opening()));
         if self.frames.front().map(|f| f.content_hash()) == Some(frame.content_hash()) {
             return;
         }
@@ -225,6 +267,8 @@ pub enum LookScope {
     Source(ParticipantId),
     /// A single publication. A participant may have several cameras and calls.
     Track(VideoSource),
+    /// These publications, taken at one moment.
+    Among(Vec<VideoSource>),
     /// Every participant's most-current frame — the contact-sheet / gallery.
     Everyone,
 }
@@ -234,6 +278,7 @@ impl LookScope {
         source.room == room && match self {
             Self::Source(id) => source.participant.as_ref() == id.as_str(),
             Self::Track(track) => track == source,
+            Self::Among(tracks) => tracks.contains(source),
             Self::Everyone => true,
         }
     }
@@ -253,15 +298,70 @@ pub enum LookFidelity {
 }
 
 /// One satisfied look — the image bytes for a source at the requested fidelity, shared
-/// (`Arc`, zero-copy for the scaled path). `Err` surfaces a real failure, never a
+/// (the frame or derived cache cell owns the bytes). `Err` surfaces a real failure, never a
 /// fabricated image ([[fallbacks-are-illegal-fail-loud]]).
 #[derive(Clone)]
 pub struct LookImage {
-    observation: Option<Observation>,
     pub source: VideoSource,
     pub content_hash: String,
     pub fidelity: LookFidelity,
-    pub image: Arc<Result<Vec<u8>, String>>,
+    pixels: LookPixels,
+}
+
+/// What let a look take one picture: the exact publication, and her grant to it then.
+enum Permit {
+    Granted(Box<Observation>, ChannelGrant),
+    /// A test's frame, which no camera made. It does not exist in a production build.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    Fixture,
+}
+
+impl Permit {
+    #[cfg(any(test, feature = "test-fixtures"))]
+    fn for_a_fixture() -> Option<Self> {
+        Some(Self::Fixture)
+    }
+
+    #[cfg(not(any(test, feature = "test-fixtures")))]
+    fn for_a_fixture() -> Option<Self> {
+        None
+    }
+
+    fn same_choice(&self, then: &Self) -> bool {
+        match (self, then) {
+            (Self::Granted(_, now), Self::Granted(_, then)) => now == then,
+            #[cfg(any(test, feature = "test-fixtures"))]
+            (Self::Fixture, Self::Fixture) => true,
+            #[cfg(any(test, feature = "test-fixtures"))]
+            (Self::Granted(..), Self::Fixture) | (Self::Fixture, Self::Granted(..)) => false,
+        }
+    }
+}
+
+/// Keep the existing cache cell alive through the last reader. Neither
+/// variant allocates a second buffer to present a common byte slice.
+#[derive(Clone)]
+enum LookPixels {
+    Scaled(Arc<Result<Vec<u8>, String>>),
+    Full(super::frame::FullImage),
+}
+
+/// Failure of the requested cache form. The cache owns the diagnostic.
+#[derive(Debug, thiserror::Error)]
+pub enum LookError<'a> {
+    #[error("{0}")]
+    Scaled(&'a str),
+    #[error("{0}")]
+    Full(&'a str),
+}
+
+impl LookImage {
+    pub fn bytes(&self) -> Result<&[u8], LookError<'_>> {
+        match &self.pixels {
+            LookPixels::Scaled(cell) => cell.as_ref().as_deref().map_err(|why| LookError::Scaled(why)),
+            LookPixels::Full(cell) => cell.as_ref().as_ref().map(|(pixels, _)| pixels.as_slice()).map_err(|why| LookError::Full(why)),
+        }
+    }
 }
 
 /// Non-blocking, room-as-now perception hold. One latest frame per airc participant; cells
@@ -283,6 +383,8 @@ pub struct PerceptionBuffer {
     /// to baseline, never to infinity.
     min_warm_interval_ms: u64,
     baseline_warm_interval_ms: u64,
+    /// What she has open, read where she says it ([`Self::opens_by`]): never a copy of it.
+    opened: Mutex<Option<Reader<Openings>>>,
 }
 
 impl PerceptionBuffer {
@@ -293,6 +395,7 @@ impl PerceptionBuffer {
             ring_capacity: ambient_history(),
             min_warm_interval_ms: AMBIENT_WARM_MIN_INTERVAL_MS,
             baseline_warm_interval_ms: AMBIENT_WARM_BASELINE_INTERVAL_MS,
+            opened: Mutex::default(),
         }
     }
 
@@ -376,6 +479,9 @@ impl PerceptionBuffer {
         mime: &str,
         now_ms: u64,
     ) {
+        if frame.planes().is_some() {
+            return self.retain_frame(source, frame);
+        }
         // The frame and its cadence share a lifetime. Never consult a detached
         // gate after removal or schedule work while holding the map.
         let lease = {
@@ -383,12 +489,7 @@ impl PerceptionBuffer {
             let ring = rings
                 .entry(source)
                 .or_insert_with(|| FrameRing::with_capacity(self.ring_capacity));
-            // The decoder already publishes a peripheral luma stream. A native
-            // head is directly addressable. Only a consumer asks for a derivative.
-            if frame.planes().is_some() {
-                ring.push(frame);
-                return;
-            }
+
             ring.push(frame.clone());
             let changed = Self::changed(ring, &compute);
             let Some(lease) = self.should_warm(&mut ring.gate, now_ms, changed) else {
@@ -476,46 +577,51 @@ impl PerceptionBuffer {
         fidelity: LookFidelity,
         compute: &SharedCompute,
     ) -> Vec<LookImage> {
-        // Snapshot the target heads UNDER the lock (cheap Arc-backed clones), then await
-        // compute OUTSIDE it — never hold a Mutex across an await.
-        let targets: Vec<(VideoSource, MediaFrame)> = {
-            let rings = self.rings.lock();
-            rings
-                .iter()
-                .filter(|(source, _)| scope.includes(room, source))
-                .filter_map(|(id, r)| r.head().cloned().map(|f| (id.clone(), f)))
-                .collect()
-        };
-
+        let targets = self.heads(|source| scope.includes(room, source));
         let mut out = Vec::with_capacity(targets.len());
         for (source, frame) in targets {
-            // An authenticated tool caller may have left a call since delivery.
-            let observation = Observation::at(&source, &frame);
-            if observation.as_ref().is_some_and(|view| !view.visible_to(viewer)) {
-                continue;
-            }
-            let image = match fidelity {
-                LookFidelity::Thumbnail => frame.scaled(compute, None, self.ambient).await,
-                LookFidelity::Res(dest) => frame.scaled(compute, None, dest).await,
-                // Deliberate full-res pull: hand back the raw bytes (a copy — the rare,
-                // explicit expensive path; the scaled paths stay zero-copy/shared).
-                // The mime labels an encoded frame's own bytes for callers that carry one; a look does not.
-                LookFidelity::Full => Arc::new(match &*frame.full(compute, "image/*").await {
-                    Ok((bytes, _)) => Ok(bytes.to_vec()),
-                    Err(why) => Err(why.clone()),
-                }),
+            // A frame outlives the choice that brought it: she may have closed the camera, or left, since.
+            let Some(permit) = self.permits(viewer, &source, &frame) else { continue };
+            let pixels = match fidelity {
+                LookFidelity::Thumbnail => LookPixels::Scaled(frame.scaled(compute, None, self.ambient).await),
+                LookFidelity::Res(dest) => LookPixels::Scaled(frame.scaled(compute, None, dest).await),
+                LookFidelity::Full => LookPixels::Full(frame.full(compute, "image/*").await),
             };
-            out.push(LookImage {
-                observation,
-                source,
-                content_hash: frame.content_hash().to_string(),
-                fidelity,
-                image,
-            });
+            // Her choices can change while a view resolves: it is shown only under the choice it was taken by.
+            if self.permits(viewer, &source, &frame).is_some_and(|now| now.same_choice(&permit)) {
+                let content_hash = frame.content_hash().to_string();
+                out.push((permit, LookImage { source, content_hash, fidelity, pixels }));
+            }
         }
-        // Membership can change while any of the gallery views resolves.
-        out.retain(|image| image.observation.as_ref().is_none_or(|view| view.visible_to(viewer)));
-        out
+        // And while the views after it resolved.
+        out.retain(|(permit, _)| match permit {
+            Permit::Granted(view, grant) => self.granted(viewer, view) == Some(*grant),
+            #[cfg(any(test, feature = "test-fixtures"))]
+            Permit::Fixture => true,
+        });
+        out.into_iter().map(|(_, image)| image).collect()
+    }
+
+    /// Resolve the publication on this viewer's buffer, without materializing
+    /// the gallery. A restarted track or ambiguous publication is never a match.
+    pub(super) fn matching_head(&self, sample: &super::noticing::SampleRef, moment: super::CameraMoment) -> Option<Observation> {
+        let rings = self.rings.lock();
+        let mut matches = rings.iter()
+            .filter(|(source, _)| source.call == sample.of.activity && source.track == sample.of.channel)
+            .filter_map(|(source, ring)| Observation::at(source, ring.head()?))
+            .filter(|view| view.matches_sample(sample, moment));
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
+    }
+
+    /// Whether `viewer` has anything to look at in `room` now: a camera whose current frame [`Self::look`] would show
+    /// them, by the same membership check. No image is made, and membership is asked outside the ring lock.
+    pub fn shows(&self, viewer: uuid::Uuid, room: uuid::Uuid) -> bool {
+        let heads: Vec<Option<Observation>> = self.rings.lock().iter()
+            .filter(|(source, _)| source.room == room)
+            .filter_map(|(source, ring)| ring.head().map(|frame| Observation::at(source, frame)))
+            .collect();
+        heads.iter().any(|view| view.as_ref().is_none_or(|view| view.visible_to(viewer)))
     }
 
     /// Take a coherent snapshot of the camera heads for this room. No image
@@ -534,12 +640,57 @@ impl PerceptionBuffer {
         views
     }
 
-    pub(super) fn head_planes(&self, view: &Observation) -> Option<super::frame_block::Lease> {
+    /// Told what she has open, by the part of her that holds it: what a look may take ([`Self::look`]). Nothing is told of a
+    /// buffer whose mind has not started, and nothing is open to it.
+    pub fn opens_by(&self, opened: Reader<Openings>) {
+        *self.opened.lock() = Some(opened);
+    }
+
+    /// Her grant to `view`: the camera is open to her in this opening, by a choice that still stands, and she is in its
+    /// call. `None` once she closed it, left, stopped, or another publication took its name.
+    fn granted(&self, viewer: uuid::Uuid, view: &Observation) -> Option<ChannelGrant> {
+        let opened = self.opened.lock().as_ref()?.while_open()?;
+        view.grant_in(&opened.value).filter(|grant| super::perception_registry::attendance(view.source.call, viewer) == Some(grant.attendance))
+    }
+
+    /// By what `viewer` may see `frame` of `source` now. A frame that names no camera opening has no grant to ask for, so
+    /// it is never shown; only a test holds such frames.
+    fn permits(&self, viewer: uuid::Uuid, source: &VideoSource, frame: &MediaFrame) -> Option<Permit> {
+        let Some(view) = Observation::at(source, frame) else { return Permit::for_a_fixture() };
+        let grant = self.granted(viewer, &view)?;
+        Some(Permit::Granted(Box::new(view), grant))
+    }
+
+    /// The newest frame of each publication `chosen` takes, all at one moment. The rings are free again when this returns:
+    /// what a grant asks of other owners is never asked under their lock.
+    fn heads(&self, chosen: impl Fn(&VideoSource) -> bool) -> Vec<(VideoSource, MediaFrame)> {
         let rings = self.rings.lock();
-        let planes = rings.get(view.source())?.head()?.planes();
-        planes
-            .filter(|lease| lease.admission() == view.admission)
-            .cloned()
+        rings.iter().filter(|(source, _)| chosen(source)).filter_map(|(source, ring)| Some((source.clone(), ring.head()?.clone()))).collect()
+    }
+
+    /// Every camera `viewer` could look at now, in any activity, in a stable order.
+    pub fn sources_for(&self, viewer: uuid::Uuid) -> Vec<VideoSource> {
+        let mut heads = self.heads(|_| true);
+        heads.retain(|(source, frame)| self.permits(viewer, source, frame).is_some());
+        let mut sources: Vec<_> = heads.into_iter().map(|(source, _)| source).collect();
+        sources.sort_unstable_by(|a, b| (a.room, a.call, &a.participant, &a.track).cmp(&(b.room, b.call, &b.participant, &b.track)));
+        sources
+    }
+
+    pub(super) fn withdraw(&self) {
+        self.rings.lock().clear();
+    }
+
+    pub(super) fn head_planes(&self, view: &Observation, moment: super::CameraMoment) -> Option<(super::frame_block::Lease, continuum_frame_block::delivery::Delivery)> {
+        let rings = self.rings.lock();
+        let ring = rings.get(view.source())?;
+        let lease = ring.head()?.planes()?;
+        let matches = match moment {
+            super::CameraMoment::Exact => lease.admission() == view.admission,
+            super::CameraMoment::Latest => lease.opening() == view.opening && Observation::advances(lease.frame().desc.id, view.surface.id),
+        };
+        if !matches { return None; }
+        Some((lease.clone(), ring.binding.permit(&Some(view.opening))?))
     }
 
     /// Total RAM held by this buffer's rings (frame source bytes) — the honest footprint
@@ -567,6 +718,12 @@ impl PerceptionBuffer {
     /// sibling-module tests (e.g. `modules::perception_consumer`) seed known residency.
     #[cfg(any(test, feature = "test-fixtures"))]
     pub fn seed_frame_for_test(&self, source: VideoSource, frame: MediaFrame) {
+        self.retain_frame(source, frame);
+    }
+
+    /// A native frame is ready for selection. Its producer already supplies luma.
+    /// Only a request for another form should touch the derivative cache.
+    pub(super) fn retain_frame(&self, source: VideoSource, frame: MediaFrame) {
         self.rings
             .lock()
             .entry(source)

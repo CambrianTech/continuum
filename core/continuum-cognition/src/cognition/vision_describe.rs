@@ -180,6 +180,11 @@ fn llama_server_row_ready(
     // A row is servable iff it IS that endpoint's model — the snapshot's
     // vision fields are projected from a single verified value, so this check
     // covers both shapes without caring which lane answers.
+    // The residents' own engine holds its projector and reads a picture in process: the row it serves sees, with
+    // no endpoint published for it.
+    if snap.native_projection_incarnation.is_some() && snap.active_model.as_deref() == Some(model_id) {
+        return Ok(());
+    }
     if !snap.vision_ready {
         return Err(
             "no verified vision endpoint on this node (main lane is text-only and no \
@@ -401,7 +406,7 @@ fn build_generate_params(
     use crate::ai::types::{ChatMessage, ContentPart, ImageInput, MessageContent, TextGenerationRequest};
     let content = MessageContent::Parts(vec![
         ContentPart::Text { text: prompt },
-        ContentPart::Image { image: ImageInput { url: None, base64: Some(req.base64_data.clone()), mime_type: Some(req.mime_type.clone()) } },
+        ContentPart::Image { image: ImageInput { url: None, data: Some(req.base64_data.as_str().into()), mime_type: Some(req.mime_type.clone()) } },
     ]);
     let request = TextGenerationRequest {
         model: Some(model_id.to_string()),
@@ -445,78 +450,6 @@ fn generation_text<'a>(response_value: &'a serde_json::Value, model: &str, provi
     Ok(std::borrow::Cow::Borrowed(response_text))
 }
 
-/// The live [`FrameDescriber`](crate::media::FrameDescriber) — the sensory bridge that
-/// `media/` promises but cannot implement itself (the layering rule forbids `media/`
-/// from depending on `cognition/`). This is the ONE production implementor: it routes a
-/// frame's bytes through [`describe_image`] (i.e. `ai/generate` on the best available
-/// vision model) and hands back the prose a non-vision persona reads to "see"
-/// ([[perception-feedback-must-not-blow-rag]]).
-///
-/// A [`MediaFrame`](crate::media::MediaFrame) caches the result per content hash, so
-/// wrapping this describer ONCE and pointing every persona's frame at it means the same
-/// image is described a single time and shared — N personas in a call cost one describe
-/// per distinct frame, not N ([[media-is-compute-once-zero-copy-hardware-grade]]).
-pub struct VisionDescribeFramer {
-    executor: std::sync::Arc<crate::runtime::CommandExecutor>,
-    options: VisionDescribeOptions,
-}
-
-impl VisionDescribeFramer {
-    /// Bridge over the given command executor with default describe options
-    /// (concise prose, best available vision model).
-    pub fn new(executor: std::sync::Arc<crate::runtime::CommandExecutor>) -> Self {
-        Self {
-            executor,
-            options: VisionDescribeOptions::default(),
-        }
-    }
-
-    /// Bridge with caller-tuned options (e.g. `detect_objects`, a length cap, or a
-    /// pinned model) applied to every frame this describer handles.
-    pub fn with_options(
-        executor: std::sync::Arc<crate::runtime::CommandExecutor>,
-        options: VisionDescribeOptions,
-    ) -> Self {
-        Self { executor, options }
-    }
-}
-
-/// Encode + shape a frame's raw bytes into a [`VisionDescribeRequest`]. Pulled out as a
-/// pure function so the base64 + option threading is unit-testable without standing up a
-/// `CommandExecutor` or the model registry (the executor IO lives in `describe_image`).
-fn build_frame_request(
-    source: &[u8],
-    mime: &str,
-    options: VisionDescribeOptions,
-) -> VisionDescribeRequest {
-    use base64::Engine;
-    VisionDescribeRequest {
-        base64_data: base64::engine::general_purpose::STANDARD.encode(source), // the image crosses ai/generate's JSON wire as base64
-        mime_type: mime.to_string(),
-        options,
-    }
-}
-
-#[async_trait::async_trait]
-impl crate::media::FrameDescriber for VisionDescribeFramer {
-    async fn describe(&self, source: &[u8], mime: &str) -> Result<String, String> {
-        let req = build_frame_request(source, mime, self.options.clone());
-        match describe_image(req, &self.executor).await? {
-            Some(desc) => Ok(desc.description),
-            // No vision-capable model resolved (or the model errored / returned empty).
-            // Fail loud — a describe with no real sight must never fabricate a
-            // placeholder a persona would read AS having seen the frame
-            // ([[fallbacks-are-illegal-fail-loud]]). `MediaFrame` caches this `Err` per
-            // content hash, so the gap is surfaced deterministically, not silently
-            // retried per persona.
-            None => Err(format!(
-                "no vision-capable model available to describe this {mime} frame — bring \
-                 up a VL model (or grant a vision provider) before a persona can see it"
-            )),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -525,47 +458,6 @@ mod tests {
     fn build_prompt_default_is_concise() {
         let prompt = build_prompt(&VisionDescribeOptions::default());
         assert_eq!(prompt, "Describe this image concisely.");
-    }
-
-    // what this catches: the live FrameDescriber bridge encodes a frame's raw bytes as
-    // standard base64 and threads the caller's describe options through to the
-    // ai/generate request — the wiring the compute-once description cell depends on to
-    // let a non-vision persona "see". A regression here silently corrupts every frame
-    // the perception pipeline sends for description.
-    #[test]
-    fn build_frame_request_base64_encodes_and_threads_options() {
-        let opts = VisionDescribeOptions {
-            detect_objects: true,
-            max_length: Some(120),
-            ..Default::default()
-        };
-        let req = build_frame_request(b"hello", "image/png", opts);
-        assert_eq!(req.base64_data, "aGVsbG8=", "base64('hello')");
-        assert_eq!(req.mime_type, "image/png");
-        assert!(req.options.detect_objects);
-        assert_eq!(req.options.max_length, Some(120));
-
-        // Regression: Kimi's 2026-09-30 capture succeeded but vision/look spent
-        // the entire completion allowance without description text. A description's caller
-        // says no think (a zero think term, `request_body::apply_think`), so its whole allowance
-        // is the description.
-        for (max_length, allowance) in [(None, 500u64), (Some(120), 50), (Some(4000), 1000)] {
-            let mut request = req.clone();
-            request.options.max_length = max_length;
-            let params = build_generate_params(&request, "vision-model", "provider").expect("test: within the describe contract"); // JUSTIFIED: test fixture
-            assert_eq!(
-                params["request"]["messages"][0]["content"][1]["image"]["base64"],
-                "aGVsbG8="
-            );
-            assert_eq!(params["request"]["maxTokens"], allowance);
-            assert_eq!(
-                params["request"]["purpose"].as_str(),
-                Some(crate::inference::request_body::VISION_DESCRIPTION_PURPOSE),
-                "dispatched as a description"
-            );
-            assert_eq!(params["think"], 0, "a description never thinks: its caller says so");
-            assert_eq!(serde_json::from_value::<crate::ai::types::ThinkBudget>(params["think"].clone()).ok(), Some(crate::ai::types::ThinkBudget(0)), "ai/generate reads it as its think term");
-        }
     }
 
     #[test]
@@ -750,6 +642,13 @@ mod tests {
         let err = llama_server_row_ready("vl-model", &snap).unwrap_err();
         assert!(err.contains("no verified vision endpoint"), "{err}");
         assert!(err.contains("sidecar"), "teaches the sidecar path: {err}");
+
+        // NATIVE shape: the residents' engine holds its own projector and no endpoint is published; the row it
+        // serves is servable, another row is not (the M5, 2026-12-29: vision/look refused on a seeing node).
+        snap.native_projection_incarnation = Some(1);
+        assert!(llama_server_row_ready("coder-14b", &snap).is_ok());
+        assert!(llama_server_row_ready("vl-model", &snap).is_err());
+        snap.native_projection_incarnation = None;
 
         // SIDECAR shape: text mind stays active, the verified endpoint is the
         // sidecar's model → the VL row is servable, the mind's row is not.

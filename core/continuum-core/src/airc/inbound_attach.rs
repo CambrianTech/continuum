@@ -548,11 +548,11 @@ async fn attribution_gate(event: &airc_core::TranscriptEvent, lines: &dyn LineIm
     use crate::routing::airc_realtime_wire::SenderClaim;
     let claim = claimed_sender(event);
     if claim == SenderClaim::Absent || claim == SenderClaim::Named(event.peer_id) {
-        // No delegation claim. Only trust HEADER_CONTINUUM_EVENT_ID for known senders
-        // (operator/agent runtime), whose publish_as_sender sets it; reject unvalidated
-        // headers from foreign peers to keep row identity anchored to verified ownership.
-        let validated_message_id =
-            if is_self_peer(&event.peer_id) { claimed_message(event) } else { None };
+        // Only the same runtime that can publish here can name the stored row.
+        // Foreign wire authors still get their event id, regardless of headers.
+        let validated_message_id = claimed_message(event).filter(|_| {
+            crate::persona::operator_peer::chat_publisher(event.peer_id.as_uuid()).is_some()
+        });
         return Ok(Gate::Pass { delegated: false, validated_message_id });
     }
     // Validate HEADER_CONTINUUM_EVENT_ID against publication record; the validated
@@ -588,18 +588,6 @@ async fn attribution_gate(event: &airc_core::TranscriptEvent, lines: &dyn LineIm
             Ok(Gate::Refused)
         }
     }
-}
-
-/// Check whether a peer id belongs to one of this process's own runtimes
-/// (operator or agent). Read fresh at call time — no snapshot, no threading.
-fn is_self_peer(peer_id: &airc_core::PeerId) -> bool {
-    let op = crate::persona::operator_peer::operator_runtime()
-        .map(|rt| rt.airc().peer_id())
-        .is_some_and(|id| id == *peer_id);
-    if op { return true; }
-    crate::persona::operator_peer::agent_runtime()
-        .map(|rt| rt.airc().peer_id())
-        .is_some_and(|id| id == *peer_id)
 }
 
 /// The typed line of a room event, from its header (kind, ids, addressee) and its decoded text;

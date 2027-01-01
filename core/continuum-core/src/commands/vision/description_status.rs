@@ -12,6 +12,7 @@ crate::action_command! {
     pub struct VisionDescriptionStatus { cache: Arc<VisionCache> }
     name: "vision/description-status",
     access: AiSafe,
+    effect: Observes,
     params: VisionKeyParams,
     output: VisionStatusResult,
     run(this, _ctx, p) => {

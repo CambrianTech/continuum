@@ -31,6 +31,7 @@ concurrency:
 jobs:
   fixtures:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -52,6 +53,9 @@ jobs:
          github.event.workflow_run.name == 'Continuum Rust Tests' &&
          github.event.workflow_run.event == 'push')))
     runs-on: ubuntu-latest
+    # One admission at a time and none cancelled: a checkout that hung at 23:03Z on 2026-12-28 stopped every platform's
+    # next build for three hours. A whole run takes 85 s (median of 30).
+    timeout-minutes: 10
     permissions:
       contents: read
       actions: write

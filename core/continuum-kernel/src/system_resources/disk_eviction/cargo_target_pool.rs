@@ -18,8 +18,8 @@ impl ResourcePool for CargoTargetPool {
     }
 
     /// Build output: cargo makes it again.
-    fn recovery(&self) -> crate::paging::pool::Recovery {
-        crate::paging::pool::Recovery::Remade
+    fn recovery(&self) -> continuum_machine::paging::pool::Recovery {
+        continuum_machine::paging::pool::Recovery::Remade
     }
 
     /// A CACHE ON A CRITICAL VOLUME IS A CRITICAL POOL. The broker relieves a pool
@@ -174,7 +174,7 @@ impl CargoTargetPool {
             .filter_map(Result::ok)
             .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
             .map(|entry| entry.path())
-            .filter(|tree| is_cargo_target(tree))
+            .filter(|tree| is_cargo_target_under(root, tree))
             .map(|tree| (built(&tree), tree))
             .collect();
         trees.sort();
@@ -213,6 +213,16 @@ impl CargoTargetPool {
                 Err(error) => return PassEnd::settled(self.declined(DeclinedEviction::UnsafePath(error.to_string()))),
             }
         }
+        // The registry's exclusive side first (card ab539e70): no command or workspace of this core holds the
+        // tree, and none is admitted until this pass returns. Cargo's lock files below guard every other writer.
+        let physical = match std::fs::canonicalize(&root) {
+            Ok(physical) => physical,
+            Err(error) => return PassEnd::settled(self.declined(DeclinedEviction::UnsafePath(error.to_string()))),
+        };
+        let _evicting = match crate::system_resources::disk_reporters::evict_cargo_tree(&physical) {
+            Ok(evicting) => evicting,
+            Err(held) => return PassEnd::open(self.declined(DeclinedEviction::WriterHolds { commands: held.commands, workspaces: held.workspaces })),
+        };
         // Safety invariant 1: hold cargo's lock files exclusively for the
         // whole eviction, or do nothing. Guards held in scope until return.
         let _root_lock = match try_exclusive_flock_detailed(&root.join(".cargo-lock")) {

@@ -15,6 +15,7 @@ crate::action_command! {
     pub struct SystemPressure { service: Arc<SystemResourceService> }
     name: "system/pressure",
     access: AiSafe,
+    effect: Observes,
     params: SystemQuery,
     output: PressureSnapshot,
     run(this, _ctx, _p) => {

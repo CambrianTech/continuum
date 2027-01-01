@@ -12,6 +12,7 @@ crate::action_command! {
     pub struct DatasetList { service: Arc<DatasetService> }
     name: "dataset/list",
     access: AiSafe,
+    effect: Observes,
     params: ListDatasetsParams,
     output: DatasetListResult,
     run(this, _ctx, p) => {

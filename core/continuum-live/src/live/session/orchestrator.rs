@@ -1,4 +1,4 @@
-use crate::clog_info;
+use crate::media::openings::Attendance;
 use crate::live::types::*;
 use parking_lot::RwLock;
 use std::collections::HashMap;
@@ -9,7 +9,26 @@ use uuid::Uuid;
 struct Session {
     changed: std::time::Instant,
     context: ConversationContext,
-    participants: Vec<VoiceParticipant>,
+    participants: Vec<Member>,
+}
+
+struct Member {
+    participant: VoiceParticipant,
+    attendance: Attendance,
+}
+
+impl Member {
+    fn joined(participant: VoiceParticipant, room: Uuid) -> Self {
+        Self { participant, attendance: Attendance::joined(room) }
+    }
+
+    fn receives(&self) -> bool {
+        matches!(self.participant.participant_type, SpeakerType::Persona | SpeakerType::Agent)
+    }
+}
+
+fn roster_changed() {
+    crate::media::channels::node().asked.roster_changed();
 }
 
 pub struct VoiceOrchestrator {
@@ -30,6 +49,9 @@ pub struct VideoAudience {
 }
 
 impl Session {
+    fn viewers(&self) -> impl Iterator<Item = Uuid> + '_ {
+        self.participants.iter().filter(|m| m.receives()).map(|m| m.participant.user_id)
+    }
     fn release(call: Uuid, viewer: Uuid) {
         if let Some(buffer) = crate::media::perception_registry().get(&viewer) {
             buffer.close_call(call);
@@ -38,7 +60,7 @@ impl Session {
 
     fn release_all(&self, call: Uuid) {
         for participant in &self.participants {
-            Self::release(call, participant.user_id);
+            Self::release(call, participant.participant.user_id);
         }
     }
 }
@@ -56,12 +78,6 @@ impl VoiceOrchestrator {
         room_id: Uuid,
         participants: Vec<VoiceParticipant>,
     ) {
-        let count = participants.len();
-        let audio_native_count = participants.iter().filter(|p| p.is_audio_native).count();
-        let text_ai_count = participants
-            .iter()
-            .filter(|p| matches!(p.participant_type, SpeakerType::Persona) && !p.is_audio_native)
-            .count();
         let mut sessions = self.sessions.write();
         if let Some(old) = sessions.get(&session_id) {
             old.release_all(session_id);
@@ -71,17 +87,11 @@ impl VoiceOrchestrator {
             Session {
                 changed: std::time::Instant::now(),
                 context: ConversationContext::new(session_id, room_id),
-                participants,
+                participants: participants.into_iter().map(|p| Member::joined(p, room_id)).collect(),
             },
         );
         drop(sessions);
-        clog_info!(
-            "Registered session {} with {} participants ({} text-based AI, {} audio-native)",
-            session_id,
-            count,
-            text_ai_count,
-            audio_native_count
-        );
+        roster_changed();
     }
 
     /// Add ONE participant to a session, creating the session if this is the first
@@ -97,7 +107,7 @@ impl VoiceOrchestrator {
     /// existing entry rather than duplicating her, so a flaky client cannot inflate the
     /// roster.
     pub fn add_participant(&self, session_id: Uuid, room_id: Uuid, participant: VoiceParticipant) {
-        {
+        let changed = {
             let mut sessions = self.sessions.write();
             let session = sessions.entry(session_id).or_insert_with(|| Session {
                 changed: std::time::Instant::now(),
@@ -111,29 +121,29 @@ impl VoiceOrchestrator {
             match session
                 .participants
                 .iter_mut()
-                .find(|p| p.user_id == participant.user_id)
+                .find(|m| m.participant.user_id == participant.user_id)
             {
                 Some(existing) => {
-                    if std::mem::discriminant(&existing.participant_type)
-                        != std::mem::discriminant(&participant.participant_type)
-                    {
-                        Session::release(session_id, existing.user_id);
+                    let changed = std::mem::discriminant(&existing.participant.participant_type)
+                        != std::mem::discriminant(&participant.participant_type);
+                    if changed {
+                        Session::release(session_id, existing.participant.user_id);
                         session.changed = std::time::Instant::now();
+                        existing.attendance = Attendance::joined(room_id);
                     }
-                    *existing = participant.clone();
+                    existing.participant = participant.clone();
+                    changed
                 }
                 None => {
                     session.changed = std::time::Instant::now();
-                    session.participants.push(participant.clone());
+                    session.participants.push(Member::joined(participant.clone(), room_id));
+                    true
                 }
             }
+        };
+        if changed {
+            roster_changed();
         }
-        clog_info!(
-            "Session {} += {} ({:?})",
-            session_id,
-            participant.display_name,
-            participant.participant_type
-        );
     }
 
     /// Every registered session and its participants — the read side the live-call
@@ -152,36 +162,36 @@ impl VoiceOrchestrator {
         self.sessions
             .read()
             .iter()
-            .map(|(id, session)| (*id, session.participants.clone()))
+            .map(|(id, session)| (*id, session.participants.iter().map(|m| m.participant.clone()).collect()))
             .collect()
     }
 
     pub fn unregister_session(&self, session_id: Uuid) {
         let mut sessions = self.sessions.write();
-        if let Some(old) = sessions.remove(&session_id) {
-            old.release_all(session_id);
-        }
+        let Some(old) = sessions.remove(&session_id) else { return };
+        old.release_all(session_id);
         drop(sessions);
-        clog_info!("Unregistered session {}", session_id);
+        roster_changed();
     }
 
     pub fn leave_participant(&self, call: Uuid, viewer: Uuid) {
         let mut sessions = self.sessions.write();
         if let Some(session) = sessions.get_mut(&call) {
-            session.participants.retain(|p| p.user_id != viewer);
+            let before = session.participants.len();
+            session.participants.retain(|m| m.participant.user_id != viewer);
+            if session.participants.len() == before {
+                return;
+            }
             session.changed = std::time::Instant::now();
             Session::release(call, viewer);
+            drop(sessions);
+            roster_changed();
         }
     }
 
     /// Process utterance and return ALL AI participant IDs (broadcast model)
     /// Each AI will decide if they want to respond via their own logic
     pub fn on_utterance(&self, event: UtteranceEvent) -> Vec<Uuid> {
-        clog_info!(
-            "Utterance from {}: \"{}...\"",
-            event.speaker_name,
-            crate::live::audio::tts::truncate_str(&event.transcript, 50)
-        );
 
         let mut sessions = self.sessions.write();
         let Some(session) = sessions.get_mut(&event.session_id) else {
@@ -196,6 +206,7 @@ impl VoiceOrchestrator {
         session
             .participants
             .iter()
+            .map(|m| &m.participant)
             .filter(|p| {
                 matches!(p.participant_type, SpeakerType::Persona)
                     && p.user_id != speaker
@@ -209,6 +220,19 @@ impl VoiceOrchestrator {
     #[cfg(test)]
     fn video_audience(&self, session_id: Uuid) -> Option<VideoAudience> {
         self.with_video_audience(session_id, std::time::Instant::now(), |a| a)
+    }
+
+    /// Resolve one subscriber without collecting a roster. When a call exists,
+    /// room membership alone cannot grant access. Ask about native rooms only
+    /// outside the roster read, never while another owner might publish.
+    pub fn attendance(&self, activity: Uuid, viewer: Uuid, member: impl FnOnce() -> bool) -> Option<crate::media::openings::Attendance> {
+        {
+            let sessions = self.sessions.read();
+            if let Some(session) = sessions.get(&activity) {
+                return session.participants.iter().find(|m| m.participant.user_id == viewer && m.receives()).map(|m| m.attendance);
+            }
+        }
+        member().then(|| Attendance::native(activity))
     }
 
     /// Hold the existing roster read through handle publication only. No decoding,
@@ -225,17 +249,7 @@ impl VoiceOrchestrator {
             return None;
         }
         let room = session.context.room_id;
-        let viewers = session
-            .participants
-            .iter()
-            .filter(|p| {
-                matches!(
-                    p.participant_type,
-                    SpeakerType::Persona | SpeakerType::Agent
-                )
-            })
-            .map(|p| p.user_id)
-            .collect();
+        let viewers = session.viewers().collect();
         Some(deliver(VideoAudience {
             call: session_id,
             room,
@@ -270,6 +284,21 @@ mod tests {
         let b = Uuid::new_v4();
         voice.register_session(call, call, vec![viewer(a), viewer(b)]);
         voice.register_session(other, other, vec![viewer(a)]);
+        let separate = Uuid::new_v4();
+        voice.register_session(separate, other, vec![viewer(a)]);
+        let here = || voice.attendance(separate, a, || unreachable!()).unwrap();
+        let first = here();
+        assert_eq!(first.room, other);
+        assert_eq!(voice.attendance(separate, b, || true), None, "membership cannot bypass the call roster");
+        voice.add_participant(separate, other, viewer(a));
+        voice.add_participant(separate, other, viewer(b));
+        assert_eq!(here(), first, "an update or another viewer joining must not revoke her grant");
+        voice.leave_participant(separate, a);
+        voice.add_participant(separate, other, viewer(a));
+        assert_ne!(here(), first, "the same id returning is a new visit");
+        voice.unregister_session(separate);
+        assert_eq!(voice.attendance(separate, b, || false), None);
+        assert_eq!(voice.attendance(separate, b, || true), Some(Attendance::native(separate)));
         let seed = |user, call| {
             let buffer = perception_registry().handle(user);
             buffer.seed_frame_for_test(

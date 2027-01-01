@@ -5,6 +5,7 @@
 //! exact frame in it is released.
 
 use crate::header::{BlockFrame, Release, Slot};
+use crate::reader::Announced;
 use continuum_frame::{
     CaptureSeq, CaptureTime, Device, FrameId, Generation, HostPlanes, Pixels, PlaneSpan, PlanesError, Rotation,
     SourceId, SurfaceDesc,
@@ -44,6 +45,22 @@ pub struct NewBlock {
     /// Bytes one frame may take: [`slot_bytes`] of the frames this block is for.
     pub slot_len: u64,
     pub slots: u8,
+}
+
+impl NewBlock {
+    /// How long its file is. The mapping is whole pages: a device that wraps the block with no copy takes whole pages
+    /// only (three tight 1280x720 slots end 2,048 bytes into a 16 KiB page). Only the mapped length is rounded; slots and
+    /// offsets are where they were, and the tail past the last slot is never written or named.
+    pub fn len(&self) -> io::Result<usize> {
+        let refused = |why| io::Error::new(io::ErrorKind::InvalidInput, why);
+        self.slot_len
+            .checked_mul(u64::from(self.slots))
+            .and_then(|len| usize::try_from(len).ok())
+            .filter(|len| *len > 0)
+            .ok_or_else(|| refused("a frame block of no slots or no bytes"))?
+            .checked_next_multiple_of(continuum_host::page::size()?)
+            .ok_or_else(|| refused("a frame block longer than this address space"))
+    }
 }
 
 /// Why a frame was not placed. None of them writes anything.
@@ -97,20 +114,24 @@ impl Writer {
     /// because a file an earlier producer left may still be mapped by a reader holding frames in the slots this
     /// table starts out calling free. It is sparse: a slot costs memory and drive only once written.
     pub fn create(new: NewBlock) -> io::Result<Self> {
-        let len = new
-            .slot_len
-            .checked_mul(u64::from(new.slots))
-            .and_then(|len| usize::try_from(len).ok())
-            .filter(|len| *len > 0)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "a frame block of no slots or no bytes"))?;
-        // The mapping is whole pages: a device that wraps the block with no copy takes whole pages only (three
-        // tight 1280x720 slots end 2,048 bytes into a 16 KiB page). Only the mapped length is rounded; slots
-        // and offsets are where they were, and the tail past the last slot is never written or named.
-        let len = len
-            .checked_next_multiple_of(continuum_host::page::size()?)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "a frame block longer than this address space"))?;
-        let region = MappedRegion::create_new(&new.path, len)?;
-        Ok(Self {
+        Ok(Self::empty(MappedRegion::create_new(&new.path, new.len()?)?, new))
+    }
+
+    /// Fill the block its owner made for this producer alone and `announced` to it. Nothing is created or extended, and
+    /// a file too short for the slots it is said to have is refused.
+    pub fn fill(announced: Announced) -> io::Result<Self> {
+        let holds = announced.slot_len.checked_mul(u64::from(announced.slots)).is_some_and(|slots| (1..=announced.len).contains(&slots));
+        if !holds {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "a frame block that does not hold its slots"));
+        }
+        let region = announced.map()?;
+        let Announced { path, slot_len, slots, source, generation, .. } = announced;
+        Ok(Self::empty(region, NewBlock { path, source, generation, slot_len, slots }))
+    }
+
+    /// Over `region`, with no frame in any slot.
+    fn empty(region: MappedRegion, new: NewBlock) -> Self {
+        Self {
             region,
             path: new.path,
             source: new.source,
@@ -118,7 +139,7 @@ impl Writer {
             slot_len: new.slot_len,
             held: vec![None; usize::from(new.slots)],
             counts: Counts::default(),
-        })
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -132,6 +153,11 @@ impl Writer {
     /// The block's whole length: what its owner accounts for, written or not.
     pub fn mapped_len(&self) -> u64 {
         self.region.len() as u64
+    }
+
+    /// This block as a reader is told of it.
+    pub fn announced(&self) -> Announced {
+        Announced { path: self.path.clone(), len: self.mapped_len(), slot_len: self.slot_len, slots: self.held.len() as u8, source: self.source, generation: self.generation } // as many as `NewBlock::slots`, a u8
     }
 
     pub fn counts(&self) -> Counts {

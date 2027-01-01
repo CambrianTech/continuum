@@ -1,7 +1,7 @@
 //! Adapter state and application of placement transitions.
 use super::*;
 use crate::ai::adapter::{
-    AIProviderAdapter, AdapterCapabilities, ApiStyle, GenerationChunk, InferenceDevice,
+    AIProviderAdapter, AdapterCapabilities, ApiStyle, Brings, GenerationChunk, InferenceDevice,
     LoRAAdapterInfo, LoRACapabilities,
 };
 use crate::ai::types::{
@@ -456,7 +456,7 @@ impl crate::ai::adapter::DispatchTermsPolicy for PlacementSwitch {
 
 #[async_trait]
 impl AIProviderAdapter for PlacementSwitch {
-    async fn prepare_generation(&self) {
+    async fn prepare_generation(&self, brings: Brings) {
         if self.seat() != Seat::Remote {
             return;
         }
@@ -467,6 +467,7 @@ impl AIProviderAdapter for PlacementSwitch {
         //   IntelMac 10-23, Paige asked a full M5 13 times before the placement tick
         //   moved her). Cleared only once she has actually moved: with no home lane, or
         //   this future dropped mid-build, the refusal stands for her next act.
+        // - it cannot show her the camera view this act looks at: at home she sees it.
         // FallHome retains the remote adapter and its breaker; ordinary placement policy
         // (a beacon offering a slot, the move cooldown) still owns returning her. This
         // changes inference routing only: RemoteInferenceRequest carries a prompt and
@@ -480,6 +481,8 @@ impl AIProviderAdapter for PlacementSwitch {
             "remote circuit breaker cold before generation"
         } else if overloaded.is_some() {
             SEAT_OVERLOADED_REASON
+        } else if brings == Brings::Views && self.remote_adapter().is_some_and(|remote| !remote.seat_sees()) {
+            "the seat cannot show her a camera view"
         } else {
             return;
         };
@@ -603,7 +606,7 @@ impl AIProviderAdapter for PlacementSwitch {
     async fn create_embedding(
         &self,
         request: EmbeddingRequest,
-    ) -> Result<EmbeddingResponse, String> {
+    ) -> Result<EmbeddingResponse, crate::ai::embedding::EmbedUnavailable> {
         self.current().create_embedding(request).await
     }
     async fn health_check(&self) -> HealthStatus {

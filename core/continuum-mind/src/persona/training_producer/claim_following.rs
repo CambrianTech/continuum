@@ -19,6 +19,7 @@ use std::sync::Arc;
 use crate::ai::provenance::GenerationReceipt;
 use crate::ai::types::ToolCall;
 use crate::persona::held_work::AircWorkReader;
+use crate::persona::work_board::holds_watch::HoldsWatch;
 
 use super::{CapturedCredit, TurnCreditCapture};
 
@@ -63,6 +64,9 @@ pub struct ClaimFollowingCapture<R: AircWorkReader + ?Sized> {
     seen_receipts: usize,
     /// Set while a board act's hold is unread: nothing is staged past it until a read answers.
     unsettled: Option<Unsettled>,
+    /// Her place in the node's board writes, when the turn runs on a node that says them: a write read
+    /// back since her holds were last read moved them, whoever made it.
+    moved: Option<HoldsWatch>,
 }
 
 /// Whether a credit is the same claim on the same card: a new claim on the same card is a
@@ -86,7 +90,15 @@ impl<R: AircWorkReader + ?Sized> ClaimFollowingCapture<R> {
         });
         // The card she began on is the turn's card even when no capture could open for it.
         let last = held.cloned();
-        Self { reader, open, current, last, seen_receipts: 0, unsettled: None }
+        Self { reader, open, current, last, seen_receipts: 0, unsettled: None, moved: None }
+    }
+
+    /// Also read her holds again when a write of this node was read back since `since`. The renewal
+    /// taking her lapsed lease again is no act of hers: Kimi's turn on the 5090 (2026-12-28, card
+    /// 982806d3) began holding nothing, got its claim back 39 s later, and no board act of hers followed.
+    pub fn following(mut self, since: HoldsWatch) -> Self {
+        self.moved = Some(since);
+        self
     }
 
     /// The last card the turn's credit stood on: the card it began with, or the one she
@@ -160,12 +172,7 @@ impl<R: AircWorkReader + ?Sized> ClaimFollowingCapture<R> {
         };
         self.close_before(acts, receipts, end).await;
         if start.act > end.act {
-            continuum_base::probe!(
-                class = "training.credit.claim_uncertain_dropped",
-                from_act = end.act as u64,
-                to_act = start.act as u64,
-                "acts between two unread board acts are credited to no claim: which one they were taken under is unknown"
-            );
+            uncertain_dropped(end.act, start.act, Uncertain::BetweenUnreadActs);
         }
         continuum_base::probe!(
             class = "training.credit.claim_followed",
@@ -196,7 +203,14 @@ impl<R: AircWorkReader + ?Sized + 'static> crate::cognition::act_observe::TurnCr
         self.seen_receipts = receipts.len();
         // The final call repeats the last act, so only a new board act reads; an unread hold
         // is read again at every call until it answers.
-        let board_act = !final_snapshot && acts.last().is_some_and(|(_, calls)| touches_the_board(calls));
+        let wrote = !final_snapshot && acts.last().is_some_and(|(_, calls)| touches_the_board(calls));
+        // A write read back during this act is, like her own board act, the latest point a claim could
+        // have been taken: read through it here, and an unreadable hold stays open as a board act's does.
+        let landed = if final_snapshot { None } else { self.moved.as_ref().and_then(HoldsWatch::unread) };
+        if let (Some(through), Some(watch)) = (landed, self.moved.as_mut()) {
+            watch.read(through);
+        }
+        let board_act = wrote || landed.is_some();
         if board_act || self.unsettled.is_some() {
             self.follow(acts, receipts, act_start, board_act).await;
         }
@@ -206,12 +220,7 @@ impl<R: AircWorkReader + ?Sized + 'static> crate::cognition::act_observe::TurnCr
             }
             // The turn ended with the hold still unread: what came before it is the claim's;
             // what came after is credited to no claim rather than guessed.
-            continuum_base::probe!(
-                class = "training.credit.claim_uncertain_dropped",
-                from_act = unread.first.act as u64,
-                to_act = acts.len() as u64,
-                "the turn ended before her holds could be read again: its acts from the unread board act on are credited to no claim"
-            );
+            uncertain_dropped(unread.first.act, acts.len(), Uncertain::TurnEndedUnread);
             return self.close_before(acts, receipts, unread.first).await;
         }
         let Some(segment) = self.current.as_mut() else { return false };
@@ -219,6 +228,26 @@ impl<R: AircWorkReader + ?Sized + 'static> crate::cognition::act_observe::TurnCr
         let receipts_of = receipts.get(segment.from_receipt..).unwrap_or_default(); // unwrap_or_default: as above
         segment.capture.record(acts_of, receipts_of, report, final_snapshot).await
     }
+}
+
+/// Why a run of acts is credited to no claim.
+#[derive(Debug, Clone, Copy)]
+enum Uncertain {
+    /// They lie between two board acts after which her holds could not be read.
+    BetweenUnreadActs,
+    /// The turn ended before her holds could be read again.
+    TurnEndedUnread,
+}
+
+/// Acts `from..to` are credited to no claim: which one they were taken under is unknown, and it is never guessed.
+fn uncertain_dropped(from: usize, to: usize, why: Uncertain) {
+    continuum_base::probe!(
+        class = "training.credit.claim_uncertain_dropped",
+        from_act = from as u64,
+        to_act = to as u64,
+        why = ?why,
+        "acts are credited to no claim: which one they were taken under is unknown"
+    );
 }
 
 #[cfg(test)]

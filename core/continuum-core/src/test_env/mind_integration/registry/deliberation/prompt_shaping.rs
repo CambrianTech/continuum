@@ -13,6 +13,7 @@ use super::*;
 // the evictable path. regression for #392 / run-18057-f1
 #[tokio::test]
 async fn pinned_act_result_reaches_the_prompt_even_with_an_empty_broadcast() {
+    use base64::Engine as _;
     use crate::ai::types::MessageContent;
     use crate::ai::types::{ContentPart, ToolCall, ToolResult};
     use crate::cognition::act_observe::{ActStatus, Observation, ToolOutput, ToolVerb};
@@ -133,13 +134,12 @@ async fn pinned_act_result_reaches_the_prompt_even_with_an_empty_broadcast() {
     let ContentPart::Image { image: pixels } = &visual.parts[0].1 else {
         panic!("native model must get pixels")
     };
-    use base64::Engine;
-    assert_eq!(
-        base64::engine::general_purpose::STANDARD
-            .decode(pixels.base64.as_ref().unwrap())
-            .unwrap(),
-        png.into_inner()
-    );
+    let Some(crate::ai::types::ImageData::Bytes(bytes)) = &pixels.data else {
+        panic!("a local attachment must keep the original allocation")
+    };
+    assert_eq!(bytes.as_slice(), png.into_inner().as_slice());
+    let cloned = pixels.clone();
+    assert!(matches!(cloned.data, Some(crate::ai::types::ImageData::Bytes(copy)) if std::sync::Arc::ptr_eq(bytes, &copy)));
     let seen = faculty.prompt_view_with_visual_feedback(
         &ws,
         8192,
@@ -274,7 +274,7 @@ async fn pinned_act_result_reaches_the_prompt_even_with_an_empty_broadcast() {
     let estimate = PromptCalibration::default().estimate_all(&roomy.messages);
     let snapshot = DeliberationPromptView {
         pending_tools: None, refit: roomy.refit, activity: continuum_persona_engine::protocol::ActivityId(Uuid::from_u128(1)), system: String::new(), input_identity: [0; 32],
-        estimated_prompt_tokens: estimate, pricing: PromptCalibration::default(), completion_reserve: 0,
+        estimated_prompt_tokens: estimate, fresh_tokens: estimate, pricing: PromptCalibration::default(), completion_reserve: 0,
         capacity_error: None, budget_fault: None, segments: Vec::new(),
         newest_result_reduced: false, newest_result_tokens: 0, allocation: None,
         messages: roomy.messages, tools: crate::cognition::tool_surface::SelectedSurface::none(), tools_grant: 0,
@@ -312,7 +312,7 @@ async fn pinned_act_result_reaches_the_prompt_even_with_an_empty_broadcast() {
         assert_eq!(returned_wire[at]["tool_calls"][index]["id"], call.id);
         assert_eq!(returned_wire[at + 1 + index]["tool_call_id"], call.id);
     }
-    wm.set_scope(None);
+    assert!(wm.active_action_full().map(|(shown, _)| wm.settles(shown)).is_some(), "hers until she answers");
     wm.record_settlement("observed", None);
     assert!(faculty
         .active_visual_feedback(&binding)
@@ -789,7 +789,16 @@ fn tool_surface_is_a_category_index_plus_discovery_pair() {
     // 18881 -> 18886 (#6441, 2026-12-18): the stack adds `vitals/window`, `vitals/compare` and `serving/replay` to
     // her command index (a mind can read the node's window account herself) and cuts the yield verb's
     // description to its mechanism; net +5, measured on the M5 at 4372c2e575 (tools 17662, framing 1224).
-    const AGENTIC_SURFACE_CEILING: u32 = 18886;
+    // 18886 -> 19313 (#6651, 2026-12-27): `activity/open` and `activity/close` are registered (#6627 left them out, so no
+    // core could start and this read nothing of them): a mind hears and sees an activity by her own act. Both are
+    // `OnDemand`. 19313 is CI's measure of the pair as first worded (a2d35a62d6, job 161091718251); their text is cut since.
+    // 19313 -> 19375 (PR #6734, card 4ab3fddf): code/git/log joined her command index as a native Core hand —
+    // commit's NothingToCommit refusal names it as her next call via VerbRef; the +62 is its schema.
+    // Measured in CI at 8b1de033 (run 52674126343).
+    // 19375 -> 19376: canary drift between the two runs, not this diff — run 52721522826 measured 19376 at
+    // 7a5462b1ab on the base merged with a moved canary; this tree adds no tool text in between. Re-measured
+    // locally at 6cabd9afa (this head merged with canary tip a3193b30): 19376, tools 18152, framing 1224.
+    const AGENTIC_SURFACE_CEILING: u32 = 19376;
     let (tools, framing) = (faculty.describe_tool_tokens() as u32, faculty.framing_floor_tokens());
     let surface = tools + framing;
     // its two parts apart, so a growth names whether her tools or her framing grew

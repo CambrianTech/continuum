@@ -11,7 +11,7 @@ use crate::inference::llama_server::genome_catalog::{
     CatalogChange, CatalogEnd, CatalogOutcome, CatalogRefusal, CatalogStep, GenomeCatalog,
 };
 use crate::inference::engine_residency::EngineIncarnation;
-use crate::inference::llama_server::{AdapterChangeRefusal, LlamaServerError};
+use crate::inference::engine_control::{AdapterChangeRefusal, LlamaServerError};
 
 /// One gene on one engine: the same gene loaded on two engines is two seats, each paying for its
 /// own copy, so retiring it from one never touches the other (Codex on #6053).

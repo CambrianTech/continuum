@@ -22,7 +22,7 @@ impl LlmDeliberationFaculty {
         streams: &Streams,
         pricing: Pricing,
         shed: &[&str],
-    ) -> Result<Option<Vec<ChatMessage>>, continuum_context::view::GrantMismatch> {
+    ) -> Result<Option<Rendered>, continuum_context::view::GrantMismatch> {
         // Unpriced, nothing is shown worth collapsing in a view that fits: it keeps appending, and her items are never
         // cloned to price them.
         if pricing.hold.is_none() {
@@ -61,13 +61,12 @@ impl LlmDeliberationFaculty {
                 class = "delib.view.gave_way",
                 persona = %self.persona_name,
                 view_tokens,
-                fitted_tokens = calibration.estimate_all(&fitted),
+                fitted_tokens = calibration.estimate_all(fitted.messages()),
                 required_tokens = required,
                 window_budget,
                 "required input the window could not hold beside her view: her view collapsed oldest first in this act"
             );
-            prompt.grounding_at = fitted.len();
-            prompt.history.splice(0..view_len, fitted);
+            prompt.lay_view(view_len, fitted);
         }
         Ok(())
     }
@@ -79,7 +78,7 @@ impl LlmDeliberationFaculty {
         streams: &Streams,
         pricing: Pricing,
         shed: &[&str],
-    ) -> Result<Option<Vec<ChatMessage>>, continuum_context::view::GrantMismatch> {
+    ) -> Result<Option<Rendered>, continuum_context::view::GrantMismatch> {
         let memory = self.working_memory.as_deref();
         let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id, streams.activity));
         let (withheld, sources): (Vec<_>, Vec<_>) =

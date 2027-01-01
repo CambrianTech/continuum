@@ -13,7 +13,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 use uuid::Uuid;
 
@@ -21,15 +21,23 @@ use super::durable::{Counted, Generation, Position};
 use super::in_place::{bucket_stem, decide, start, Decided, Decision, Pending};
 use super::seat_run::{Heard, NotTold, SeatRun};
 use super::{BucketKey, TrainingTriggerState};
-use crate::genome::learner::example::learn_messages;
 use crate::genome::learner::seat::{lease_memory_within, Authority, LeasedMemory, SeatRefusal};
-use crate::inference::learning::{leased, Fit, LearnPort, Lesson, Measure, MemoryRow, Optimizer, PersonaId, Said, SeatId, ShadowSource};
+use crate::inference::learning::{leased, Fit, LearnPort, Lesson, Measure, MemoryRow, Optimizer, PersonaId, Said, SeatId, SeatWork, ShadowSource};
 use crate::inference::training_admission::TrainingWait;
-use crate::resources::{Ask, AskTicket, Free, LeaseGuard, ResourceKind};
+use crate::resources::{Free, LeaseGuard, ResourceKind};
 use crate::inference::learning::FreshShadow;
 use continuum_kernel::system_resources::disk_reporters::ClassWriter;
 mod elastic;
+mod lesson_host;
+mod lived;
 mod lost;
+mod reserve;
+mod tenure;
+mod unsigned;
+
+use reserve::{HeldOff, Short};
+use tenure::{Past, Tenure};
+use unsigned::{Reading, Unsigned, Wanted};
 
 use super::ENGINE_TRAIN;
 
@@ -42,10 +50,20 @@ pub(crate) enum OnEngineError {
     /// The learner could not read the journal's example counts.
     #[error("her rows: {0}")]
     Rows(#[from] super::durable::JournalRead),
+    #[error("what her lessons are owed: {0}")]
+    Demand(#[from] crate::genome::fine_tuning::training_demand::DemandError),
     #[error("her generations: {0}")]
     Generations(#[from] super::durable::GenerationsRefused),
     #[error("its memory was not leased: {0}")]
     Lease(SeatRefusal),
+    /// Her competence could not be read, so nothing says whether another gene has it.
+    #[error("her competence was not read: {0}")]
+    Unsigned(#[from] crate::genome::signature::MintRefusal),
+    /// Whether a queued example holds her whole prompt could not be read: it waits, and is not withdrawn for it.
+    #[error("the capture of a lesson of hers: {0}")]
+    Capture(#[from] crate::cognition::prompt_capture::PlaybackError),
+    #[error("the capture class: {0}")]
+    CaptureClass(#[source] std::io::Error),
     /// The leases do not cover what the engine measured.
     #[error("its leases do not cover the measured memory: {0}")]
     Coverage(&'static str),
@@ -53,6 +71,9 @@ pub(crate) enum OnEngineError {
     Told(NotTold),
     #[error("the engine train dir: {0}")]
     TrainDir(#[source] std::io::Error),
+    /// Its adapter could not be read, so nothing says whether she may learn into it: nothing of hers is changed.
+    #[error("the generation's adapter: {0}")]
+    Unread(#[from] crate::inference::learning::BlocksUnknown),
     #[error("the generation's manifest: {0}")]
     Manifest(#[source] serde_json::Error),
     #[error("the manifest write ended without an answer: {0}")]
@@ -82,16 +103,13 @@ struct EngineSeat {
     /// No more lessons for this seat (one was too long or refused): what it learned is saved and it
     /// is let go, and the next pass seats the bucket again sized for what waits.
     finishing: bool,
-    /// Lessons this seat learned since it was seated. With its tenure (below) it decides when the seat
+    /// Lessons this seat learned since it was seated. With its tenure (`tenure`) it decides when the seat
     /// yields to a bucket waiting for memory, instead of holding the device until its own bucket drains
     /// (the 5090, 2026-12-08 03:04-03:19Z: every completion Sahar's, Kimi's 36,176,000-byte optimizer
     /// waiting, while 3 of Sahar's 7 optimizer leases would have covered it).
     learned: u32,
-    /// When its Measure was answered (a wait for her first turn is not a cost) and when it was seated: what seating cost.
-    measured_at: Option<tokio::time::Instant>,
-    seated_at: Option<tokio::time::Instant>,
-    /// When its newest Checkpoint was told: the checkpoint's cost is measured on its Saved.
-    checkpoint_told_at: Option<tokio::time::Instant>,
+    /// What the engine worked to seat it and for its lessons.
+    tenure: Tenure,
     /// Every row the seated shadow leases (weights, optimizer, workspace): what its release frees.
     seated_rows: Vec<MemoryRow>,
     /// The weight rows the engine measured for this seat: part of the whole seat a hold for memory
@@ -99,6 +117,8 @@ struct EngineSeat {
     weights: Vec<MemoryRow>,
     /// Its elastic workspace lease's holder (`elastic`): grown and shrunk by the governor at lesson boundaries.
     lease: Arc<elastic::LessonLease>,
+    /// The host rows of its workspace: leased as each lesson is told, never with the seat (`lesson_host`).
+    host: Vec<MemoryRow>,
 }
 
 /// A generation the engine saved: where, how many optimizer steps it holds, and the positions it
@@ -107,18 +127,6 @@ struct Saved {
     into: PathBuf,
     steps: u64,
     positions: Vec<Position>,
-}
-
-/// Why a bucket is not seated again on the next pass.
-enum HeldOff {
-    /// The engine measured more than the whole governed device holds: a defect in the measurement,
-    /// never memory to wait for. Seated again only on another node engine (the 5090, 2026-11-24: a
-    /// fresh shadow measured at 428,581,700,665,600 VRAM bytes was measured again on every wake).
-    Defect { engine: Weak<dyn LearnPort> },
-    /// Short of memory: the whole seat was asked of the authority, and the bucket is held until the
-    /// ask is granted. The grant becomes the bucket's reserve, and its seat's stages are carved from it
-    /// with no second ask (Codex's contract, 2026-11-26). Dropping the hold withdraws the ask.
-    Asked { ticket: AskTicket, kind: ResourceKind, needed: u64 },
 }
 
 /// The seats the trainer holds on the node engine, and the buckets it holds off.
@@ -133,13 +141,15 @@ pub(crate) struct OnEngine {
     /// every example, so it is minted again only when the bucket's rows change (Codex on the 5090
     /// replay, 2026-11-25: a bucket decide() answered NotNow was re-embedded on every wake).
     signatures: parking_lot::Mutex<HashMap<BucketKey, (RowsSeen, crate::genome::signature::GeneSignature)>>,
+    /// The buckets whose competence could not be read, and what that waits for (`unsigned`).
+    unsigned: parking_lot::Mutex<HashMap<BucketKey, Unsigned>>,
     /// The pending buckets on a base this engine does not serve, as last said, with the base it
     /// served: said again only when either changes, so a node whose lessons were taken on another
     /// base says so once instead of seating nothing in silence (the M5, 2026-11-26: 1,454 examples
     /// keyed to Ornith-1.5-35B, Qwen3.6-35B served, no probe at all).
     unserved: parking_lot::Mutex<Option<(String, Vec<BucketKey>)>>,
-    /// The newest checkpoint's cost on this engine, Checkpoint told to Saved: part of what a yield costs.
-    checkpoint_cost: parking_lot::Mutex<Option<std::time::Duration>>,
+    /// Said after each engine answer is acted on: what a stop waits on for its checkpoints.
+    acted: tokio::sync::Notify,
 }
 
 impl OnEngine {
@@ -149,29 +159,6 @@ impl OnEngine {
 
     fn key_of(&self, seat: SeatId) -> Option<BucketKey> {
         self.seats.lock().get(&seat).map(|held| held.key.clone())
-    }
-
-    /// Whether `key` is still held off on `port`: a defect while the same engine serves, an ask until it
-    /// is granted. A granted ask becomes the bucket's reserve and the hold is dropped.
-    fn holds(&self, key: &BucketKey, port: &Arc<dyn LearnPort>) -> bool {
-        let mut held = self.held_off.lock();
-        let still = match held.get_mut(key) {
-            None => return false,
-            Some(HeldOff::Defect { engine }) => std::ptr::addr_eq(engine.as_ptr(), Arc::as_ptr(port)),
-            Some(HeldOff::Asked { ticket, .. }) => !self.reserve_granted(key, ticket),
-        };
-        if !still {
-            held.remove(key);
-        }
-        still
-    }
-
-    /// Take `ticket`'s grant into `key`'s reserve, if it was granted.
-    fn reserve_granted(&self, key: &BucketKey, ticket: &mut AskTicket) -> bool {
-        let Some(granted) = ticket.granted() else { return false };
-        let key = key.clone();
-        self.reserves.lock().entry(key).or_default().push(granted);
-        true
     }
 
     /// Say the pending buckets this engine does not serve the base of, when they or the served base
@@ -190,98 +177,6 @@ impl OnEngine {
         }
         *said = Some((served.to_owned(), elsewhere));
     }
-
-    /// Whether any bucket waits for memory.
-    fn waits_for_memory(&self) -> bool {
-        self.held_off.lock().values().any(|hold| matches!(hold, HeldOff::Asked { .. }))
-    }
-
-    /// A bucket other than `key` whose ask the release of `held` would cover with what is `free` now:
-    /// what a seat past its tenure yields to (Cormac on b670dcf1d8: yielding to an ask the release cannot
-    /// cover frees the device for no one, and the seat seats again).
-    fn covered_waiter(&self, key: &BucketKey, held: &[MemoryRow], free: &Free) -> Option<(BucketKey, ResourceKind, u64)> {
-        self.held_off.lock().iter().find_map(|(waiting, hold)| match hold {
-            HeldOff::Asked { kind, needed, .. } if waiting != key => {
-                let freed = leased(held, *kind)?;
-                let covers = free.kind(*kind).is_some_and(|now| now.available.saturating_add(freed) >= *needed);
-                covers.then(|| (waiting.clone(), *kind, *needed))
-            }
-            HeldOff::Asked { .. } | HeldOff::Defect { .. } => None,
-        })
-    }
-
-    /// The buckets whose asks were granted and that hold no seat, their grants taken into their reserves
-    /// and their holds dropped: what a release wakes. A bucket whose seat is still being let go is left
-    /// to its Released ([`Self::covered`]).
-    fn freed(&self) -> Vec<BucketKey> {
-        let seats = self.seats.lock();
-        let mut held = self.held_off.lock();
-        let mut ready = Vec::new();
-        for (key, hold) in held.iter_mut() {
-            if seats.values().any(|seat| seat.key == *key) {
-                continue;
-            }
-            if let HeldOff::Asked { ticket, .. } = hold {
-                if self.reserve_granted(key, ticket) {
-                    ready.push(key.clone());
-                }
-            }
-        }
-        for key in &ready {
-            held.remove(key);
-        }
-        ready
-    }
-
-    /// Whether `key`, its seat just let go, had its ask granted (the grant taken into its reserve and
-    /// the hold dropped). A release said while that seat was still being let go woke nothing for it, so
-    /// its Released seats it again.
-    fn covered(&self, key: &BucketKey) -> bool {
-        let mut held = self.held_off.lock();
-        let covered = match held.get_mut(key) {
-            Some(HeldOff::Asked { ticket, .. }) => self.reserve_granted(key, ticket),
-            _ => false,
-        };
-        if covered {
-            held.remove(key);
-        }
-        covered
-    }
-
-    /// `key`'s reserve is spent or no longer wanted (its seat is seated, or let go): what is left of it
-    /// goes back to the authority.
-    fn release_reserve(&self, key: &BucketKey) {
-        self.reserves.lock().remove(key);
-    }
-
-    /// Hold `key` off after the authority refused `needed` bytes of `kind` for `rows`: a defect past the
-    /// whole governed device, otherwise an ask for that much, which waits until it is granted (granted at
-    /// once, it is the bucket's reserve and nothing is held).
-    fn hold_off(&self, key: &BucketKey, port: &Arc<dyn LearnPort>, wait: Short, ask: impl FnOnce(ResourceKind, u64) -> Result<Ask, crate::resources::LeaseError>) {
-        let Short { kind, needed, capacity } = wait;
-        let defect = |why: &str| {
-            continuum_base::probe!(class = "training.on_engine.measure_defect", persona = %key.persona_id, kind = ?kind, needed, capacity = ?capacity, why = why,
-                "the engine measured more than the whole governed device holds: a measurement defect, not a wait; this bucket is not seated again on this engine");
-            HeldOff::Defect { engine: Arc::downgrade(port) }
-        };
-        let held = match capacity {
-            Some(capacity) if needed > capacity => defect("past the governed capacity"),
-            _ => match ask(kind, needed) {
-                Ok(Ask::Granted(granted)) => {
-                    let key = key.clone();
-                    self.reserves.lock().entry(key).or_default().push(granted);
-                    return;
-                }
-                Ok(Ask::Waiting { ticket, short }) => {
-                    continuum_base::probe!(class = "training.on_engine.awaiting_memory", persona = %key.persona_id, kind = ?kind, needed, short, capacity = ?capacity,
-                        "short of memory: the whole seat is asked of the authority, and this bucket waits for the grant");
-                    HeldOff::Asked { ticket, kind, needed }
-                }
-                Err(refused) => defect(&format!("the authority refused the ask: {refused:?}")),
-            },
-        };
-        self.held_off.lock().insert(key.clone(), held);
-    }
 }
 
 /// The rows a signature was minted from: each submission and how many examples it held. A new
@@ -292,6 +187,18 @@ struct RowsSeen(Vec<(Uuid, u64)>);
 impl RowsSeen {
     fn of(rows: &[Counted]) -> Self {
         Self(rows.iter().map(|row| (row.id, row.examples)).collect())
+    }
+}
+
+/// The memory a mint was refused for want of, if that is why it was refused.
+fn wanted_by(why: &crate::genome::signature::MintRefusal) -> Option<Wanted> {
+    use crate::ai::embedding::EmbedUnavailable;
+    use crate::genome::signature::MintRefusal;
+    match why {
+        MintRefusal::Unembedded { unavailable: EmbedUnavailable::Refused { pool, requested, available }, .. } => {
+            Some(Wanted { kind: *pool, requested: *requested, available: *available })
+        }
+        MintRefusal::Unembedded { .. } | MintRefusal::EmptyCorpus | MintRefusal::Miscounted { .. } | MintRefusal::WrongDimensions { .. } => None,
     }
 }
 
@@ -307,14 +214,6 @@ struct Lease<'a> {
 enum Refit {
     Told,
     Failed(OnEngineError),
-}
-
-/// What the authority refused: `needed` bytes of `kind`, of the `capacity` it governs of that kind
-/// (`None` when it governs none).
-struct Short {
-    kind: ResourceKind,
-    needed: u64,
-    capacity: Option<u64>,
 }
 
 /// What a seat may lease of each kind beside its `weights`: the kind's ceiling (capacity less what
@@ -339,6 +238,7 @@ fn said_kind(said: &Said) -> &'static str {
     use crate::inference::learning::{GenerationOutcome, SeatState, StepOutcome};
     match said {
         Said::Seat { state, .. } => match state {
+            SeatState::AwaitsHerTurn => "awaits_her_turn",
             SeatState::Measured { .. } => "measured",
             SeatState::Loaded { .. } => "loaded",
             SeatState::Seated { .. } => "seated",
@@ -349,6 +249,10 @@ fn said_kind(said: &Said) -> &'static str {
             SeatState::Quarantined { .. } => "quarantined",
             SeatState::Demoted { .. } => "demoted",
         },
+        Said::Walked { .. } => "walked",
+        Said::Worked { work: SeatWork::Load, .. } => "worked_load",
+        Said::Worked { work: SeatWork::Seat, .. } => "worked_seat",
+        Said::Worked { work: SeatWork::Checkpoint, .. } => "worked_checkpoint",
         Said::Step { outcome, .. } => match outcome {
             StepOutcome::Learned { .. } => "learned",
             StepOutcome::Unchanged => "unchanged",
@@ -389,7 +293,15 @@ fn progress_of(said: &Said) -> (Option<u64>, Option<f64>) {
 /// The seat a `said` is about.
 fn seat_of(said: &Said) -> SeatId {
     match said {
-        Said::Seat { seat, .. } | Said::Step { seat, .. } | Said::Generation { seat, .. } => *seat,
+        Said::Seat { seat, .. } | Said::Walked { seat, .. } | Said::Worked { seat, .. } | Said::Step { seat, .. } | Said::Generation { seat, .. } => *seat,
+    }
+}
+
+/// The conversation `lesson` is told as: none for a turn of hers, which is its ids.
+fn told(lesson: &Lesson) -> Option<&[serde_json::Value]> {
+    match lesson {
+        Lesson::Told(told) => Some(&told.messages),
+        Lesson::Lived(_) => None,
     }
 }
 
@@ -402,20 +314,12 @@ fn next_lesson(rows: &[Counted], checkpointed: &HashMap<Uuid, u32>, progress: &H
     })
 }
 
-/// The lesson at `position`: the one example it names, read from its own row.
-async fn lesson_at(store: &super::durable::DurableStore, position: Position) -> Result<Lesson, OnEngineError> {
-    let row = store.arrival_of(position.submission).await?;
-    let example = usize::try_from(position.learned).ok().and_then(|index| row.examples.get(index));
-    example.map(learn_messages).ok_or(OnEngineError::Unanswered("a counted lesson is not in its row"))
-}
-
 /// Tell `held` to save what it learned as a new generation in the engine train dir.
 fn checkpoint(port: &dyn LearnPort, held: &mut EngineSeat) -> Result<(), OnEngineError> {
     let train = ClassWriter::of(ENGINE_TRAIN).map_err(OnEngineError::TrainDir)?;
     let name = format!("{}-{}.gguf", bucket_stem(&held.key), Uuid::new_v4().simple());
     let into = train.dir().join(format!("{name}.checkpoint"));
     held.run.checkpoint(port, into, Arc::clone(&held.binding))?;
-    held.checkpoint_told_at = Some(tokio::time::Instant::now());
     held.names.push_back(name);
     Ok(())
 }
@@ -424,7 +328,7 @@ fn checkpoint(port: &dyn LearnPort, held: &mut EngineSeat) -> Result<(), OnEngin
 /// of the engine itself (the 5090, 2026-11-24: the trainer read the serving snapshot's model, said
 /// no learning engine, and never seated).
 pub(crate) async fn served_model() -> Option<String> {
-    use crate::inference::llama_server::LlamaServerControl;
+    use crate::inference::engine_control::LlamaServerControl;
     let engine = crate::inference::in_process_engine::node_engine()?;
     match engine.active_model().await {
         Ok(model) => model,
@@ -452,7 +356,7 @@ impl TrainingTriggerState {
     /// The authority said its board changed: a release may have granted the asks of buckets held for
     /// memory (what is free is the authority's to grant, not the trainer's to read).
     pub(crate) async fn heard_free(self: &Arc<Self>, _changed: &Free) {
-        if !self.on_engine.waits_for_memory() {
+        if !self.on_engine.waits_for_memory() && !self.on_engine.signatures_wait_for_memory() {
             return; // nothing held: the engine is not asked what it serves
         }
         let (Some(port), Some(served)) = (port(), served_model().await) else { return };
@@ -491,6 +395,7 @@ impl TrainingTriggerState {
         let rows_read = rows.as_ref().ok().map(Vec::len); // none: the journal could not be read
         let seating = std::time::Instant::now();
         let seated = match rows {
+            Ok(rows) if self.on_engine.still_unsigned(key, &Reading { rows: RowsSeen::of(&rows), port, free: free_now(&self.authority) }) => Ok(()),
             Ok(rows) => self.seat_on_engine(port, key, &rows).await,
             Err(why) => Err(why),
         };
@@ -510,11 +415,29 @@ impl TrainingTriggerState {
 
     /// Decide and measure `key`'s seat, sized for her next lesson.
     async fn seat_on_engine(self: &Arc<Self>, port: &Arc<dyn LearnPort>, key: &BucketKey, rows: &[Counted]) -> Result<(), OnEngineError> {
-        let Some(first) = rows.first() else { return Ok(()) };
+        if rows.is_empty() {
+            return Ok(());
+        }
         let store = self.durable.require().map_err(OnEngineError::Journal)?;
+        let free = free_now(&self.authority);
+        let lived::Lived { rows, signature } = match self.lived(key, rows).await {
+            Ok(Some(lived)) => {
+                self.on_engine.signed(key);
+                lived
+            }
+            Ok(None) => return Ok(()), // nothing in it was lived
+            Err(OnEngineError::Unsigned(why)) => {
+                let wanted = wanted_by(&why);
+                continuum_base::probe!(class = "training.on_engine.unsigned", persona = %key.persona_id, trait_kind = %key.trait_kind, reason = %why, wanted = ?wanted,
+                    "her competence could not be read, so this bucket waits and her newest gene stays as it is");
+                self.hold_unsigned(key, Reading { rows: RowsSeen::of(rows), port, free }, wanted);
+                return Ok(());
+            }
+            Err(why) => return Err(why),
+        };
         // her policy and name from her oldest pending row alone, one row decoded (card d1e5675c)
+        let Some(first) = rows.first() else { return Ok(()) };
         let first = store.arrival_of(first.id).await?;
-        let signature = self.signature_of(key, rows).await;
         let in_flight: Vec<(Uuid, crate::genome::signature::GeneSignature)> = {
             let seats = self.on_engine.seats.lock();
             super::in_place::in_flight(key, seats.iter().map(|(id, held)| (&held.key, id.0, held.signature.as_ref())))
@@ -524,16 +447,15 @@ impl TrainingTriggerState {
             return Ok(());
         };
         // a generation whose files are gone is lost: its lessons are pending again and she seats fresh (lost.rs)
-        let recounted;
-        let (generation, rows) = match lost::newest(&store, key, generation).await? {
+        let (generation, mut rows) = match lost::newest(&store, key, generation).await? {
             lost::Newest::Kept(generation) => (generation, rows),
-            lost::Newest::Lost => { recounted = self.counts_of(key).await?; (None, recounted.as_slice()) }
+            lost::Newest::Lost => (None, self.counts_of(key).await?),
         };
         let checkpointed: HashMap<Uuid, u32> = generation.iter().flat_map(|g| g.positions.iter()).map(|p| (p.submission, p.learned)).collect();
-        let Some(position) = next_lesson(rows, &checkpointed, &HashMap::new()) else {
+        let next = |rows: &[Counted]| next_lesson(rows, &checkpointed, &HashMap::new());
+        let Some(lived::Found { at, lesson: sized_for, accepted_at, capture }) = Self::next_lived(&store, &mut rows, next).await? else {
             return Ok(()); // everything pending is already in her newest generation
         };
-        let sized_for = lesson_at(&store, position).await?;
         let id = Uuid::new_v4();
         let shadow = match &generation {
             Some(generation) => ShadowSource::Generation(PathBuf::from(&generation.path)),
@@ -547,10 +469,11 @@ impl TrainingTriggerState {
             }),
         };
         let from_generation = matches!(shadow, ShadowSource::Generation(_));
-        let lesson_messages = sized_for.messages.len();
+        let lesson_messages = told(&sized_for).map(<[_]>::len);
         let measure = Measure { seat: SeatId(id), mind: PersonaId(key.persona_id), shadow, optimizer: Optimizer::adamw(policy.learning_rate), sized_for };
         let run = SeatRun::measure(port.as_ref(), measure)?;
-        continuum_base::probe!(class = "training.on_engine.measure_told", persona = %key.persona_id, trait_kind = %key.trait_kind, seat = %id, from_generation, lesson_messages,
+        continuum_base::probe!(class = "training.on_engine.measure_told", persona = %key.persona_id, trait_kind = %key.trait_kind, seat = %id, from_generation, lesson_messages = ?lesson_messages,
+            submission = %at.submission, learned = at.learned, accepted_at = %accepted_at, capture = ?capture,
             "a seat was measured on the node engine; its Measured (or Refused) is what follows");
         let seat = EngineSeat {
             key: key.clone(),
@@ -562,12 +485,11 @@ impl TrainingTriggerState {
             names: VecDeque::new(),
             finishing: false,
             learned: 0,
-            measured_at: None,
-            seated_at: None,
-            checkpoint_told_at: None,
+            tenure: Tenure::default(),
             seated_rows: Vec::new(),
             weights: Vec::new(),
             lease: Arc::default(),
+            host: Vec::new(),
         };
         self.on_engine.seats.lock().insert(SeatId(id), seat);
         Ok(())
@@ -583,6 +505,13 @@ impl TrainingTriggerState {
         let heard = {
             let mut seats = self.on_engine.seats.lock();
             let Some(held) = seats.get_mut(&seat) else { return };
+            match &said {
+                Said::Walked { walked, .. } => held.tenure.walked(walked),
+                Said::Worked { work, took, .. } => {
+                    held.tenure.worked(*work, *took);
+                }
+                Said::Seat { .. } | Said::Step { .. } | Said::Generation { .. } => {}
+            }
             held.run.hear(port.as_ref(), &said)
         };
         let (steps, loss) = progress_of(&said);
@@ -592,13 +521,10 @@ impl TrainingTriggerState {
         let saved = matches!(heard, Heard::Saved { .. });
         let ended = matches!(heard, Heard::Released | Heard::NotSeated { .. });
         let acted = self.act(port, seat, &key, heard).await;
+        self.on_engine.acted.notify_waiters();
         drop(gate); // the candidate sweep and a seat again take this bucket's gate themselves
         match acted {
-            Err(why) => {
-                continuum_base::probe!(class = "training.on_engine.act_failed", persona = %key.persona_id, reason = %why,
-                    "the trainer could not take its next act on a seat; the seat is let go and the journal keeps what is not committed");
-                self.let_go(port, seat);
-            }
+            Err(why) => self.act_failed(port, seat, &key, &why),
             // a generation committed now is offered as a candidate now, not a pass later
             Ok(()) if saved => {
                 if let Err(why) = self.sweep_bucket(&key, &key.base_model).await {
@@ -620,6 +546,16 @@ impl TrainingTriggerState {
                 self.seat_again(port, &key).await;
             }
         }
+        for (seat, key) in self.on_engine.lessons_freed() {
+            if key.base_model == served_model {
+                self.lesson_again(port, seat, &key).await;
+            }
+        }
+        for key in self.on_engine.woken_by(&free_now(&self.authority)) {
+            if key.base_model == served_model {
+                self.read_apart(port, &key);
+            }
+        }
     }
 
     /// Seat `key` again now that what it waited for is free; a failure is probed and the next wake
@@ -631,21 +567,41 @@ impl TrainingTriggerState {
         }
     }
 
+    /// The trainer could not take its next act on `seat`: it is let go.
+    fn act_failed(&self, port: &Arc<dyn LearnPort>, seat: SeatId, key: &BucketKey, why: &OnEngineError) {
+        continuum_base::probe!(class = "training.on_engine.act_failed", persona = %key.persona_id, reason = %why,
+            "the trainer could not take its next act on a seat; the seat is let go and the journal keeps what is not committed");
+        self.let_go(port, seat);
+    }
+
     async fn act(self: &Arc<Self>, port: &Arc<dyn LearnPort>, seat: SeatId, key: &BucketKey, heard: Heard) -> Result<(), OnEngineError> {
         let consumer = format!("learning:{}:{}", key.persona_id, key.trait_kind);
+        if lesson_host::settles(&heard) {
+            self.with_seat(seat, |held| {
+                lesson_host::settle(held);
+                Ok(())
+            });
+        }
         match heard {
+            // a grant this bucket was seated on is no use to anyone until she turns, which may be never here: it goes
+            // back, and her Measured leases as any first seating does (card 347f2b07)
+            Heard::AwaitsHerTurn => {
+                self.on_engine.release_reserve(key);
+                Ok(())
+            }
             Heard::LeaseWeights(rows) => {
                 let weights = self.lease(port, key, Lease { consumer: &consumer, rows: &rows, whole: &rows })?;
                 // the engine sizes the lesson a seat learns within what the device governs beside them
                 let fit = fit_beside(&free_now(&self.authority), &rows);
                 self.with_seat(seat, |held| {
                     held.weights = rows; // seating it again leases them again
-                    held.measured_at.get_or_insert_with(tokio::time::Instant::now);
                     held.run.load(port.as_ref(), weights, fit)
                 });
                 Ok(())
             }
             Heard::LeaseSeat { optimizer, workspace, .. } => {
+                // her workspace's host rows are each lesson's, leased as it is told (`lesson_host`)
+                let (workspace, host) = lesson_host::apart(&workspace);
                 // The whole seat: what seating it again takes, its weights included.
                 let whole = self.whole_seat(seat, &optimizer, &workspace);
                 // short of memory with a tile that can shrink: measured again within what is free now, never a wait
@@ -660,6 +616,7 @@ impl TrainingTriggerState {
                 let view = optimizer.view().map_err(OnEngineError::Coverage)?;
                 self.with_seat(seat, |held| {
                     held.seated_rows = whole;
+                    held.host = host;
                     held.run.seat(port.as_ref(), Box::new(view), optimizer, workspace)
                 });
                 self.on_engine.release_reserve(key); // every stage is leased: what is left of the reserve goes back
@@ -672,14 +629,7 @@ impl TrainingTriggerState {
                 });
                 self.advance(port, seat, key).await
             }
-            Heard::Seated { .. } => {
-                self.with_seat(seat, |held| {
-                    held.seated_at = Some(tokio::time::Instant::now());
-                    Ok(())
-                });
-                self.advance(port, seat, key).await
-            }
-            Heard::Again { .. } => self.advance(port, seat, key).await,
+            Heard::Seated { .. } | Heard::Again { .. } => self.advance(port, seat, key).await,
             Heard::TooLong { .. } | Heard::StepRefused { .. } => {
                 self.with_seat(seat, |held| {
                     held.finishing = true;
@@ -688,17 +638,16 @@ impl TrainingTriggerState {
                 self.advance(port, seat, key).await
             }
             Heard::Saved { into, steps, positions } => {
-                let told = self.on_engine.seats.lock().get(&seat).and_then(|held| held.checkpoint_told_at);
-                if let Some(told) = told {
-                    *self.on_engine.checkpoint_cost.lock() = Some(told.elapsed());
-                }
-                self.commit(seat, key, Saved { into, steps, positions }).await?;
+                let committed = self.commit(seat, key, Saved { into, steps, positions }).await;
+                self.answered(seat);
+                committed?;
                 self.advance(port, seat, key).await
             }
             Heard::Unsaved { why, .. } => {
                 // nothing advances: the next seat learns again from the newest committed generation
                 continuum_base::probe!(class = "training.on_engine.unsaved", persona = %key.persona_id, reason = %why,
                     "a checkpoint was refused; the seat is let go and its lessons are learned again from the last committed generation");
+                self.answered(seat);
                 self.let_go(port, seat);
                 Ok(())
             }
@@ -725,51 +674,63 @@ impl TrainingTriggerState {
         }
     }
 
-    /// Tell the seat's next act: its next lesson, or (none waiting, or finishing) a checkpoint of
-    /// what it learned, or its release. A seat that learned a lesson since it was seated finishes when
+    /// The oldest checkpoint `seat` was told is answered, and committed if it was saved.
+    fn answered(&self, seat: SeatId) {
+        self.with_seat(seat, |held| {
+            held.names.pop_front();
+            Ok(())
+        });
+    }
+
+    /// Tell the seat's next act: a checkpoint of what it learned, or its next lesson, or (none waiting, or
+    /// finishing) its release. A seat that learned a lesson since it was seated finishes when
     /// another bucket waits for memory: learning is time-shared at lesson boundaries
     /// (IN-PROCESS-LEARNING.md, "The law"), and its lessons stay pending for its next seating.
     async fn advance(self: &Arc<Self>, port: &Arc<dyn LearnPort>, seat: SeatId, key: &BucketKey) -> Result<(), OnEngineError> {
         let free = free_now(&self.authority);
-        let checkpoint_cost = *self.on_engine.checkpoint_cost.lock();
         if let Some(held) = self.on_engine.seats.lock().get_mut(&seat) {
-            if let (Some(measured_at), Some(seated_at), false, true) = (held.measured_at, held.seated_at, held.finishing, held.learned > 0) {
-                // the tenure: learning since seated covers what seating it cost, plus the newest measured
-                // checkpoint (none measured yet on this trainer: seating alone), so no lesson pays a whole seat
-                let seating = seated_at.saturating_duration_since(measured_at);
-                let tenure = match checkpoint_cost {
-                    Some(checkpoint) => seating.saturating_add(checkpoint),
-                    None => seating,
-                };
-                let learning = seated_at.elapsed();
-                if learning >= tenure {
+            held.finishing |= self.is_stopping();
+            if !held.finishing && held.learned > 0 {
+                // what it learned covers what a yield costs, so no lesson pays a whole seat
+                if let Some(Past { learned, tenure }) = held.tenure.past() {
                     if let Some((waiting, kind, needed)) = self.on_engine.covered_waiter(key, &held.seated_rows, &free) {
                         held.finishing = true;
                         continuum_base::probe!(class = "training.on_engine.yielded", persona = %key.persona_id, trait_kind = %key.trait_kind, seat = %seat.0, learned = held.learned,
-                            learning_ms = learning.as_millis() as u64, tenure_ms = tenure.as_millis() as u64, to = %waiting.persona_id, kind = ?kind, needed,
+                            learning_ms = learned.as_millis() as u64, tenure_ms = tenure.as_millis() as u64, to = %waiting.persona_id, kind = ?kind, needed,
                             "past its tenure, with a waiting ask its release covers: this seat saves what it learned and lets go; its pending lessons wait for its next seating");
                     }
                 }
             }
         }
-        // counted, never decoded: on the 5090 each lesson read and freed her whole history (card d1e5675c)
-        let rows = self.counts_of(key).await?;
-        let next = {
-            let mut seats = self.on_engine.seats.lock();
-            let Some(held) = seats.get_mut(&seat) else { return Ok(()) };
-            if !held.run.ready() || held.finishing {
-                None
-            } else {
-                next_lesson(&rows, &held.checkpointed, held.run.progress())
+        // What landed is saved before the next lesson is told: a stop finds nothing to save but the lesson in flight
+        // (the M5, 12-25: the next lesson told 2 s after each, so every stop found one in flight and one lesson was
+        // learned three times; its newest generation was four days old).
+        if let Some(held) = self.on_engine.seats.lock().get_mut(&seat) {
+            if !held.run.ready() || !held.names.is_empty() {
+                return Ok(()); // its own answer brings it back here
             }
+            if !held.run.progress().is_empty() {
+                return checkpoint(port.as_ref(), held);
+            }
+        }
+        // counted, never decoded: on the 5090 each lesson read and freed her whole history (card d1e5675c)
+        let mut rows = self.counts_of(key).await?;
+        // none for a seat that is gone, busy or finishing: told below
+        let next = |rows: &[Counted]| {
+            let seats = self.on_engine.seats.lock();
+            let held = seats.get(&seat).filter(|held| held.run.ready() && !held.finishing)?;
+            next_lesson(rows, &held.checkpointed, held.run.progress())
         };
         // the one example it names, read outside the seats lock. The bucket's gate is held across
         // both (its caller takes it), so no other answer of this bucket moves the seat in between.
-        let lesson = match next {
-            Some(position) => {
-                let store = self.durable.require().map_err(OnEngineError::Journal)?;
-                Some((position, lesson_at(&store, position).await?))
-            }
+        let store = self.durable.require().map_err(OnEngineError::Journal)?;
+        let lesson = Self::next_lived(&store, &mut rows, next).await?;
+        // her lesson's host memory is leased as it is told; short of it, the grant tells the lesson (`lesson_host`)
+        let host = match lesson {
+            Some(_) => match self.lesson_host(port, seat, key)? {
+                lesson_host::Host::Held(host) => host,
+                lesson_host::Host::Waits => return Ok(()),
+            },
             None => None,
         };
         let mut seats = self.on_engine.seats.lock();
@@ -779,18 +740,21 @@ impl TrainingTriggerState {
         }
         // told to finish while the lesson was read: it finishes instead, as if told before
         if !held.finishing {
-            if let Some((position, lesson)) = lesson {
+            if let Some(lived::Found { at: position, lesson, .. }) = lesson {
                 let within = elastic::at_boundary(&self.authority.resources, held, rows.len());
-                let workspace = held.run.workspace().ok_or(OnEngineError::Unanswered("a ready seat holds no workspace lease"))?;
-                let admission = workspace.view().map_err(OnEngineError::Coverage)?;
-                held.run.learn(port.as_ref(), position, lesson, within, Box::new(admission))?;
-                return Ok(());
+                let admission = {
+                    let workspace = held.run.workspace_mut().ok_or(OnEngineError::Unanswered("a ready seat holds no workspace lease"))?;
+                    lesson_host::hold(workspace, host);
+                    workspace.view().map_err(OnEngineError::Coverage)
+                };
+                let told = admission.and_then(|admission| held.run.learn(port.as_ref(), position, lesson, within, Box::new(admission)).map_err(OnEngineError::from));
+                if told.is_err() {
+                    lesson_host::settle(held); // never told: nothing walks under it
+                }
+                return told.map(|_step| ());
             }
         }
-        if held.run.progress().is_empty() {
-            return Ok(held.run.release(port.as_ref())?);
-        }
-        checkpoint(port.as_ref(), held)
+        Ok(held.run.release(port.as_ref())?)
     }
 
     /// At save: checkpoint every ready seat that holds progress (its Saved commits it, as any other).
@@ -800,12 +764,27 @@ impl TrainingTriggerState {
         let Some(port) = port() else { return Ok(0) };
         let mut told = 0u32;
         for held in self.on_engine.seats.lock().values_mut() {
-            if held.run.ready() && !held.run.progress().is_empty() {
+            // one already told answers for the same progress
+            if held.run.ready() && !held.run.progress().is_empty() && held.names.is_empty() {
                 checkpoint(port.as_ref(), held)?;
                 told = told.saturating_add(1);
             }
         }
         Ok(told)
+    }
+
+    /// Every checkpoint told is answered, and committed if it was saved. Bounded by its caller: an engine that
+    /// answers nothing leaves the generation before it, which the journal still names.
+    pub(crate) async fn checkpoints_settled(&self) {
+        loop {
+            let acted = self.on_engine.acted.notified();
+            tokio::pin!(acted);
+            acted.as_mut().enable(); // before the look, so an answer between the two is not missed
+            if self.on_engine.seats.lock().values().all(|held| held.names.is_empty()) {
+                return;
+            }
+            acted.await;
+        }
     }
 
     /// At shutdown: let every seat go. The in-process engine stops with the core; what a seat learned
@@ -831,7 +810,7 @@ impl TrainingTriggerState {
         let (name, binding, persona_name, signature, mut consumed) = {
             let mut seats = self.on_engine.seats.lock();
             let held = seats.get_mut(&seat).ok_or(OnEngineError::Unanswered("the seat left before its generation was committed"))?;
-            let name = held.names.pop_front().ok_or(OnEngineError::Unanswered("a Saved answers no Checkpoint told"))?;
+            let name = held.names.front().cloned().ok_or(OnEngineError::Unanswered("a Saved answers no Checkpoint told"))?;
             (name, Arc::clone(&held.binding), held.persona_name.clone(), held.signature.clone(), held.checkpointed.clone())
         };
         // the manifest records what the generation consumed (ONE-RESIDENT 9.2): each submission and how
@@ -849,7 +828,7 @@ impl TrainingTriggerState {
         let bytes = serde_json::to_vec_pretty(&manifest).map_err(OnEngineError::Manifest)?;
         let relative = PathBuf::from(format!("{name}.checkpoint")).join("manifest.json");
         let train = ClassWriter::of(ENGINE_TRAIN).map_err(OnEngineError::TrainDir)?;
-        tokio::task::spawn_blocking(move || train.publish_new(&relative, &bytes)).await.map_err(OnEngineError::Write)?.map_err(OnEngineError::TrainDir)?;
+        super::off_thread(move || train.publish_new(&relative, &bytes)).await.map_err(OnEngineError::Write)?.map_err(OnEngineError::TrainDir)?;
         let generation = Generation {
             name,
             path: into.to_string_lossy().into_owned(), // a path the trainer built under the continuum home
@@ -925,41 +904,6 @@ impl TrainingTriggerState {
                 Ok(LeasedMemory { rows: Vec::new(), leases: Vec::new(), held: Vec::new() }) // no row reserved: each allocation is said as growth
             }
         }
-    }
-
-    /// `key`'s competence signature over the rows `counted`: the one minted for these same rows if there
-    /// is one, otherwise minted now (every example of every pending row embedded) and kept for the next
-    /// pass. The rows are read one at a time and each is dropped once its examples are framed, so the
-    /// mint holds one row and her framed texts, never her history: on the 5090 a cold start read Kimi's
-    /// whole bucket (784 rows, 4.67 GB of batches; 131 MB framed) to mint and hit the host memory guard
-    /// at ~42 GiB (Codex, 2026-12-07).
-    async fn signature_of(&self, key: &BucketKey, counted: &[Counted]) -> Option<crate::genome::signature::GeneSignature> {
-        let seen = RowsSeen::of(counted);
-        if let Some((minted_from, signature)) = self.on_engine.signatures.lock().get(key) {
-            if *minted_from == seen {
-                return Some(signature.clone());
-            }
-        }
-        let store = match self.durable.require() {
-            Ok(store) => store,
-            Err(why) => {
-                continuum_base::probe!(class = "training.on_engine.signature_unread", persona = %key.persona_id, reason = %why, "her rows could not be read to mint a signature; the competence routes without one this pass");
-                return None;
-            }
-        };
-        let mut mint = super::competence::SignatureMint::begin(key.persona_id, format!("inline:{}", key.trait_kind));
-        for row in counted {
-            match store.arrival_of(row.id).await {
-                Ok(arrival) => mint.add(arrival.examples.iter()),
-                Err(why) => {
-                    continuum_base::probe!(class = "training.on_engine.signature_unread", persona = %key.persona_id, submission = %row.id, reason = %why, "a row could not be read to mint her signature; the competence routes without one this pass");
-                    return None;
-                }
-            }
-        }
-        let minted = mint.finish(&key.trait_kind).await?;
-        self.on_engine.signatures.lock().insert(key.clone(), (seen, minted.clone()));
-        Some(minted)
     }
 
     /// `key`'s pending rows as counting reads them: no batch decoded (card d1e5675c).

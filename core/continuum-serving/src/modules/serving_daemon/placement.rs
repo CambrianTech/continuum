@@ -180,7 +180,7 @@ impl ServingDaemonModule {
             lanes: 1,
         };
         let plan = crate::capacity::device_fit::plan_device_fit(&inputs, |usable| {
-            crate::model_registry::artifacts::resolve_device_fit_override(&model_id, usable)
+            crate::capacity::device_fit::resolve_device_fit_override(&model_id, usable)
         });
         continuum_base::probe!(
             target: "continuum_core::modules::serving_daemon", class = "serving.device_fit",

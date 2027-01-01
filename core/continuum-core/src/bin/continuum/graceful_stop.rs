@@ -40,7 +40,14 @@ impl GracefulStop {
     pub(super) fn require_durable(&self) -> Result<(), String> {
         match self {
             Self::Durable(_) | Self::NothingRunning => Ok(()),
-            other => Err(format!("maintenance refused without durable shutdown evidence: {other:?}; scheduler recovery remains required")),
+            // By the time maintenance asks this, the core has already been ended (card 6d74072a:
+            // refusing after a one-way drain stranded it alive and drained, so the stop now
+            // completes and these words name what was lost instead of pretending nothing ran).
+            other => Err(format!(
+                "maintenance could not attest a durable shutdown ({other:?}): the core was ended \
+                 rather than left alive and drained, unsaved state may be lost, and scheduler \
+                 recovery remains required"
+            )),
         }
     }
 

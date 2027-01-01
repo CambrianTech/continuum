@@ -496,6 +496,7 @@ async fn the_served_window_on_an_answer_reaches_the_sink() {
                         correlation_id: "wire-correlation".to_string(),
                         elapsed_ms: 42,
                     }),
+                    views_read: None,
                 }),
                 error: None,
                 timing: None,
@@ -583,13 +584,61 @@ async fn the_grid_lane_carries_a_think_budget_only_to_a_seat_that_advertises_it(
         "gpuTotalBytes": 1u64, "gpuFreeBytesLive": 0u64, "systemRamFreeBytes": 0u64, "atMs": 0u64,
     }))
     .expect("the wire shape of a seat's beacon");
-    assert!(!takes_think(Some(&offer)), "an older seat advertises nothing: refused");
-    assert!(!takes_think(None), "no beacon heard: refused");
+    assert!(!takes(Some(&offer), CapabilityId::RemoteThinkBudget), "an older seat advertises nothing: refused");
+    assert!(!takes(None, CapabilityId::RemoteThinkBudget), "no beacon heard: refused");
     offer.capabilities = crate::capacity::gossip::this_build_capabilities();
-    assert!(takes_think(Some(&offer)), "this build's seat advertises it");
+    assert!(takes(Some(&offer), CapabilityId::RemoteThinkBudget), "this build's seat advertises it");
 
     let wire = RemoteInferenceRequest::new(req("act")).with_think(Some(ThinkBudget(0))).wire_params().expect("serializable");
     assert_eq!(wire["think"], serde_json::json!(0), "zero is a budget on the wire too");
     let plain = RemoteInferenceRequest::new(req("act")).wire_params().expect("serializable");
     assert!(plain.get("think").is_none(), "no budget, no field");
+}
+
+// what this catches (Cormac on #6745): a role's reading of a mind sent to a peer. `reads` is never serialized, so the
+// peer would run it as the role's own open request, on ANOTHER node. Refused typed; nothing reaches the transport.
+#[tokio::test]
+async fn a_roles_reading_of_a_mind_never_reaches_a_peer() {
+    use crate::ai::adapter::DispatchTermsPolicy;
+    let sent = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = sent.clone();
+    let transport = StubInferenceTransport::new(move |_| {
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err(RemoteInferenceError::Transport { message: "not reached".to_string() })
+    });
+    let adapter = AircRemoteInferenceAdapter::new(transport).with_target_peer(uuid::Uuid::new_v4().to_string());
+    let (sink, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let reading = TextGenerationRequest { reads: Some(uuid::Uuid::from_u128(7)), ..req("read") };
+    let terms = crate::ai::types::DispatchTerms::thinking(crate::ai::types::Think::ModelDefault);
+    let refused = adapter.generate_admitted(reading, terms, sink).await;
+    assert_eq!(refused.err(), Some(crate::ai::inference_error::InferenceError::ReadingUncarried));
+    assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0, "nothing was sent");
+}
+
+// what this catches: a turn whose thinking runs on a peer losing its camera view on the way: sent nowhere, shown to
+// another mind or room, or put at another message than the one she looked from; and her notice settled by an answer
+// from a seat that never read the view, so she is not woken for a frame she has not seen.
+#[tokio::test]
+async fn her_camera_view_crosses_to_the_seat_that_runs_her_turn() {
+    use crate::inference::llamacpp_adapter::frames::{carried_proof::{seen_camera, shown}, seeing::SeesFrames, FrameInputs};
+    let (viewer, room) = (uuid::Uuid::from_u128(5), uuid::Uuid::from_u128(9));
+    for reads in [true, false] {
+        let mut request = req("what moved?");
+        request.persona_id = Some(viewer.to_string());
+        request.room_id = Some(room.to_string());
+        let (camera, noticed) = seen_camera(viewer, room);
+        let frames = FrameInputs::attach_camera(&mut request, &camera, 0).expect("test: her own room's view binds");
+        let transport = StubInferenceTransport::new(move |sent| {
+            let arrived = FrameInputs::arriving_in(&sent.text_request, &sent.beside, &continuum_blocks::fixtures::Pages(continuum_blocks::TierKind::Ram)).expect("test: the seat reads it");
+            shown(&camera, &arrived, (viewer, room), reads);
+            let mut text_response = super::super::transport::tests::canned_text_response("it moved");
+            crate::ai::types::RoutingInfo::stamp(&mut text_response.routing, "seat", true, "test").views_read = Some(arrived.read());
+            Ok(RemoteInferenceResponse { correlation_id: sent.correlation_id, served_by: "seat".into(), text_response })
+        });
+        let lane = AircRemoteInferenceAdapter::new(transport);
+        let (sink, _chunks) = tokio::sync::mpsc::unbounded_channel();
+        let terms = crate::ai::types::DispatchTerms::thinking(crate::ai::types::Think::ModelDefault);
+        lane.generate_admitted_seeing(request, frames, terms, sink).await.expect("test: the seat answers");
+        assert_eq!(noticed.observed(), reads, "seen is what the seat read, never that it answered");
+    }
 }

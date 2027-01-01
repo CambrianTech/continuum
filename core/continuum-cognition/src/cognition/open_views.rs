@@ -63,9 +63,23 @@ pub struct OpenView {
     /// in the whole representation; the shared context allocator decides its visibility.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// The room she had that thought in. Her thought lives in that activity's stream, so only that stream's
+    /// view offers it with the cursor; every other stream of hers gets the cursor alone (the M5, 2026-12-30: a
+    /// new video room's first look prefilled 45k chars of intents from three other activities, 40% of its
+    /// prompt). `None` (kept before rooms were) belongs to no activity (`context_streams::activity::holds`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub noted_in: Option<uuid::Uuid>,
     /// What her hands have done with it: seen, read, or being edited ([`ViewWork`]).
     #[serde(default, skip_serializing_if = "ViewWork::is_seen")]
     pub work: ViewWork,
+}
+
+impl OpenView {
+    /// Whether it is the view of `subject` from `scope`: what a view is known by, never when it was touched (every file one
+    /// receipt opened has that receipt's number).
+    fn is_of(&self, subject: &ViewSubject, scope: Option<&str>) -> bool {
+        self.subject == *subject && self.scope.as_deref() == scope
+    }
 }
 
 /// What her hands have done with a view, one state: an edit always has the read her view keeps
@@ -139,8 +153,15 @@ pub struct OpenViews {
 }
 
 impl OpenViews {
-    pub fn from_saved(mut views: Vec<OpenView>) -> Self {
-        views.sort_by_key(|v| v.touched_seq);
+    /// Her saved views, one per thing she has open: a view another build wrote and this one put back may be of a file she
+    /// has opened again since, and then the freshest stands (Codex on #6610).
+    pub fn from_saved(mut saved: Vec<OpenView>) -> Self {
+        saved.sort_by_key(|v| v.touched_seq);
+        let mut views: Vec<OpenView> = Vec::with_capacity(saved.len());
+        for view in saved {
+            views.retain(|older| !older.is_of(&view.subject, view.scope.as_deref()));
+            views.push(view);
+        }
         let mut this = Self { views };
         this.evict_over_kept();
         this
@@ -331,7 +352,7 @@ impl OpenViews {
         let found = self
             .views
             .iter()
-            .position(|v| v.subject == subject && v.scope.as_deref() == scope);
+            .position(|v| v.is_of(&subject, scope));
         let view = match found {
             Some(index) => self.views.remove(index),
             None => OpenView {
@@ -343,6 +364,7 @@ impl OpenViews {
                 touched_seq: seq,
                 scope: scope.map(str::to_owned),
                 note: None,
+                noted_in: None,
                 work: ViewWork::Seen,
             },
         };
@@ -361,15 +383,16 @@ impl OpenViews {
 
     /// Retain the intent preceding this receipt without applying a source-local budget.
     /// Visibility of this detail belongs to the shared context allocation.
-    pub fn annotate(&mut self, seq: u64, label: &str) -> bool {
+    pub fn annotate(&mut self, seq: u64, label: &str, room: uuid::Uuid) -> bool {
         let note = label.split_whitespace().collect::<Vec<_>>().join(" ");
         if note.is_empty() {
             return false;
         }
         let mut changed = false;
         for view in self.views.iter_mut().filter(|v| v.touched_seq == seq) {
-            if view.note.as_deref() != Some(note.as_str()) {
+            if view.note.as_deref() != Some(note.as_str()) || view.noted_in != Some(room) {
                 view.note = Some(note.clone());
+                view.noted_in = Some(room);
                 changed = true;
             }
         }
@@ -388,12 +411,14 @@ impl OpenViews {
 
     /// Each visible view's stable key, whole representation and resolvable cursor. Planning
     /// prose is detail, never part of the mandatory cursor floor (FOCUS-CONTRACT rules 1–3).
-    pub fn lines(&self, scope: Option<&str>) -> Vec<ViewLine> {
+    /// A view's intent is part of its whole representation only where `thought_here` says the room it was
+    /// noted in is the reading stream's own.
+    pub fn lines(&self, scope: Option<&str>, thought_here: impl Fn(Option<uuid::Uuid>) -> bool) -> Vec<ViewLine> {
         let mut visible: Vec<&OpenView> = self.views.iter().filter(|v| visible_from(v, scope)).collect();
         visible.sort_by(|a, b| a.subject.cmp(&b.subject));
         visible.into_iter().map(|view| {
             let pointer = render_cursor(view);
-            let full = match &view.note {
+            let full = match view.note.as_ref().filter(|_| thought_here(view.noted_in)) {
                 Some(note) => format!("{pointer}; intent before this read: \"{note}\""),
                 None => pointer.clone(),
             };
@@ -409,7 +434,7 @@ impl OpenViews {
 
     #[cfg(test)]
     pub fn render(&self, scope: Option<&str>) -> Option<String> {
-        let lines = self.lines(scope);
+        let lines = self.lines(scope, |_| true);
         if lines.is_empty() {
             return None;
         }

@@ -13,7 +13,7 @@ pub trait UseCase: 'static {
     /// One action available at a decision: small and `Copy` (indices and masks, never owned data).
     type Action: Copy + Debug + PartialEq + Send;
     /// What the executor measured after the action was taken.
-    type Outcome: Copy + Debug + Send;
+    type Outcome: Clone + Debug + Send;
 
     /// Its name, as records and probes label it.
     const NAME: &'static str;

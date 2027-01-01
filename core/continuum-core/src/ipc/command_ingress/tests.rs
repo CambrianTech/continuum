@@ -295,6 +295,7 @@ fn admitted(path: &str, kind: &str, env: Option<&str>) -> AdmittedCommand {
     AdmittedCommand {
         frame: Arc::new(frame),
         request,
+        beside: crate::ai::stream_sinks::Beside::held([]),
         verified_capabilities: Vec::new(),
         generation: None,
     }

@@ -3,7 +3,7 @@
 use super::VoiceState;
 use crate::media::frame_block::Close;
 use crate::media::perception_ingest::{
-    install_sink, FrameIngest, IngestFrame, InstallError, TrackClosed, VideoUpdate,
+    install_sink, publish_planes, IngestFrame, InstallError, TrackClosed, VideoUpdate,
 };
 use continuum_base::time::EpochMs;
 use continuum_flow::dataflow::{Publisher, Snapshot, TopicName};
@@ -80,14 +80,14 @@ pub(super) fn connect(voice: &Arc<VoiceState>) -> Result<(), ConnectError> {
         voice: Arc::downgrade(voice),
         frames: Mutex::default(),
     });
-    // A frame's planes are handed to a viewer only while the viewer is in its call: the check acquire makes.
+    // A frame, a voice or recent luma is handed to a reader only while the reader is in its activity: a resident by her
+    // memberships, whether or not anyone called; anyone else by the call they joined.
     let calls = Arc::downgrade(voice);
     crate::media::install_audience(move |call, viewer| {
-        calls.upgrade().is_some_and(|state| {
-            state
-                .voice_service
-                .with_video_audience(call, std::time::Instant::now(), |audience| audience.viewers.contains(&viewer))
-                == Some(true)
+        // A live call has its own roster. Only a room-native publication
+        // (no call) uses the resident's room membership directly.
+        calls.upgrade()?.voice_service.attendance(call, viewer, || {
+            crate::persona::senses::of(viewer).is_some_and(|hers| hers.is_in(call))
         })
     });
     install_sink(move |frame| {
@@ -121,10 +121,7 @@ pub enum Outcome {
 pub fn start_on(owner: &mut Owner) {
     match owner.bus().publisher(DELIVERY, Key::ONE) {
         Ok(delivery) => {
-            owner.start(Perception {
-                ingest: None,
-                delivery,
-            });
+            owner.start(Perception { delivery });
         }
         Err(taken) => continuum_base::probe!(
             class = "live.perception.conflict",
@@ -135,7 +132,6 @@ pub fn start_on(owner: &mut Owner) {
 }
 
 struct Perception {
-    ingest: Option<FrameIngest>,
     delivery: Publisher<Delivery>,
 }
 impl Component for Perception {
@@ -190,25 +186,12 @@ impl Perception {
         let Some(state) = pending.voice.upgrade() else {
             return Outcome::VoiceGone;
         };
-        // The camera belongs to the call. A caption worker can join later.
-        if self.ingest.is_none() {
-            self.ingest = state.executor.cloned().map(|executor| {
-                FrameIngest::new(Arc::new(
-                    crate::cognition::vision_describe::VisionDescribeFramer::new(executor),
-                ))
-            });
-        }
-        let camera = FrameIngest::default();
-        let ingest = match &self.ingest {
-            Some(with_descriptions) => with_descriptions,
-            None => &camera,
-        };
         let mut views_with_viewers = 0;
         for frame in batch.latest.into_values() {
             let VideoUpdate::Planes(lease) = frame.update else {
                 continue;
             };
-            let image = crate::media::MediaFrame::from_planes(lease, frame.call_id, &frame.track_sid);
+
             let delivered = state.voice_service.with_video_audience(frame.call_id, frame.received, |audience| {
             let viewers = &audience.viewers;
             if viewers.is_empty() {
@@ -216,6 +199,10 @@ impl Perception {
             }
             continuum_base::probe!(
                 class = "live.perception.admitted",
+                source = lease.frame().desc.id.source.0 as u64,
+                generation = lease.frame().desc.id.generation.0 as u64,
+                sequence = lease.frame().desc.id.seq.0,
+                admission = %lease.admission(),
                 call_id = %frame.call_id,
                 track_sid = frame.track_sid.as_ref(),
                 speaker = frame.speaker_id.as_ref(),
@@ -225,18 +212,15 @@ impl Perception {
                 "bridge receipt to perception fan-out (not remote capture latency)"
             );
 
-            ingest.fan_out(
-                crate::media::VideoSource {
+            publish_planes(
+                &crate::media::VideoSource {
                     room: audience.room,
                     call: audience.call,
                     participant: frame.speaker_id,
                     track: frame.track_sid,
                 },
                 viewers,
-                image,
-                // what a describer is handed for a call frame: the thumbnail made from its planes
-                "image/png",
-                frame.received_at_ms,
+                lease,
             );
             true
             });

@@ -1,8 +1,12 @@
 //! The semantic distiller: N related episodic engrams in, one durable fact out.
 
+use std::num::NonZeroU64;
+
 use super::*;
 use crate::ai::types::ResponseFormat;
 use super::lesson_room::LessonRoom;
+use super::part::{next_part, By, PartOverhead, Parts, Unread};
+use super::reader::Reader;
 use crate::cognition::working_set::EmissionStop;
 
 /// One durable fact distilled from a cluster of episodic engrams.
@@ -81,6 +85,10 @@ pub struct SemanticDistiller {
     /// (where the live served window is known) so the distiller itself stays a
     /// pure fn of (engrams, budget). Defaults conservative.
     max_observation_chars: usize,
+    /// How much of a cluster one generation reads, within that window.
+    parts: Parts,
+    /// Whose turn each generation is.
+    reader: Reader,
 }
 
 /// A sub-personal LENS — one inner voice of the mind-wanderer arc (#145,
@@ -170,7 +178,26 @@ impl SemanticDistiller {
             adapter,
             model: None,
             max_observation_chars: observation_chars,
+            parts: Parts::Window,
+            reader: Reader::OneOff,
         }
+    }
+
+    /// Read clusters in parts sized by what a read costs on this node.
+    pub(super) fn in_parts(mut self, parts: Parts) -> Self {
+        self.parts = parts;
+        self
+    }
+
+    /// Send every generation as `reader`'s own turn.
+    pub(super) fn read_by(mut self, reader: Reader) -> Self {
+        self.reader = reader;
+        self
+    }
+
+    /// The reader has work until this is dropped.
+    pub(super) fn hold(&self) -> Option<crate::inference::role_seat::Held> {
+        self.reader.hold()
     }
 
     /// Ask the adapter for a specific served model (the persona's live binding).
@@ -275,8 +302,16 @@ impl SemanticDistiller {
         } else {
             self.max_observation_chars / 4
         };
-        let observation_budget = self.max_observation_chars.saturating_sub(belief_floor);
-        let (mut block, kept_n) = Self::observations_block(sources, observation_budget);
+        let mut room = LessonRoom::for_mind(persona_id)?;
+        let instruction = DistilledLesson::instruction();
+        let head = Unread::of([lens.system_prompt, PRIOR_BELIEFS, &instruction].into_iter().chain(prior_beliefs.iter().map(|belief| belief.content.trim())));
+        let head_tokens = NonZeroU64::MIN.saturating_add(head.tokens); // the turn's own opening, and all it carries
+        let overhead = PartOverhead { head_tokens, answer_tokens: u64::from(room.max_tokens) };
+        let window = self.max_observation_chars.saturating_sub(belief_floor);
+        let unread = Unread::of(sources.iter().map(|episode| episode.content.trim()));
+        let part = next_part(&self.parts, overhead, unread, window);
+        let observation_budget = part.bytes;
+        let (mut block, kept_n) = Self::observations_block(sources, observation_budget, window);
         let observations = &sources[..kept_n];
         // How many prior beliefs the block actually lists (whole beliefs up to the budget): the only
         // ones a `supersedes` number may name.
@@ -338,7 +373,7 @@ impl SemanticDistiller {
         };
         // The shape she answers in, from the type the engine holds the answer to (`lesson`).
         block.push_str("\n\n");
-        block.push_str(&DistilledLesson::instruction());
+        block.push_str(&instruction);
         // Sized and thought from her measured distillation need (`LessonRoom::for_mind`); the answer held to
         // the lesson. A lesson cut inside its answer raises that need at once (the answer a lower
         // bound), so the cluster is retried in this same dream while the room grows (Cormac on
@@ -350,10 +385,9 @@ impl SemanticDistiller {
         // The 5090, 2026-12-19: blocks of 749,163 and 785,451 bytes, a first omitted belief alone 57,340 to 145,947
         // bytes, and frames of 146,137 and 151,341 tokens next in time (matched by time only, no request id then).
         let sized = |engrams: &[Engram]| engrams.iter().map(|engram| engram.content.trim().len()).fold(Half::default(), |half, bytes| Half { items: half.items + 1, bytes: half.bytes + bytes, max: half.max.max(bytes) });
-        let sizes = Sizes { cluster: sources.len(), observations: sized(observations), prior_beliefs: prior_beliefs.len(), beliefs: sized(&prior_beliefs[..listed]), budget_bytes: self.max_observation_chars };
+        let sizes = Sizes { cluster: sources.len(), observations: sized(observations), prior_beliefs: prior_beliefs.len(), beliefs: sized(&prior_beliefs[..listed]), budget_bytes: observation_budget, sized_by: part.by };
         let format = DistilledLesson::format(listed)?;
         let prompt = LessonPrompt { lens: &lens, block: &block, format: &format, sizes };
-        let mut room = LessonRoom::for_mind(persona_id)?;
         let (lesson, request) = loop {
             let response = self.generate_lesson(&prompt, persona_id, room).await?;
             let read = DistilledLesson::read(response.text.trim(), &prior_beliefs[..listed]);
@@ -437,15 +471,12 @@ impl SemanticDistiller {
             user_id: None,
             room_id: None,
             purpose: Some(lens.purpose.to_string()),
-            // A dream is not her conversation: on the Core it is a one-off with its own context,
-            // released when it ends. Run as her, a ~500-token dream overwrote her conversation's
-            // cached state, and her next act prefilled from scratch (the M5, 20c6586616 and
-            // a4927bf139, 2026-11-21: prefix reuse p50 0.0 against 0.94 before dreams ran,
-            // 40-76 s prefills). Her id still sizes the dream (`LessonRoom::for_mind`).
+            // Never her own turn (`reader`): her id only sizes the dream (`LessonRoom::for_mind`).
             persona_id: None,
             turn_bound: None,
         ..TextGenerationRequest::mint(Vec::new())
     };
+        let request = self.reader.reading(persona_id, request);
 
         // A DREAM YIELDS TO RESIDENTS, and engine admission owns how (`SlotClass::Dream`,
         // `turn_admission::admit`, card 920c43bc). Unguarded, a dream once took any decode
@@ -470,6 +501,7 @@ impl SemanticDistiller {
             belief_max = sizes.beliefs.max,
             block_bytes = block.len(),
             budget_bytes = sizes.budget_bytes,
+            sized_by = ?sizes.sized_by,
             "what a dream review's message holds, by half, for this request; observations below cluster means the cluster was cut to its budget and the rest wait for a later pass"
         );
         // DEFER BEFORE ANY GATE (2026-08-29, the leaked-permit ledger): hold-defer first,
@@ -491,13 +523,18 @@ impl SemanticDistiller {
     /// single large memory still distills (the adapter's overflow backstop is the
     /// last-resort net for that degenerate case). Returns the block AND how many
     /// engrams it kept, so the caller's provenance reflects only what was distilled.
-    pub(super) fn observations_block(sources: &[Engram], budget_chars: usize) -> (String, usize) {
+    ///
+    /// One episode is no pattern: a part takes its second, and the one that would be left behind it, past its own
+    /// budget while `window_chars` holds them (IntelMac, 2026-12-29: four of the first six reviews after a boot read
+    /// one observation of clusters of 3, 4 and 32).
+    pub(super) fn observations_block(sources: &[Engram], budget_chars: usize, window_chars: usize) -> (String, usize) {
         let mut block = String::new();
         let mut kept = 0usize;
         for (i, e) in sources.iter().enumerate() {
             let line = format!("{}. {}\n", i + 1, e.content.trim());
+            let room = if kept < 2 || kept + 1 == sources.len() { window_chars } else { budget_chars };
             // First engram always goes in; after that, stop before overflowing.
-            if kept > 0 && block.len() + line.len() > budget_chars {
+            if kept > 0 && block.len() + line.len() > room {
                 break;
             }
             block.push_str(&line);
@@ -574,4 +611,6 @@ struct Sizes {
     prior_beliefs: usize,
     beliefs: Half,
     budget_bytes: usize,
+    /// What sized `budget_bytes`.
+    sized_by: By,
 }

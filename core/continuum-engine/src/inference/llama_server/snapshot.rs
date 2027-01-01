@@ -130,6 +130,10 @@ pub struct ServingSnapshot {
     /// persisted snapshots (pre-#106) readable as not-vision-ready.
     #[serde(default)]
     pub vision_ready: bool,
+    /// The local scheduler accepting projected rows. This is never an HTTP address.
+    /// Recheck the incarnation at admission. This identifies capability, not a completed perception.
+    #[ts(optional, type = "number")]
+    pub native_projection_incarnation: Option<u64>,
     /// The `/v1` base url of the VERIFIED vision endpoint on this node — the
     /// address the observation path routes image bytes to. When the MAIN lane's
     /// model itself sees, this is `base_url`; when a vision SIDECAR lane serves
@@ -182,6 +186,17 @@ pub struct ServingSnapshot {
 
 
 impl ServingSnapshot {
+    /// Withdraw both input paths when this engine leaves service, before anyone starts draining it.
+    pub fn withdraw_readiness(&mut self) {
+        self.ready = false;
+        self.ready_verified_at_ms = None;
+        self.native_projection_incarnation = None;
+        self.vision_ready = false;
+        self.vision_base_url = None;
+        self.vision_model = None;
+        self.vision_sidecar_window = None;
+    }
+
     /// Is a lane ACTUALLY live right now — a model resident AND decode-ready?
     ///
     /// The canonical "there is a brain attached" predicate, in ONE place, because it has two
@@ -219,6 +234,7 @@ impl ServingSnapshot {
             host_prompt_cache_mib: 0,
             degraded_reason: None,
             // Nothing served → nothing can see.
+            native_projection_incarnation: None,
             vision_ready: false,
             vision_base_url: None,
             vision_model: None,
@@ -441,12 +457,8 @@ pub fn current_serving() -> ServingSnapshot {
 pub const DEFAULT_SERVING_WAIT: Duration = Duration::from_secs(READY_TIMEOUT.as_secs() + 30);
 
 
-/// The registry id of the local OpenAI-compatible serving gateway this seam
-/// fronts — `llama-server` (llama.cpp's `/v1` server, proven live on :58057).
-/// ONE source of truth for the id string: the catalog entry, the registration
-/// path, the default generate route, and every `from_registry(...)` caller all
-/// reference this const so the id is named in exactly one place.
-pub const PROVIDER_ID: &str = "llama-server";
+/// The registry id of the gateway this seam fronts: a catalog fact, named here for this seam.
+pub use crate::model_registry::catalog::LLAMA_SERVER_PROVIDER_ID as PROVIDER_ID;
 
 
 /// Await a READY served model, bounded by `timeout`. Resolves the instant the

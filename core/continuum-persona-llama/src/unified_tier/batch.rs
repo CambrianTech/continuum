@@ -4,9 +4,9 @@
 //! mind 66.6 tok/s, four in one step 139.0. A single mind's step is a batch of one: there is one decode path.
 //!
 //! Each mind wears her own genes on her own rows (fork #172, `genes.rs`), so the minds of one step need not share
-//! them. Her rows go to the engine in stream order: with a stream per mind (kv_unified off) the engine takes a
-//! ubatch's sequences only in consecutive increasing ids and splits a step out of that order into several, each
-//! building its own graph (fork #172, measured). The caller's token indices are kept: `logits_ith` maps them.
+//! them. Her rows go to the engine in her sequence's order: the engine fills a compute with ascending sequence ids,
+//! so a step out of that order splits into several. Which streams the sequences are on does not matter where K/V is
+//! paged: the engine reads them through its step view. The caller's token indices are kept: `logits_ith` maps them.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -29,6 +29,7 @@ pub(super) struct RowOrder {
 }
 
 impl RowOrder {
+    pub(super) fn native_order(&mut self) { self.engine_row.clear(); }
     /// The engine's batch index of the caller's token `i` (negative counts from the end, as the engine's does).
     pub(super) fn engine_index(&self, i: i32) -> i32 {
         usize::try_from(i).ok().and_then(|at| self.engine_row.get(at).copied()).unwrap_or(i) // unwrap_or: a negative index is the engine's own
@@ -47,6 +48,7 @@ impl UnifiedTier<'_, '_> {
         let mut total = 0usize;
         for &(mind, step) in steps {
             let stream = self.stream_of(mind).ok_or_else(|| refused(mind, "not bound"))?;
+            self.check_boundary(mind, stream)?;
             if step.tokens.as_slice().is_empty() {
                 return Err(refused(mind, "an empty step"));
             }
@@ -106,21 +108,27 @@ impl UnifiedTier<'_, '_> {
             _ => None,
         };
         // the first two steps after a bind are timed, alone: what a switch costs, and the plain step beside it
-        let timing = match (steps, self.after_bind) {
-            ([(mind, step)], Some((bound, nth))) if *mind == bound && nth < 2 => {
+        let after_bind = match (steps, self.after_bind) {
+            ([(mind, _)], Some((bound, nth))) if *mind == bound && nth < 2 => {
                 self.after_bind = Some((bound, nth + 1));
-                Some((nth, step.tokens.as_slice().len(), step.from.get(), self.ctx.graphs_reused()))
+                Some(nth)
             }
             _ => None,
         };
-        let profiled = timing.is_some() && self.observe.latest().is_some_and(|switch| *switch.value == continuum_sage::component::Observe::Kernels);
+        // a watched engine also times its steady steps, a few at each width (`sampling`): a node whose minds stay
+        // bound takes no bind for minutes, and a step several minds share is never one of the two after a bind
+        let watched = self.observe.latest().map(|switch| *switch.value);
+        let steady = self.sampling.times(watched.is_some_and(continuum_sage::component::Observe::timing), steps.len());
+        let timing = (after_bind.is_some() || steady).then(|| (after_bind, total, lead.from.get(), self.ctx.graphs_reused()));
+        let profiled = timing.is_some() && watched == Some(continuum_sage::component::Observe::Kernels);
         if profiled {
             self.ctx.profile_next_graph(); // observed at Kernels: this timed step runs per op (UNIFIED-PAGING, the first step after a bind)
         }
+        self.shared_steps += u64::from(steps.len() > 1);
         let submitted = std::time::Instant::now();
         let decoded = self.ctx.decode(&self.batch);
         let submit = submitted.elapsed();
-        let timed = timing.map(|(nth_after_bind, tokens, from, reused_before)| super::Timed { submitted, submit, nth_after_bind, tokens, from, graph_reused: self.ctx.graphs_reused() > reused_before, profiled });
+        let timed = timing.map(|(nth_after_bind, tokens, from, reused_before)| super::Timed { submitted, submit, nth_after_bind, minds: steps.len(), tokens, from, graph_reused: self.ctx.graphs_reused() > reused_before, profiled });
         if let (Err(_), Some(mind)) = (&decoded, lesson) {
             self.cancel_lesson(mind)?;
         }
@@ -152,9 +160,13 @@ impl UnifiedTier<'_, '_> {
             };
             TierRefusal { tier: TIER, mind: first, reason: "the engine refused her decode", native }
         })?;
+        Ok(self.submitted(first, timed))
+    }
+
+    pub(super) fn submitted(&mut self, mind: MindId, timed: Option<super::Timed>) -> Decoded {
         let landed = Rc::new(Cell::new(false));
-        self.in_flight = Some(InFlight { landed: Rc::clone(&landed), mind: first, timed });
-        Ok(Decoded { landed })
+        self.in_flight = Some(InFlight { landed: Rc::clone(&landed), mind, timed });
+        Decoded { landed }
     }
 
     /// `steps` in their streams' order, and where each step's tokens sit in the caller's order. Every mind of

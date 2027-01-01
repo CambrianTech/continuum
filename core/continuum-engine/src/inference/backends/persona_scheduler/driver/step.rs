@@ -1,6 +1,40 @@
 //! One step of a turn: her checkpoints, a prefill chunk or a decoded token.
 
 use super::*;
+use continuum_sage::decide::cases::lane::{Member, Request, StepPhase};
+
+impl Turn {
+    /// Credit the confirmed device write before any later sampling or bookkeeping failure.
+    pub(super) fn landed_rows(&mut self, rows: usize) {
+        self.landed_at(rows, None);
+    }
+
+    /// The last visual segment supplies the next logical position directly from the walk.
+    pub(super) fn landed_at(&mut self, rows: usize, next: Option<Pos>) {
+        if let Some(member) = &mut self.spent.service {
+            member.applied = rows as u64;
+            member.expected = match next {
+                Some(pos) => u64::from(pos.get()),
+                None => member.at + member.applied,
+            };
+        }
+    }
+
+    /// Take the entry position before sampling, rollback or completion changes the turn.
+    pub(super) fn entering(&mut self, bound: bool) {
+        let (phase, at) = match self.phase {
+            Phase::Waiting => return, // no native step before resume identifies the position
+            Phase::Prefilling { pos } => (StepPhase::Prefill, pos),
+            Phase::Decoding { pos, .. } => (StepPhase::Decode, usize::from(pos)),
+        };
+        self.spent.service = Some(Member {
+            stream: self.id, request: Request(*self.req.request.as_uuid().as_bytes()), bound,
+            phase, at: at as u64, expected: at as u64, applied: 0, emitted: 0,
+            end: continuum_sage::decide::cases::lane::StepEnd::Continues,
+        });
+    }
+}
+
 use crate::inference::engine_time::Work;
 use super::history::Keep;
 use std::num::NonZeroU32;
@@ -18,13 +52,15 @@ impl Driver<'_, '_> {
         if turn.spent.first_step.is_none() {
             turn.spent.first_step = Some(turn.submitted.elapsed());
         }
-        let switched = self.engine.active() != Some(turn.id);
+        let from = self.engine.active();
+        let switched = from != Some(turn.id);
+        let newly_bound = switched && !self.is_bound(turn.id);
         if switched {
             let switching = Instant::now();
             self.switch_to(turn.id, turn.tenure())?;
             let took = switching.elapsed();
             self.record.send(record::Fact::Busy { started: switching, ended: switching + took, work: Work::Switch, tokens: 0, frame: self.lane.frame() });
-            self.lane.observe(Observation::SwitchedIn { mind: turn.id, took }); // her switch's price; who holds the Core is the engine's
+            self.lane.observe(Observation::SwitchedIn { from, mind: turn.id, took }); // her switch's price; who holds the Core is the engine's
             turn.spent.switch += took;
             turn.spent.switches += 1;
             self.hosted.say(switching + took, &self.lane); // the Core changed mind: who has gone unserved changed
@@ -34,17 +70,18 @@ impl Driver<'_, '_> {
             let resumed = self.resume(turn);
             self.record.send(record::Fact::Busy { started: resuming, ended: Instant::now(), work: Work::Resume, tokens: 0, frame: self.lane.frame() });
             let from = resumed?;
-            self.lane.observe(Observation::Reused { mind: turn.id, reused: from as u64, prompt: turn.prompt.len() as u64 });
-            if from >= turn.prompt.len() {
+            self.lane.observe(Observation::Reused { mind: turn.id, reused: from as u64, prompt: turn.rows as u64 });
+            if from >= turn.rows {
                 return Err(TurnError::NothingDecoded);
             }
             turn.phase = Phase::Prefilling { pos: from };
             if turn.spent.milestones.start() {
                 let since_admit_ms = record::whole_ms(turn.submitted.elapsed());
-                let started = transition::At::FrameStarted { since_admit_ms, reused_tokens: from, prompt_tokens: turn.prompt.len(), switched: turn.spent.switches > 0 };
+                let started = transition::At::FrameStarted { since_admit_ms, reused_tokens: from, prompt_tokens: turn.rows, switched: turn.spent.switches > 0 };
                 self.transition(turn, started);
             }
         }
+        turn.entering(newly_bound);
         let stepping = Instant::now();
         let before = turn.phase;
         let (advanced, decoding, prefill_from, at) = match std::mem::replace(&mut turn.phase, Phase::Waiting) { // at: where the step begins
@@ -80,7 +117,7 @@ impl Driver<'_, '_> {
         // what the step moved: one token decoded, or the prefill chunk up to where she now stands
         let tokens = match (prefill_from, &turn.phase) {
             (Some(from), Phase::Prefilling { pos }) => pos.saturating_sub(from),
-            (Some(from), Phase::Decoding { .. }) => turn.prompt.len().saturating_sub(from),
+            (Some(from), Phase::Decoding { .. }) => turn.rows.saturating_sub(from),
             (Some(_), Phase::Waiting) | (None, _) => usize::from(decoding && advanced.is_ok()),
         };
         self.record_swaps(); // the moves before this step reach the lane first: a switched step is priced against them
@@ -101,6 +138,9 @@ impl Driver<'_, '_> {
             turn.spent.prefill += took;
         }
         prefill_rate::observe(turn, prefill_from);
+        if let (Some(_), Phase::Decoding { .. }) = (prefill_from, &turn.phase) {
+            self.say_read_cost(); // her prefill landed: what it measured is readable before her answer ends
+        }
         self.record.send(record::Fact::Busy { started: stepping, ended: stepped, work: if decoding { Work::Decode } else { Work::Prefill }, tokens: tokens as u64, frame: self.lane.frame() });
         if turn.spent.milestones.step(advanced.is_ok()) {
             let progress = transition::At::FirstProgress { since_admit_ms: record::whole_ms(turn.submitted.elapsed()), step_ms: record::whole_ms(took), prefill: !decoding };
@@ -115,6 +155,9 @@ impl Driver<'_, '_> {
     /// it while it moves her). A sealed point's rows are read where they lie — its extent pins her slab for the call
     /// (card ef91d28c): her ladder holds extents, not anonymous memory, across a rewind.
     pub(super) fn rewind_to_checkpoint(&mut self, end: usize) -> Result<(), TurnError> {
+        if let Some(her) = self.engine.active() {
+            self.let_go(her); // lessons reading her pages (`lesson_head.rs`): her rows past `end` are about to be cut
+        }
         let mut snapshot = self.engine.active_mut().ok_or(TurnError::NoneActive)?.parts_mut().tokens.take_at(end).ok_or(TurnError::NoneActive)?;
         // §548's check at the only moment laziness can pay for it: a restored point proves its rows here, before her
         // first rewind reads them. A mismatch loses that rung — this snapshot is dropped, never put back, so her
@@ -215,17 +258,31 @@ impl Driver<'_, '_> {
     /// One chunk of her prompt from `pos`, alone on the Core. The last chunk asks for logits and samples her first
     /// token; only it is sampled, since the sampler accepts what it samples (Codex on #6140).
     pub(super) fn prefill_chunk(&mut self, turn: &mut Turn, pos: usize) -> Result<(), TurnError> {
+        if pos >= turn.prompt.len() {
+            return self.visual_chunk(turn, pos);
+        }
         let chunk = self.plan_chunk(turn, pos, 0)?;
         self.run_chunk(turn, chunk)
+    }
+
+    /// Both text and projected rows spend the same lane grant.
+    pub(super) fn prefill_grant(&self, room: usize) -> usize {
+        // The whole batch less the rows riding with her: a waiter's bound never shrinks her chunk (the M5, 2026-12-16:
+        // chunks sized to the waiters' slack ran 64 tokens, half of each step off the GPU, prefill at 75 tok/s)
+        let most = self.batch_tokens().saturating_sub(room).max(1);
+        // a background turn leading while acts wait takes the rows her class is owed (the lane's debt), never the batch
+        let most = match self.lane.prefill_rows() {
+            Some(rows) => most.min(rows.get() as usize), // u32 to usize: lossless on every target this runs on
+            None => most,
+        };
+        most
     }
 
     /// Her next chunk from `pos`, leaving `room` of the engine's batch to other minds' rows in the same step.
     pub(super) fn plan_chunk(&mut self, turn: &Turn, pos: usize, room: usize) -> Result<Chunk, TurnError> {
         // A chunk never runs past her view's end, so she can be checkpointed exactly there.
         let limit = turn.boundaries.next_end(pos, turn.prompt.len());
-        // The whole batch less the rows riding with her: a waiter's bound never shrinks her chunk (the M5, 2026-12-16:
-        // chunks sized to the waiters' slack ran 64 tokens, half of each step off the GPU, prefill at 75 tok/s)
-        let most = self.batch_tokens().saturating_sub(room).max(1);
+        let most = self.prefill_grant(room);
         let end = pos.saturating_add(most).min(limit);
         // her own prefill with labels on, into her shadow (MIND-PARTS §8c): her newest rows at her pace. A step whose
         // only row is the one she samples from has nothing to learn.
@@ -236,9 +293,9 @@ impl Driver<'_, '_> {
         // holds is a re-read a stop interrupted, continued from its checkpoint (the M5 04:29-04:46Z, 1178bd3bf1: Atlas
         // held 77,033 of a 346,115-token rebuild at the stop, the rest appended and learned row by row, 365 updates
         // in 17 min at 190 tok/s of prefill while no other turn ended).
-        let lived = turn.owner().is_some() && turn.spent.start.is_some_and(|start| start.lived(turn.seam.is_some()));
-        let learns = match turn.owner() {
-            Some(owner) if lived && !(end - pos == 1 && end == turn.prompt.len()) => self.in_work_learns(turn.id, owner),
+        let lived = turn.learner().is_some() && turn.spent.start.is_some_and(|start| start.lived(turn.seam.is_some()));
+        let learns = match turn.learner() {
+            Some(owner) if lived && !(end - pos == 1 && end == turn.prompt.len()) => self.in_work_learns(turn.id, owner, &turn.genes),
             Some(_) | None => None,
         };
         // a labelled run ends its sequence's rows in a batch (the fork's batch init): the row she samples from
@@ -251,7 +308,7 @@ impl Driver<'_, '_> {
             Some(learns) => end.min(pos.saturating_add(learns.newest.get() as usize)), // u32 to usize: lossless
             None => end,
         };
-        let last = end == turn.prompt.len();
+        let last = end == turn.rows;
         let labelled = learns.as_ref().map(|learns| learns.newest);
         let from = Pos::try_from(pos).map_err(|_| TurnError::TooLong)?;
         Ok(Chunk { pos, end, last, labelled, from, learns })
@@ -281,17 +338,30 @@ impl Driver<'_, '_> {
         let Chunk { pos, end, last, labelled, from, learns } = chunk;
         let len = end - pos;
         let stepping = Instant::now();
-        self.engine.submit(Step { tokens: Tokens::Span { of: Arc::clone(&turn.prompt), from: pos, to: end }, from, logits_at_end: last, genes: Arc::clone(&turn.genes), learns })?;
+        // a chunk that learns is served like any other, unlabelled: its labels are decoded beside her stream once it
+        // has landed, from her point here (`in_work/branch.rs`), so no cell her shadow touched stays in her context
+        let beside = learns.zip(labelled).map(|(learns, labelled)| (learns, labelled, self.point_before(turn.owner(), pos)));
+        self.engine.submit(Step { tokens: Tokens::Span { of: Arc::clone(&turn.prompt), from: pos, to: end }, from, logits_at_end: last, genes: Arc::clone(&turn.genes), learns: None })?;
         self.tell_pager(continuum_persona_llama::kv_pager::KvAct::Grew); // her pages grew by the chunk: the room is read again
         if !last {
             self.engine.settle()?;
+            turn.landed_rows(len);
+            let labelled = match beside {
+                Some((learns, labelled, begins)) => {
+                    let again = Step { tokens: Tokens::Span { of: Arc::clone(&turn.prompt), from: pos, to: end }, from, logits_at_end: false, genes: Arc::clone(&turn.genes), learns: Some(learns) };
+                    self.learn_beside(begins, labelled, again)?
+                }
+                None => None, // no row of this chunk learns
+            };
             return self.chunk_landed(turn, pos, end, labelled, stepping.elapsed());
         }
         let at = i32::try_from(len - 1).map_err(|_| TurnError::TooLong)?;
-        let token = self.engine.tier().sample(&mut turn.req.sampler, at)?;
+        let token = self.engine.tier().sample(&mut turn.req.sampler, at);
         // reading her logits waited for the chunk; settling here credits it as her service (it returns at once).
         // Without it the chunk that ends her prompt, the largest step she takes, counted for none of her tenure.
         self.engine.settle()?;
+        turn.landed_rows(len);
+        let token = token?;
         if let Some(hers) = turn.req.stream.resident() {
             self.in_work_stepped(hers, u32::try_from(len).map_err(|_| TurnError::TooLong)?, labelled, stepping.elapsed());
         }
@@ -342,6 +412,7 @@ impl Driver<'_, '_> {
         let landing = Instant::now();
         self.engine.settle()?;
         turn.spent.gpu += landing.elapsed();
+        turn.landed_rows(1);
         self.after_decode(turn, pos, generated)
     }
 
@@ -361,13 +432,14 @@ impl Driver<'_, '_> {
             None => {}
         }
         // The token goes to Emit (text, stop sequences, her caller) and the engine goes on.
+        if let Some(member) = &mut turn.spent.service { member.emitted = 1; }
         self.emit.send(emit::Out::Token { answer: turn.answer, token });
         let generated = generated + 1;
         if generated >= turn.req.max_tokens {
             return done(generated, super::super::TurnEnd::AtCap);
         }
         // Her reply grows into the context; at its last position her turn ends, everything kept.
-        if !self.capacity.holds(pos) {
+        if !self.capacity.holds(pos) || self.capacity.admit(turn.rows.saturating_add(generated - 1)).is_err() {
             return done(generated, super::super::TurnEnd::CapacityReached);
         }
         Before::Goes(generated)

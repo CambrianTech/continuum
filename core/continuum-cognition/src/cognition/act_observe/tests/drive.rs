@@ -78,6 +78,53 @@ async fn drive_to_settle_acts_then_settles_on_speak() {
     assert!(matches!(outcome.decision, Decision::Speak { .. }));
 }
 
+// what this catches (card 982806d3, the 5090 2026-12-28): a turn's hands read once, when it began. Kimi's turn
+// began holding nothing, her claim came back 39 s later, and every later step still acted at home. The settle
+// asks its owner before EACH step: here an act and then the step that speaks, so two asks.
+#[tokio::test]
+async fn a_turns_hands_are_asked_before_every_step() {
+    check_act_rotation(false).await;
+    check_act_rotation(true).await;
+}
+
+async fn check_act_rotation(should_rotate: bool) {
+    use crate::cognition::conversation::scripted_conversation::ScriptedConversation;
+    use crate::cognition::conversation::PersonaConversation;
+    struct Asked(usize);
+    #[async_trait]
+    impl crate::cognition::act_observe::TurnHands for Asked {
+        async fn for_step(&mut self) -> Option<crate::identity::hands_context::HandsContext> {
+            self.0 += 1;
+            None
+        }
+    }
+    let exec = Arc::new(RecordingExecutor { seen_context: Arc::new(Mutex::new(None)), result_content: "4".into() });
+    let wm = Arc::new(WorkingMemory::new(3));
+    let cycle = WorkspaceCycle::new(vec![Arc::new(ActThenSpeak::new().with_memory(Arc::clone(&wm)))], Arc::new(SalienceArbiter))
+        .with_acting(body_with_wm(Arc::clone(&exec) as Arc<dyn ToolExecutor>, admission(), Arc::clone(&wm)));
+    let mut conversation = ScriptedConversation::new();
+    conversation.prime().await.expect("test: a scripted conversation primes");
+    let mut asked = Asked(0);
+    let mut rotate = || true;
+    let outcome = crate::cognition::act_observe::drive_to_settle_with_credit(
+        &cycle,
+        "[eval]\npeer: what is 2+2?".into(),
+        crate::cognition::act_observe::TurnBudget::Steps(8),
+        TurnFraming::ambient(),
+        &mut conversation,
+        crate::cognition::act_observe::TurnOwner { rotate: if should_rotate { Some(&mut rotate) } else { None }, credit: None, hands: Some(&mut asked) },
+    )
+    .await;
+    assert_eq!(outcome.acts, 1, "one act, then she spoke");
+    if should_rotate {
+        assert_eq!(asked.0, 1);
+        assert!(matches!(outcome.decision, crate::cognition::workspace::Decision::Act { .. }));
+        assert_eq!(outcome.turn_acts.len(), 1);
+        return;
+    }
+    assert_eq!(asked.0, 2, "asked before the act's step and again before the step that spoke");
+}
+
 // Refusal after a real act retains its observed work and cannot replay input.
 #[tokio::test]
 async fn acted_then_capacity_refused_retains_work_without_replay() {
@@ -546,6 +593,19 @@ async fn fixed_point_requires_available_finished_result_evidence() {
         )
         .await,
     );
+    use super::super::perception::chose_to_yield;
+    let saved = acts[0].output.verdict;
+    for (verdict, expected) in [
+        (ToolVerdict::SucceededAndYielded, true),
+        (ToolVerdict::Succeeded, false),
+        (ToolVerdict::Failed, false),
+        (ToolVerdict::Running, false),
+    ] {
+        acts[0].output.verdict = ActVerdict::Declared(verdict);
+        let batch = batch_evidence(&[call.clone()], &acts);
+        assert_eq!(chose_to_yield(batch.as_deref()), expected);
+    }
+    acts[0].output.verdict = saved;
     let original = batch_evidence(&[call.clone()], &acts);
     assert!(original.is_some());
     call.id = "new-attempt".into();
@@ -615,4 +675,66 @@ async fn settle_step_defers_the_act_without_executing_when_may_act_is_false() {
         exec.seen_context.lock().unwrap().is_some(),
         "a permitted act DOES reach the executor"
     );
+}
+
+// What this catches: a successful yield driving another generation, or
+// ending before working memory and the learning record receive the act.
+#[tokio::test]
+async fn a_saved_act_yields_only_by_her_choice_and_keeps_its_receipt() {
+    use crate::cognition::tool_executor::CallVerdict;
+    use crate::sdk_codegen::{ActVerdict, ToolVerdict};
+
+    struct Projected(ScriptedExecutor, ToolVerdict);
+    #[async_trait]
+    impl ToolExecutor for Projected {
+        async fn execute_native_batch(
+            &self, batch: &crate::ai::types::CallBatch, ctx: &ToolExecutionContext,
+        ) -> Result<NativeBatchOutcome, ToolError> {
+            let mut outcome = self.0.execute_native_batch(batch, ctx).await?;
+            for result in &outcome.results {
+                outcome.verdicts.push(CallVerdict {
+                    tool_use_id: result.tool_use_id.clone(),
+                    verdict: ActVerdict::Declared(self.1),
+                    image: None,
+                    additional_images: None,
+                    dispatch_handle: None,
+                    next_commands: Vec::new(),
+                    unmet: None,
+                });
+            }
+            Ok(outcome)
+        }
+
+        async fn parse_response(&self, t: &str, f: Option<&str>) -> Result<ParsedToolBatch, ToolError> {
+            self.0.parse_response(t, f).await
+        }
+
+        async fn store_outcome(&self, o: &ToolOutcome, ctx: &ToolExecutionContext) -> Result<Uuid, ToolError> {
+            self.0.store_outcome(o, ctx).await
+        }
+    }
+
+    for verdict in [ToolVerdict::SucceededAndYielded, ToolVerdict::Succeeded] {
+        let exec = Arc::new(Projected(ScriptedExecutor::new(["4"]), verdict));
+        let wm = Arc::new(WorkingMemory::new(3));
+        let cycle = WorkspaceCycle::new(
+            vec![Arc::new(ActThenSpeak::new().with_memory(Arc::clone(&wm)))],
+            Arc::new(SalienceArbiter),
+        ).with_acting(body_with_wm(exec, admission(), Arc::clone(&wm)));
+        let outcome = drive_to_settle(
+            &cycle, "[eval]\npeer: what is 2+2?",
+            crate::cognition::act_observe::TurnBudget::Steps(8), TurnFraming::ambient(),
+        ).await;
+        assert_eq!(outcome.acts, 1);
+        assert_eq!(outcome.turn_acts.len(), 1);
+        let acts = wm.recent_acts();
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].output.verdict, ActVerdict::Declared(verdict));
+        if verdict == ToolVerdict::SucceededAndYielded {
+            assert!(matches!(outcome.decision, Decision::Pass { .. }));
+            assert!(outcome.spoken.is_none());
+        } else {
+            assert_eq!(outcome.spoken.as_deref(), Some("the answer is 4"));
+        }
+    }
 }

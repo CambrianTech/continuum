@@ -53,11 +53,31 @@ async fn membership_commands_refresh_the_callers_runtime_without_moving_focus() 
     // host gave her parts hears nothing of her rooms (MIND-PARTS §8d slice 0a).
     let reader: Arc<dyn crate::cognition::conversation::transcript_reader::AircTranscriptReader> = runtime.clone();
     let mind = crate::persona::senses::boot(airc.peer_id().as_uuid(), "membership-test", reader).expect("her parts start in the test home");
+    let channels = mind.handle().clone();
     let mut conversation = AircPersonaConversation::new(runtime.clone()).with_mind(mind);
     conversation
         .prime()
         .await
         .expect("prime before the membership command");
+    // No next_message until after both assertions. Waiting on demand changes also exercises
+    // a membership edge that lands before the chooser starts watching.
+    let observe = |activity, present| {
+        let channels = channels.clone();
+        async move {
+            use continuum_live::media::openings::{ChannelKind, Wanted};
+            use crate::persona::senses::{Act, Choice};
+            let mut moved = continuum_live::media::channels::node().asked.moved();
+            let choice = || Choice { activity, act: Act::Open, wanted: Wanted::Every(ChannelKind::Camera) };
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    if channels.choose(choice()).await.expect("chooser running").is_ok() == present {
+                        break;
+                    }
+                    moved.changed().await.expect("demand still published");
+                }
+            }).await.expect("media follows membership independently of text");
+        }
+    };
     let joined = join
         .run(
             &ctx,
@@ -67,6 +87,8 @@ async fn membership_commands_refresh_the_callers_runtime_without_moving_focus() 
         )
         .await
         .expect("join through the authenticated command");
+    let room = joined.room_id.parse().expect("room id");
+    observe(room, true).await;
     assert!(epoch.has_changed().expect("runtime still owns the sender"));
     epoch.borrow_and_update();
     assert!(
@@ -168,6 +190,7 @@ async fn membership_commands_refresh_the_callers_runtime_without_moving_focus() 
         )
         .await
         .expect("leave through the authenticated command");
+    observe(room, false).await;
     assert_eq!(parted.room_id, joined.room_id);
     assert_eq!(parted.remaining, 1);
     assert!(epoch

@@ -73,6 +73,11 @@ impl Drop for CancelOnDrop {
     }
 }
 
+/// The process a teacher window retires and restores. The in-process engine has none, and says so.
+fn no_process() -> CommandError {
+    failure("this node's engine runs in process: there is no server process to retire and restore")
+}
+
 fn failure(message: impl Into<String>) -> CommandError {
     CommandError::Internal(message.into())
 }
@@ -199,8 +204,7 @@ impl ServingDaemonModule {
                     let detail = error.to_string();
                     if batch.restoring.is_some() {
                         let mut snapshot = owner.serving_tx.borrow().clone();
-                        snapshot.ready = false;
-                        snapshot.ready_verified_at_ms = None;
+                        snapshot.withdraw_readiness();
                         snapshot.degraded_reason =
                             Some(format!("teacher cleanup pending: {detail}"));
                         Self::emit_serving(owner.bus.get(), &snapshot);
@@ -310,7 +314,9 @@ impl ServingDaemonModule {
                 return Err(failure("serving intent changed before teacher admission"));
             }
             let session = self
-                .server
+                .process
+                .as_ref()
+                .ok_or_else(no_process)?
                 .begin_owned_restore(&capture.launch)
                 .await
                 .map_err(|e| failure(e.to_string()))?;
@@ -336,7 +342,9 @@ impl ServingDaemonModule {
             };
             let session = &restoring.session;
             let receipt = self
-                .server
+                .process
+                .as_ref()
+                .ok_or_else(no_process)?
                 .checkpoint_owned_restore(session, &current)
                 .await
                 .map_err(|e| failure(e.to_string()))?;
@@ -373,7 +381,9 @@ impl ServingDaemonModule {
         &self,
         receipt: &crate::inference::llama_server::EngineRetirementReceipt,
     ) -> Result<(), CommandError> {
-        self.server
+        self.process
+            .as_ref()
+            .ok_or_else(no_process)?
             .engine_exit(receipt)
             .map_err(|e| failure(e.to_string()))?
             .confirmed()
@@ -392,7 +402,7 @@ impl ServingDaemonModule {
         let bytes = *bytes;
         let current = || self.intent.snapshot().revision == capture.intent_revision;
         if batch.phase == Phase::Checkpoint
-            && self.server.owned_engine().as_ref() == Some(&capture.launch.identity)
+            && self.owned_engine().as_ref() == Some(&capture.launch.identity)
         {
             if !current() || self.server.paging_recovery_required() {
                 // No borrower started. Existing reconcile owns superseded intent
@@ -402,7 +412,9 @@ impl ServingDaemonModule {
             if !session.was_suspended() {
                 return Ok(());
             }
-            self.server
+            self.process
+                .as_ref()
+                .ok_or_else(no_process)?
                 .resume_owned_checkpoint(session, &current)
                 .await
                 .map_err(|e| failure(e.to_string()))?;
@@ -410,8 +422,10 @@ impl ServingDaemonModule {
             return Ok(());
         }
         let expected = session.attempt_identity();
-        if self.server.owned_engine().as_ref() == Some(&expected) {
-            self.server
+        if self.owned_engine().as_ref() == Some(&expected) {
+            self.process
+                .as_ref()
+                .ok_or_else(no_process)?
                 .retire_owned_engine(&expected)
                 .await
                 .map_err(|e| failure(e.to_string()))?;
@@ -465,7 +479,9 @@ impl ServingDaemonModule {
         // Restoring the minds' engine waits on the authority's publications for as long as the
         // capacity takes; the incumbent's restoration is never abandoned on a timer.
         let grant = grant.await?;
-        self.server
+        self.process
+            .as_ref()
+            .ok_or_else(no_process)?
             .restore_owned_session(session, Some(grant), &current)
             .await
             .map_err(|e| failure(e.to_string()))?;

@@ -28,8 +28,7 @@ pub enum LoraLoadRefused {
 }
 
 impl Model {
-    /// Load the LoRA at `path` against this model, asking `admit` for every buffer before any is allocated. The same
-    /// lifetime rule as [`Model::load_lora`]: the adapter must not outlive the model.
+    /// Load the LoRA at `path` against this model, asking `admit` for every buffer before any is allocated.
     pub fn load_lora_admitted(&self, path: &Path, admit: &mut dyn FnMut(AdapterBuffer) -> bool) -> Result<LoraAdapter, LoraLoadRefused> {
         let shown = path.display().to_string();
         let c_path = CString::new(path.to_string_lossy().as_bytes()).map_err(|_| LoraLoadRefused::Path(shown.clone()))?;
@@ -37,7 +36,7 @@ impl Model {
         let raw = unsafe {
             sys::llama_adapter_lora_init_admitted(self.ptr.as_ptr(), c_path.as_ptr(), Some(admitted), std::ptr::from_mut(&mut admit).cast())
         };
-        NonNull::new(raw).map(|ptr| LoraAdapter { ptr }).ok_or(LoraLoadRefused::NotLoaded(shown))
+        self.adapter(raw).ok_or(LoraLoadRefused::NotLoaded(shown))
     }
 }
 

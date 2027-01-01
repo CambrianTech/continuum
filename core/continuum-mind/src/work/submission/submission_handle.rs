@@ -30,7 +30,7 @@ impl<'de> Deserialize<'de> for SubmissionHandle {
         if raw.trim() == LATEST {
             return Ok(Self::Latest);
         }
-        Shown::try_from(raw.as_str()).map(Self::Id).map_err(serde::de::Error::custom)
+        raw.parse::<Shown<airc_work::SubmissionId>>().map(Self::Id).map_err(serde::de::Error::custom)
     }
 }
 
@@ -178,7 +178,7 @@ impl crate::sdk_codegen::RefusalCause for SubmissionRefusal {
 }
 
 const WORK_SUBMIT: crate::sdk_codegen::VerbRef<WorkSubmit> = crate::sdk_codegen::VerbRef::in_hands();
-const WORK_GET: crate::sdk_codegen::VerbRef<super::super::WorkGet> = crate::sdk_codegen::VerbRef::in_hands();
+pub(super) const WORK_GET: crate::sdk_codegen::VerbRef<super::super::WorkGet> = crate::sdk_codegen::VerbRef::in_hands();
 const WORK_SUBMISSION: crate::sdk_codegen::VerbRef<WorkSubmission> = crate::sdk_codegen::VerbRef::in_hands();
 
 /// The refusal for a submission she could not read, with the call that moves her on, chosen by

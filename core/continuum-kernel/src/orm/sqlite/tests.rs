@@ -327,6 +327,41 @@
         assert!(!plan.iter().any(|step| step.contains("TEMP B-TREE")), "no sort pass: {plan:?}");
     }
 
+    // what this catches (card 1d43006d, the 5090 2026-12-25: 2.0-3.7 s to count one row): a projected query sent to
+    // the row for a column its index could have held. A row's small columns can stand behind a large one, and reading
+    // them there reads the large one too. An index that holds every column the query reads, the store's own included,
+    // answers it alone, even beside the narrower index an older build left; one column short, it does not.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_index_holding_every_column_a_query_reads_answers_it_without_the_row() {
+        use super::super::types::SchemaIndex;
+        let (adapter, _dir) = setup_adapter().await;
+        let row = DataRecord {
+            id: "row-1".to_string(),
+            collection: "counted_rows".to_string(),
+            data: json!({"bucket": "a", "batch": "x".repeat(100_000), "learned": 3}),
+            metadata: RecordMetadata::default(),
+        };
+        assert!(adapter.create(row).await.success);
+        let index = |name: &str, fields: &[&str]| SchemaIndex { name: name.to_string(), fields: fields.iter().map(|f| f.to_string()).collect(), unique: false };
+        let declared = |indexes| CollectionSchema { collection: "counted_rows".to_string(), fields: vec![], indexes };
+        let sql = format!("EXPLAIN QUERY PLAN SELECT {} FROM counted_rows WHERE bucket = 'a'", build_select_clause(&Some(vec!["learned".to_string()])));
+        let plan = || -> Vec<String> {
+            let writer = adapter.get_writer().expect("test: initialized");
+            let conn = writer.lock().expect("test: writer lock");
+            let mut stmt = conn.prepare(&sql).expect("test: prepares");
+            let steps = stmt.query_map([], |r| r.get::<_, String>(3)).expect("test: plans").collect::<Result<Vec<_>, _>>();
+            steps.expect("test: plan reads")
+        };
+
+        let short = [index("idx_old", &["bucket"]), index("idx_short", &["bucket", "learned", "id"])];
+        assert!(adapter.ensure_declared_indexes(vec![declared(short.to_vec())]).await.failed.is_empty());
+        assert!(!plan().iter().any(|step| step.contains("COVERING")), "the store's own columns are not in it: {:?}", plan());
+
+        let whole = vec![index("idx_whole", &["bucket", "learned", "id", "createdAt", "updatedAt", "version"])];
+        assert!(adapter.ensure_declared_indexes(vec![declared(whole)]).await.failed.is_empty());
+        assert!(plan().iter().any(|step| step.contains("USING COVERING INDEX idx_whole")), "{:?}", plan());
+    }
+
     // what this catches: a performance index taking the store down. A declared index
     // the database refuses (here UNIQUE over duplicate rows) must come back counted,
     // naming its entity and index with the database's error, while the other declared

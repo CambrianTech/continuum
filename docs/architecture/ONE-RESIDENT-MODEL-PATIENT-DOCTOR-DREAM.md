@@ -381,3 +381,116 @@ Joel, relayed by Codex on 2026-09-28: academy, benchmarks, simulations and learn
 - **Live (M5, after 494c99f1):** Aiko's lesson produces one gene, trained in place. It gets a verdict on the lesson's unseen tasks, keeps `lc-unrelated` intact, and holds after a restart. That is goal 8's acceptance test, on real work.
 
 **Owner:** Fable. The doctor's seat and slot affinity are §10.4 step 2, built in this order.
+
+## 12. The historian is a mind with a role (proposal, 2026-12-27; no code yet)
+
+Joel, 2026-12-27: "Should be a sage historian shared for all using a queue." "It should be able to have its own
+scheduled swap just like the persona, contexts and kv caches and all, maybe even own rag system... It's like a persona
+with an objective. Then we reuse the same systems entirely." "It is also a persona swapped, learn how to improve."
+
+**Why.** Measured on the M5 on 12-27 (build 1450dcaeab): a dream review ran as a one-off turn, which starts cold with
+no kept K/V. One review read 295,984 tokens in 885 s of prefill to hold 4 beliefs; one-off turns took 34% of the engine
+over two hours. #6664 stops the repeated reads (the digested set is kept on disk, and the historian reads distilled
+facts). This section removes the one-off path itself.
+
+**The shape.** The historian is a mind seated by MindMemory like any resident. Nothing below is new machinery:
+
+| It needs | It uses |
+|---|---|
+| to be scheduled | the lane, by its own temperature, aging under the same fairness and measured deadlines as every mind, so a busy resident cannot starve it (Codex) |
+| to stay warm | its own streams and K/V, swapped and paged by the block layer like any mind's |
+| a context | the one codec (`continuum-context`); its role and what it has digested are the head |
+| recall | the same RAG |
+| work | requests arrive as cards on its room's board; what it reads stays in each mind's own store (below) |
+| to improve | its own turns are captured, so it has a history, genes and lessons through the one learning system |
+
+Its objective is its activity. A second activity of the same mind keeps the genome (below); it splits into two minds
+only if its queue shows the two contend.
+
+**It is the first of a kind: a role.** Joel, 12-27: "we can literally write roles for any of our LLM tasks and they
+get the full features of our minds, work from a queue to do anything their own mind or others needs"; "It's work like
+any other. It could have a room and we could use even more complex teams"; and the limit: "it doesn't necessarily
+force us into minds entirely of room parts, just that these typical LLM roles can all be them."
+
+- A role is an objective, a room and a seat. Our typical LLM tasks (the historian, the teacher, belief review) can
+  each be one. On the M5 on 12-27, 16 one-off turns read 1,092,175 fresh tokens while the residents' 287 turns read
+  1,118,074.
+- A mind's own parts are not forced into rooms. Three tiers, by timescale:
+
+  | Tier | What it is | Example |
+  |---|---|---|
+  | immediate | a SAGE component on state | salience, the composer's per-turn mixture, event delivery |
+  | fast and learned | a predictor in embedding space that emits a typed, expiring hint (experiments: `docs/planning/SPEED-BRAINSTORM.md`, "Predict ahead" and "Act through existing owners") | what to prewarm, expected demand |
+  | deliberate | a role with a seat | the historian |
+
+  Predictors advise and never direct placement (Codex). No quorum on event delivery (Codex).
+- **Asking and reading are two paths** (Cormac). A request to a role is a card on its room's board: who asks, state,
+  claim, result, ordered by priority and age. What the historian reads is never a card per fact: facts stay in each
+  mind's own store, read under her permission. It writes back a lesson she can weigh.
+- **Two kinds of progress, never one** (Codex). Her digested record (#6664) says what her own dream turned into a
+  fact; it says nothing about what a role has read. Each reader keeps its own durable progress, scoped to the source
+  mind, the role and the grant it read under, advanced only when its outcome is acknowledged, and replayed
+  idempotently. Tests: a crash between her digest and the role's first read loses nothing; two readers advance
+  independently.
+- A room can seat several roles and residents together; that is a team, with no new mechanism.
+- **The room is an airc room, so it is already two-way** (Joel, 12-27: "They can talk with their own subconscious
+  by these being airc rooms"; "It's really a shared subconscious, scoped. Up to the room persona what to do with any
+  messages, and this room can be monitored, by anyone connected"; "Any airc room is this way"). A mind and her roles
+  talk there: a lesson arrives as a message from the role, by name, and she can message it back. No return path is
+  built.
+  - Scope is membership. Whoever is joined (her roles, minds she shares it with, an operator, an agent) can read and
+    post; the mind whose room it is decides what to do with anything said there. Watching a mind think is joining her
+    room.
+  - Reading is free; posting is speaking to her. An observer's post enters her context (12-01: an audit posted where
+    a resident read it changed what she did).
+  - The room carries what she chose to say to a role, and references into her store. Private text stays in her store
+    and is read under her grant: a room message is copied into the event store of every joined node, so only what
+    stays in her store is let go of everywhere when she lets go of it once (Cormac, card 1a581e4f).
+- The second role is chosen from the measured one-off callers and must differ from the historian as much as possible,
+  so the contract is designed against both. Not a vision describer: a mind sees projected pixels directly, and
+  description stays optional on explicit request (Codex).
+
+**Rules, agreed by Fable, Codex and Cormac on 12-27 before any code.**
+
+1. *One stream per security boundary* (Codex). Sharing the manager, the queue and the code does not share context:
+   each source mind (or visibility class) gets its own stream and K/V. The only prefix shared across them is the public
+   one (role, tools). Never a shared cross-mind prefix of facts, never shared learned weights without authorization.
+2. *Permissions follow the material* (Codex). A fact carries whose it is and who may read it. What the historian
+   writes or learns keeps its sources' permissions, including what it learns about how to do its role; private if any
+   source was private; no export without authorization.
+3. *Whose thought it is* (Cormac). Consolidating her own episodes stays hers (origin SelfReflection). What the
+   historian says about her arrives as a lesson from the historian, by name, that she weighs, keeps or drops. It is
+   never her own belief.
+4. *No echo* (Codex). Dedup by causal episode with a durable watermark, so its own suggestions never return as
+   independent evidence. Its own history is digested through the same queue, marked as its own.
+5. *It advises; owners decide* (Joel: "many sources of intelligence, one placement authority"). Residency and paging
+   stay with the one placement authority and the measured cost model, which decide between two steps and cannot wait
+   on a turn. A mind's per-turn activation stays her composer's weighted mixture. The historian moves the priors those
+   owners read (a gene's value, expected demand, what to fetch or prewarm, what is stale).
+6. *Measured without grading a mind.* Its work is scored by what the minds it serves chose to keep, and at the
+   placement owner by predicted against realized demand, time saved and what was displaced.
+
+**A suggestion is a typed value, and the policy is hers** (Joel: "Persona can choose to message it or to allow all
+genes it suggests... or approve manually. So suggestions need a reasoning line, short struct, info about why, match").
+
+- `Suggestion`: the gene, one line of why, match confidence, evidence of improvement (a separate field from match,
+  Codex), evidence references, source permissions.
+- Each mind holds her own policy as state she can change at any time: approve each, accept above a match she sets, or
+  accept all. She can also message the historian.
+- Source permissions, compatibility and her active persona contract are checked before her policy and are not hers to
+  waive (Codex).
+- Open, for Joel: the shipped default. Proposed: approve each, since accept-all by default would decide for her.
+
+**Owners.** Fable: the seat (MindMemory, streams, lane class). Cormac: its queue, what it reads, how a mind receives
+what it writes. Codex: permissions through composition and export, the placement owner's scoring.
+
+**Order.** #6664 lands first. Then the queue and the seat, then the genome activity.
+
+**Validation before it is live** (Codex):
+
+- the same review replayed as a seated mind against the one-off: fresh tokens per review and time to verdict;
+- sustained load: residents continuously busy, and the historian still reaches the Core by aging;
+- two visibility scopes with disjoint grants: what it may use is the intersection across its sources, in its learned
+  deltas, its RAG and its restored state alike;
+- revocation in flight: a grant withdrawn during a turn;
+- the same verdict quality on held-out work as the one-off gave.

@@ -32,7 +32,7 @@ use std::sync::Arc;
 
 use super::frame::{FrameDescriber, MediaFrame};
 use super::image_ops::DestSize;
-use crate::model_registry::Capability;
+use continuum_types::model_registry::Capability;
 use crate::runtime::SharedCompute;
 
 /// How much of a frame a consumer wants — the resolution knob set by role / situation

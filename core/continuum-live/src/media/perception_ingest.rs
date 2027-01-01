@@ -1,106 +1,34 @@
-//! `perception_ingest` — fan ONE decoded call frame out into every viewer's perception.
-//!
-//! The WRITE side of live-call perception (#192): a video frame arrives from the
-//! LiveKit bridge for one speaker, and each AI persona in the call must SEE it —
-//! i.e. it must land in each persona's [`PerceptionBuffer`](super::PerceptionBuffer),
-//! keyed by the speaker's airc identity. This module is the pure fan-out that does
-//! that, decoupled from the transport so it is testable without a live call.
-//!
-//! # Compute-once/share-many holds across the fan-out
-//!
-//! The frame's expensive derivatives (scale, describe, luma signature) are keyed by
-//! CONTENT HASH on the ONE [`shared_compute::global`] cache, so even though
-//! [`observe`](super::PerceptionBuffer::observe) is called once per viewer, the
-//! describe/scale run ONCE for that frame and every viewer shares the result — the
-//! multi-persona vision moat ([[vision-replication-is-the-multipersona-moat-vs-cloud]],
-//! [[media-is-compute-once-zero-copy-hardware-grade]]). The per-viewer cost is a
-//! bounded ring push (an `Arc` handle) plus a gated warm that dedups on the cache.
-//!
-//! # A persona never watches its own outbound avatar
-//!
-//! The speaker is identified by its LiveKit identity string, which for a persona IS
-//! `persona_id.to_string()` (the avatar publish path sets `identity = persona_id`).
-//! So the fan-out SKIPS the viewer whose id equals the speaker — a persona doesn't
-//! perceive the frames it is itself publishing. Every other viewer (and every human
-//! speaker, whose identity matches no persona id) is seen by all.
-//!
-//! # Not a manager
-//!
-//! This holds no call state and tracks no rosters — the live-call lifecycle already
-//! owns "who is in the call" ([[all-rooms-are-airc-rooms-no-mirrors]]). The caller
-//! passes the viewer roster in; this is a stateless projection, not a parallel
-//! coordinator (CONCURRENCY-STYLE-GUIDE forbidden move #6). It must be invoked from
-//! within a tokio runtime — `observe` spawns the warm — provided by the SAGE worker.
+//! Fan out a native camera surface only to the viewers offered by its owner.
+//! The ring holds a shared lease. The producer supplies peripheral luma and a
+//! later look asks for a derivative. Delivery itself starts no derivative work.
 
 use std::sync::{Arc, OnceLock};
-
-use super::VideoSource;
+use super::{frame::MediaFrame, frame_block::Lease, VideoSource};
 use uuid::Uuid;
 
-use super::frame::{FrameDescriber, MediaFrame};
-
-/// The stateless fan-out. Holds ONLY the shared describer (one per call — the
-/// sensory-bridge inference that N viewers share), never any call/roster state.
-#[derive(Clone, Default)]
-pub struct FrameIngest {
-    /// The one describer the whole call shares — `observe` hands it to each viewer's
-    /// warm, but compute-once on the content hash means it runs at most once per frame.
-    describer: Option<Arc<dyn FrameDescriber>>,
+fn viewers_of<'a>(source: &VideoSource, viewers: &'a [Uuid]) -> impl Iterator<Item = Uuid> + 'a {
+    let speaker = Uuid::parse_str(&source.participant).ok();
+    viewers.iter().copied().filter(move |id| Some(*id) != speaker)
 }
 
-impl FrameIngest {
-    pub fn new(describer: Arc<dyn FrameDescriber>) -> Self {
-        Self { describer: Some(describer) }
+/// A viewer receives the original lease, never a rasterized or encoded copy.
+/// A publication with no other viewer need not even construct a frame key.
+pub fn publish_planes(source: &VideoSource, viewers: &[Uuid], lease: Lease) {
+    let mut recipients = viewers_of(source, viewers).peekable();
+    if recipients.peek().is_none() {
+        return;
     }
-
-    /// Ingest one decoded frame from `speaker` into every `viewer` persona's
-    /// perception buffer — EXCEPT the speaker's own (a persona doesn't watch its own
-    /// avatar). `frame` holds the already-encoded frame bytes (the bridge encodes I420 →
-    /// JPEG upstream), `mime` its encoding (`image/jpeg`), `now_ms` the caller's
-    /// monotonic clock (the substrate passes time in). Non-blocking: each `observe`
-    /// coalesces the frame and fires an async warm, returning immediately.
-    ///
-    /// Receives the hashed frame once and clones the cheap `Arc`-backed handle per
-    /// viewer, so the content hash — and therefore every shared derivative — is
-    /// identical across viewers (the compute-once seam).
-    pub fn fan_out(
-        &self,
-        source: VideoSource,
-        viewers: &[Uuid],
-        frame: MediaFrame,
-        mime: &str,
-        now_ms: u64,
-    ) {
-        if viewers.is_empty() {
-            return;
-        }
-        let compute = crate::runtime::shared_compute::global();
-        let speaker = Uuid::parse_str(&source.participant).ok();
-        for &viewer in viewers {
-            // A persona never observes its OWN outbound avatar frame. The persona's
-            // LiveKit identity is its uuid string, so equality on that is the self-skip.
-            if Some(viewer) == speaker {
-                continue;
-            }
-            let buffer = crate::media::perception_registry().handle(viewer);
-            buffer.observe(
-                source.clone(),
-                frame.clone(),
-                compute.clone(),
-                self.describer.clone(),
-                mime,
-                now_ms,
-            );
-        }
+    let (opening, id) = (lease.opening(), lease.frame().desc.id);
+    let frame = MediaFrame::from_planes(lease, source.call, &source.track);
+    let registry = crate::media::perception_registry();
+    for viewer in recipients {
+        registry.handle(viewer).retain_frame(source.clone(), frame.clone());
     }
+    super::luma_ring::rings().delivered(&super::rings::Publication { activity: source.call, channel: Arc::clone(&source.track) }, opening, id);
 }
 
-/// One decoded call frame awaiting fan-out — the unit of work crossing the bridge
-/// reader thread to SAGE boundary. The bridge (a blocking `std::thread` with no
-/// reactor) can't call [`FrameIngest::fan_out`] directly (`observe` spawns), so it
-/// hands the already-encoded JPEG to the perception component, which runs on the
-/// runtime. `call_id` is the airc session/room UUID; `speaker_id` the airc
-/// identity of whoever the frame is of.
+/// An update crossing from the bridge reader to the SAGE perception worker.
+/// A surface stays in the producer's planes until its last lease is released.
 pub struct IngestFrame {
     /// Local bridge receipt time; NOT the remote camera capture time.
     /// Preserve this across queueing so stale frames are not stamped as fresh.
@@ -210,8 +138,64 @@ mod tests {
         }
     }
 
-    fn ingest() -> FrameIngest {
-        FrameIngest::new(Arc::new(StubDescriber))
+    use super::super::frame::FrameDescriber;
+
+    /// Still-image fixtures exercise the separate encoded image consumer.
+    struct Still {
+        source: VideoSource,
+        jpeg: MediaFrame,
+        describer: Option<Arc<dyn FrameDescriber>>,
+    }
+
+    impl Still {
+        fn of(source: VideoSource, jpeg: Vec<u8>) -> Self {
+            Self { source, jpeg: MediaFrame::from_bytes(jpeg), describer: Some(Arc::new(StubDescriber)) }
+        }
+
+        fn shown_to(&self, viewers: &[Uuid]) {
+            for viewer in viewers_of(&self.source, viewers) {
+                let Self { source, jpeg, describer } = self;
+                let compute = crate::runtime::shared_compute::global();
+                let (source, jpeg) = (VideoSource::clone(source), MediaFrame::clone(jpeg));
+                perception_registry().handle(viewer).observe(source, jpeg, compute, describer.as_ref().map(Arc::clone), "image/jpeg", 0);
+            }
+        }
+    }
+
+    // The native path works with no runtime. Two minds receive the same plane
+    // and one leaving cannot invalidate the other one's outstanding read.
+    #[test]
+    fn two_viewers_share_the_original_camera_plane() {
+        use crate::media::{frame_block, perception_registry::audience, LookScope};
+        use std::num::NonZeroU32;
+        let (speaker, a, b) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let mut track = source(&speaker.to_string());
+        track.call = Uuid::new_v4();
+        let size = NonZeroU32::new(8).zip(NonZeroU32::new(6)).unwrap();
+        let mut camera = frame_block::camera(continuum_frame::SourceId(1), size, 3).unwrap();
+        let lease = camera.shoot(1, 87).unwrap();
+        let original = lease.plane(0).unwrap().as_ptr();
+        for viewer in [a, b] {
+            audience::enters(track.call, viewer);
+        }
+        publish_planes(&track, &[speaker, a, b], lease);
+        let registry = perception_registry();
+        assert!(registry.get(&speaker).is_none());
+        let read = |viewer| {
+            let views = registry.get(&viewer).unwrap().observations(track.room, &LookScope::Track(track.clone()));
+            assert_eq!(views.len(), 1);
+            registry.acquire(viewer, track.room, &views[0]).unwrap()
+        };
+        let first = read(a);
+        assert_eq!(first.plane(0).unwrap().as_ptr(), original);
+        audience::leaves(track.call, a);
+        registry.remove(&a);
+        drop(first);
+        let second = read(b);
+        assert_eq!(second.plane(0).unwrap().as_ptr(), original);
+        assert_eq!(second.plane(0).unwrap()[0], 87);
+        audience::leaves(track.call, b);
+        registry.remove(&b);
     }
 
     #[tokio::test]
@@ -220,7 +204,7 @@ mod tests {
         let viewer = Uuid::new_v4();
         let pixels = jpeg(80, 60);
         let expected = MediaFrame::from_bytes(pixels.clone());
-        FrameIngest::default().fan_out(source("camera"), &[viewer], MediaFrame::from_bytes(pixels), "image/jpeg", 0);
+        Still { describer: None, ..Still::of(source("camera"), pixels) }.shown_to(&[viewer]);
         let buffer = perception_registry().get(&viewer).expect("camera delivered");
         let views = buffer.current_percepts(Uuid::from_u128(11), &crate::runtime::shared_compute::global());
         assert_eq!(views.len(), 1);
@@ -238,7 +222,7 @@ mod tests {
         let b = Uuid::new_v4();
         let human = "human-speaker-not-a-persona";
 
-        ingest().fan_out(source(human), &[a, b], MediaFrame::from_bytes(jpeg(80, 60)), "image/jpeg", 0);
+        Still::of(source(human), jpeg(80, 60)).shown_to(&[a, b]);
 
         let compute = crate::runtime::shared_compute::global();
         let mut hashes = Vec::new();
@@ -271,13 +255,7 @@ mod tests {
         let other = Uuid::new_v4();
 
         // The speaker is one of the viewers (it's a persona in the call).
-        ingest().fan_out(
-            source(&speaker.to_string()),
-            &[speaker, other],
-            MediaFrame::from_bytes(jpeg(50, 40)),
-            "image/jpeg",
-            0,
-        );
+        Still::of(source(&speaker.to_string()), jpeg(50, 40)).shown_to(&[speaker, other]);
 
         assert!(
             perception_registry().get(&speaker).is_none(),
@@ -309,7 +287,7 @@ mod tests {
     // panic) — a frame arriving before any persona has joined simply goes nowhere.
     #[tokio::test]
     async fn fan_out_to_no_viewers_is_a_noop() {
-        ingest().fan_out(source("someone"), &[], MediaFrame::from_bytes(jpeg(20, 20)), "image/jpeg", 0);
+        Still::of(source("someone"), jpeg(20, 20)).shown_to(&[]);
         // Nothing to assert beyond "did not panic / created nothing" — a fresh id has no buffer.
         assert!(perception_registry().get(&Uuid::new_v4()).is_none());
     }

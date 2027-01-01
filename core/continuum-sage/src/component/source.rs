@@ -1,5 +1,5 @@
 //! A state said from outside any component: a monitor's poll, a daemon's state, a driver's output.
-//! It claims its topic on a bus under its own name and numbers what it says, so whoever hears it
+//! It claims its topic on a bus, or belongs to the owner that hands it out, under its own name and numbers what it says, so whoever hears it
 //! reads one writer's sequence and nobody hand-builds a run id to say it.
 
 use continuum_flow::dataflow::{OwnerId, Provenance, Publisher, RunId, StageId, StageIncarnation, TopicName};
@@ -17,6 +17,12 @@ impl<T: Send + Sync + 'static> Source<T> {
     /// Claim `topic` at `key` on `bus` as `name`. A topic already claimed is refused: one writer.
     pub fn on(bus: &Bus, topic: TopicName, key: Key, name: &str) -> Result<Self, Taken> {
         Ok(Self { publisher: bus.publisher::<T>(topic, key)?, stage: StageId::named(name), said: 0 })
+    }
+
+    /// A state on no bus: whoever has this writer hands its readers out, and it goes when the writer does. For one that
+    /// comes and goes while the node runs, as a channel's does.
+    pub fn unnamed(topic: TopicName, name: &str) -> Self {
+        Self { publisher: continuum_flow::dataflow::state::<T>(topic).0, stage: StageId::named(name), said: 0 }
     }
 
     /// A reader of what this writer says.

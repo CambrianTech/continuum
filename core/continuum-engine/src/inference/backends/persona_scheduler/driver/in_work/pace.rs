@@ -106,11 +106,11 @@ impl LearnPace {
     }
 
     /// A step of `rows`, `labelled` of them learning, in `took`: what learning added is priced, and the next cycle
-    /// starts. Returns what learning added: the lane charges it to learning.
-    pub(in super::super) fn learned(&mut self, rows: u32, labelled: u32, took: Duration) -> Duration {
+    /// starts.
+    pub(in super::super) fn learned(&mut self, rows: u32, labelled: u32, took: Duration) {
         let (served_rows, cycle_ms) = std::mem::replace(&mut self.served, (0, 0.0));
         if served_rows == 0 {
-            return took; // nothing served to set it against: all of it is learning's (this_step never learns before a served step)
+            return; // nothing served to price it against (this_step never learns before a served step)
         }
         let added_ms = (took.as_secs_f64() * 1e3 - f64::from(rows) * cycle_ms / served_rows as f64).max(0.0); // as f64: a row count, exact to 2^53
         if self.priced.len() == PRICED {
@@ -121,7 +121,6 @@ impl LearnPace {
         continuum_base::probe!(class = "learning.pace", rows, labelled, added_ms, cycle_ms,
             fixed_ms = price.map(|price| price.fixed_ms), per_row_ms = price.map(|price| price.per_row_ms),
             "a learning step's added time against its cycle's serving cost, and the line its rows are priced on");
-        Duration::from_secs_f64((added_ms / 1e3).min(took.as_secs_f64()))
     }
 
     /// The line through her newest learning steps (least squares). One row count measured prices every row as it did:

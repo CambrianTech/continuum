@@ -1,5 +1,7 @@
 //! The dream region: reflection source, region state, boundaries and its public entry points.
 
+use continuum_hands::code::ports::NodeIdentity;
+
 use super::*;
 
 /// The seam through which the dream reaches each live persona's hippocampus.
@@ -145,14 +147,10 @@ pub struct DreamConsolidationRegion {
     pub(super) source: Arc<dyn PersonaReflectionSource>,
     /// Who is hosted here: a pass lasts no longer than her stay.
     pub(super) hosts: Arc<dyn HostedStays>,
-    /// Per-persona memory of episodics already folded into a fact:
-    /// clustering-input dedup so the dream does not re-spend inference on
-    /// material it has already consolidated. This is an OPTIMIZATION, not the
-    /// correctness guard — `admit_reflection`'s content-hash dedup is the
-    /// durable backstop (survives restart; this in-memory set rebuilds by
-    /// re-distilling once post-restart, where the content hash then drops the
-    /// duplicate fact). `Arc` because the spawned dream pass owns a clone.
-    pub(super) consolidated: Arc<Mutex<HashMap<Uuid, Arc<HashSet<Uuid>>>>>,
+    /// Which node this is: whose historian reads.
+    pub(super) node: NodeIdentity,
+    /// The episodes already folded into a fact, so no dream reads them twice. Shared with the spawned pass.
+    pub(super) digested: Arc<Digested>,
     /// The passes running now, one per persona at most: the governor's re-tick while a dream
     /// runs is a cheap no-op.
     pub(super) passes: Passes,
@@ -228,11 +226,12 @@ pub fn install_consolidate_executor(executor: Arc<crate::runtime::CommandExecuto
 
 impl DreamConsolidationRegion {
     /// `engine` says when a later engine became ready, so what an engine failed is asked again.
-    pub fn new(source: Arc<dyn PersonaReflectionSource>, hosts: Arc<dyn HostedStays>, engine: EngineReady) -> Self {
+    pub fn new(source: Arc<dyn PersonaReflectionSource>, hosts: Arc<dyn HostedStays>, engine: EngineReady, node: NodeIdentity) -> Self {
         Self {
             source,
             hosts,
-            consolidated: Arc::new(Mutex::new(HashMap::new())),
+            node,
+            digested: Arc::default(),
             passes: Passes::new(engine),
             review_boundaries: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(test)]

@@ -2,6 +2,7 @@
 name = "continuum-kernel"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 publish = false
 description = """
 The microkernel of the continuum substrate: identity, paths, paging, logging, the ORM,
@@ -17,7 +18,9 @@ continuum-base = { workspace = true }
 continuum-flow = { workspace = true }
 continuum-sage = { workspace = true } # node-bus states and components (disk relief)
 continuum-host = { workspace = true }
+continuum-types = { workspace = true } # the resource axes and a drive's identity
 continuum-blocks = { workspace = true } # resources::topology: the regions blocks' forms live in, each a lease on this ledger
+continuum-machine = { workspace = true } # cut 4: governor, paging, disk relief and standing moved out
 continuum-saved-state = { workspace = true }  # the module-init record the boot's init deadline derives from
 continuum-airc-protocol = { workspace = true }
 continuum-cli-lifecycle = { workspace = true }
@@ -72,6 +75,7 @@ metal = { workspace = true }
 windows-sys = { workspace = true, features = ["Win32_Globalization", "Win32_Security", "Win32_Security_AppLocker", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Environment", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading"] }
 
 [dev-dependencies]
+continuum-types = { workspace = true, features = ["test-fixtures"] }
 tokio = { workspace = true, features = ["test-util"] }
 tempfile = { workspace = true }
 filetime = { workspace = true }
@@ -82,5 +86,5 @@ default = []
 cuda = []
 vulkan = []
 ts-codegen = []
-test-fixtures = ["dep:tempfile"]
+test-fixtures = ["dep:tempfile", "continuum-types/test-fixtures"]
 stress-tests = []

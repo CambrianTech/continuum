@@ -17,6 +17,10 @@ pub fn install() {
     ext::install_credit_sink(Arc::new(TrainingCredit));
     ext::install_cognition_pulse(crate::persona::cognition_pulse::touch);
     ext::install_mark_perceived(crate::persona::senses::mark_perceived);
+    ext::install_refresh_sight(|persona, burst, source| Box::pin(async move {
+        let sight = crate::persona::senses::TurnSight::bind(persona, burst.room.as_uuid(), burst, source).await?;
+        Some(Box::pin(sight.finish()) as SlotFuture<()>)
+    }));
     ext::install_remote_binding(|root, name| {
         crate::persona::remote_lane_factory::is_remote_bound(root, name).map_err(|e| e.to_string())
     });
@@ -71,10 +75,6 @@ fn quiesce_fleet() -> Option<FleetLease> {
 struct TrainingCredit;
 
 impl CreditSink for TrainingCredit {
-    fn speech_discipline(&self, persona_id: Uuid, persona_name: String, base_model: String, burst: String, marker: &'static str) {
-        crate::persona::training_producer::produce_speech_discipline(persona_id, persona_name, base_model, burst, marker);
-    }
-
     fn settle_instance(&self, instance: &str, passed: bool) {
         crate::persona::training_producer::settle_instance_credit(instance, passed);
     }

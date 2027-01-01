@@ -22,21 +22,23 @@ pub(super) fn sampling_config_from_request(request: &TextGenerationRequest) -> S
     sampling
 }
 
-/// Decode an `ImageInput` to raw bytes the multimodal projector can
-/// consume. Prefers `base64` (already in-process); URL fetching is
-/// deliberately not supported here — that's a sensory-bridge upstream
-/// concern (the bridge fetches once + caches; doing it again at adapter
-/// time would silently re-fetch on every request). If the bridge handed
-/// us a URL-only image, that's a configuration bug worth surfacing.
-pub(super) fn decode_image_bytes(image: &crate::ai::types::ImageInput) -> Result<Vec<u8>, String> {
-    decode_data_url_or_base64(image.base64.as_deref(), image.url.as_deref(), "ImageInput")
+/// The projector borrows verified local bytes. Only actual wire input needs decoding.
+pub(super) fn decode_image_bytes(image: &continuum_types::ai::types::ImageInput) -> Result<std::sync::Arc<Vec<u8>>, String> {
+    use continuum_types::ai::types::ImageData;
+    match &image.data {
+        Some(ImageData::Bytes(bytes)) => Ok(std::sync::Arc::clone(bytes)),
+        other => {
+            let encoded = other.as_ref().map(ImageData::for_wire);
+            decode_data_url_or_base64(encoded.as_deref(), image.url.as_deref(), "ImageInput").map(std::sync::Arc::new)
+        }
+    }
 }
 
 /// Audio analogue of `decode_image_bytes`. Same base64-or-data-URL
 /// shape (sensory-bridge upstream encodes captured PCM/WAV/MP3/FLAC
 /// to base64 before passing through the persona pipeline), same
 /// no-URL-fetching policy.
-pub(super) fn decode_audio_bytes(audio: &crate::ai::types::AudioInput) -> Result<Vec<u8>, String> {
+pub(super) fn decode_audio_bytes(audio: &continuum_types::ai::types::AudioInput) -> Result<Vec<u8>, String> {
     decode_data_url_or_base64(audio.base64.as_deref(), audio.url.as_deref(), "AudioInput")
 }
 
@@ -51,7 +53,11 @@ pub(super) fn decode_data_url_or_base64(
 ) -> Result<Vec<u8>, String> {
     use base64::{engine::general_purpose, Engine};
     if let Some(b64) = b64 {
-        let payload = b64.split_once(',').map(|(_, rest)| rest).unwrap_or(b64);
+        // A data URL carries its bytes after the comma; without one the string is the bytes.
+        let payload = match b64.split_once(',') {
+            Some((_, rest)) => rest,
+            None => b64,
+        };
         general_purpose::STANDARD
             .decode(payload.as_bytes())
             .map_err(|e| format!("{modality_label}.base64 not valid base64: {e}"))

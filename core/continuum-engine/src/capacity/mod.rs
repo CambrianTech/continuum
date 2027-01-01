@@ -34,6 +34,7 @@ pub mod expert_depot;
 pub mod expert_ecache;
 pub mod expert_observer;
 pub mod expert_pager;
+pub mod expert_placement;
 pub mod expert_predictor;
 pub mod expert_reconcile;
 pub mod expert_residency;

@@ -189,7 +189,7 @@ pub(crate) fn offer_from_board(
         // The affirmative capability list — one emission source (card 8bd75362, doctrine #3941):
         // a gate checks membership here and refuses on absence; an older core advertises
         // nothing (serde default), so typed absence is safe by construction.
-        capabilities: crate::capacity::gossip::this_build_capabilities(),
+        capabilities: crate::capacity::gossip::advertised_capabilities(),
         // The residents this node last judged stalled or regressed (card 1c157668).
         resident_alarms: crate::modules::citizen_health::current_resident_alarms(),
     })

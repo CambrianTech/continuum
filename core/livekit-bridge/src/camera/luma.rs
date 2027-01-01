@@ -1,116 +1,84 @@
 //! The fast observation of a camera shares the full frame's publication and
 //! capture clock. The reducer writes directly into the ring under a write hold.
-use super::{Camera, Form, Outbound};
-use continuum_bridge_protocol::{BridgeEvent, LumaRing, MediaKind};
-use continuum_frame::{LumaEntry, LumaGeometry, Rotation, SourceId};
+use super::{Camera, Layout, Outbound};
+use continuum_bridge_protocol::MediaKind;
+use continuum_frame::{LumaDemand, LumaEntry, LumaGeometry, Rotation};
 use continuum_frame_block::{
     header,
-    luma::{LumaOpen, LumaWriter, NewLumaRing},
+    luma::{AnnouncedLuma, LumaOpen, LumaWriter},
 };
-use std::{io, num::NonZeroU16};
-
-pub(super) const HZ: u8 = 5;
-
-fn geometry(width: u32, height: u32, rotation: Rotation) -> io::Result<LumaGeometry> {
-    let (w, h) = match rotation {
-        Rotation::R0 | Rotation::R180 => (width, height),
-        Rotation::R90 | Rotation::R270 => (height, width),
-    };
-    let longest = u64::from(w.max(h));
-    if w == 0 || h == 0 {
-        return Err(io::Error::other("empty luma source"));
-    }
-    // Preserve aspect, including portrait sources. Never upscale small inputs.
-    let extent = longest.min(80);
-    let dimension = |n: u32| {
-        let scaled = ((u64::from(n) * extent + longest / 2) / longest).max(1);
-        u16::try_from(scaled)
-            .ok()
-            .and_then(NonZeroU16::new)
-            .ok_or_else(|| io::Error::other("invalid luma geometry"))
-    };
-    Ok(LumaGeometry {
-        width: dimension(w)?,
-        height: dimension(h)?,
-        slots: NonZeroU16::new(32).ok_or_else(|| io::Error::other("empty ring"))?,
-    })
-}
+use std::{io, num::{NonZeroU16, NonZeroU32}};
 
 use continuum_pass::luma::{LumaFrom, LumaPlan};
 pub(super) struct Ring {
     pub(super) writer: LumaWriter,
     plan: LumaPlan,
+    /// What the plan writes: the size of every entry until the layout changes.
+    size: (NonZeroU16, NonZeroU16),
 }
-impl Camera {
-    pub(super) fn open_luma(&mut self) -> io::Result<()> {
-        let (layout, block) = self
-            .block
-            .as_ref()
-            .ok_or_else(|| io::Error::other("luma before camera"))?;
-        let geometry = geometry(layout.width, layout.height, layout.rotation)?;
-        let nz =
-            |v| std::num::NonZeroU32::new(v).ok_or_else(|| io::Error::other("empty camera plane"));
-        let plan = LumaPlan::new(
-            LumaFrom {
-                size: (nz(layout.width)?, nz(layout.height)?),
-                stride: nz(layout.strides[0])?,
-                turn: layout.rotation,
-                range: layout
-                    .pixels
-                    .yuv()
-                    .ok_or_else(|| io::Error::other("missing luma plane"))?
-                    .range,
-            },
-            (geometry.width.into(), geometry.height.into()),
-        )
-        .map_err(io::Error::other)?;
-        let generation = block.generation();
-        let name = tempfile::tempdir_in(self.routes.dir())?;
-        let writer = LumaWriter::create(NewLumaRing {
-            path: name.path().join(generation.0.to_string()),
-            source: SourceId(self.channel.into()),
-            generation,
-            geometry,
-        })
-        .map_err(io::Error::other)?;
-        let ring = LumaRing {
-            path: writer
-                .path()
-                .to_str()
-                .ok_or_else(|| io::Error::other("luma path is not UTF-8"))?
-                .to_owned(),
-            generation: generation.0,
-            width: geometry.width.get(),
-            height: geometry.height.get(),
-            slots: geometry.slots.get(),
-            per_second: HZ,
-        };
-        self.announce(
-            Form::Luma,
-            generation,
-            name,
-            BridgeEvent::LumaRingOpened {
-                channel: self.channel,
-                ring,
-            },
-        )?;
-        self.luma = Some(Ring { writer, plan });
-        Ok(())
+
+/// How a frame of `layout` is reduced, and to what size: never more than the frame has.
+fn reduction(demand: LumaDemand, layout: Layout) -> io::Result<(LumaPlan, LumaGeometry)> {
+    let to = demand
+        .fit(layout.size.0.get(), layout.size.1.get(), layout.rotation)
+        .ok_or_else(|| io::Error::other("invalid luma geometry"))?
+        .geometry;
+    let plan = LumaPlan::new(
+        LumaFrom {
+            size: layout.size,
+            stride: NonZeroU32::new(layout.strides[0]).ok_or_else(|| io::Error::other("empty camera plane"))?,
+            turn: layout.rotation,
+            range: layout.pixels.yuv().ok_or_else(|| io::Error::other("missing luma plane"))?.range,
+        },
+        (to.width.into(), to.height.into()),
+    )
+    .map_err(io::Error::other)?;
+    Ok((plan, to))
+}
+
+/// The ring a camera of `layout` needs for its life: as large as an entry of its publisher's full size, when it can raise
+/// to it.
+pub(super) fn shape(demand: LumaDemand, layout: Layout, offered: (u32, u32)) -> io::Result<LumaGeometry> {
+    let (_, own) = reduction(demand, layout)?;
+    let full = layout.offered(offered).and_then(|(w, h)| demand.fit(w.get(), h.get(), Rotation::R0));
+    Ok(full.map(|full| full.geometry).filter(|full| full.holds((own.width, own.height))).unwrap_or(own)) // unwrap_or: no larger size is known, so the ring is this frame's
+}
+
+impl Ring {
+    /// The ring the core made, to be written with frames of `layout`.
+    pub(super) fn fill(made: AnnouncedLuma, demand: LumaDemand, layout: Layout) -> io::Result<Self> {
+        let (plan, own) = reduction(demand, layout)?;
+        Ok(Self { writer: LumaWriter::fill(made).map_err(io::Error::other)?, plan, size: (own.width, own.height) })
     }
 
+    /// Reduce frames of `layout` from now on. `false`, and unchanged, when what it writes does not fit this ring.
+    pub(super) fn lay_out(&mut self, demand: LumaDemand, layout: Layout) -> io::Result<bool> {
+        let (plan, to) = reduction(demand, layout)?;
+        let size = (to.width, to.height);
+        let fits = self.writer.layout().geometry().holds(size);
+        if fits {
+            (self.plan, self.size) = (plan, size);
+        }
+        Ok(fits)
+    }
+}
+impl Camera {
     /// A failed reduction must leave neither a published note nor a writer hold.
     pub(super) fn reduce_into_ring(
         &mut self,
         entry: LumaEntry,
         reduce: impl FnOnce(&mut LumaPlan, &mut LumaOpen<'_>) -> io::Result<()>,
     ) -> io::Result<()> {
-        let Some(Ring { writer, plan }) = self.luma.as_mut() else {
+        let Some(Ring { writer, plan, size }) = self.files.as_mut().map(|files| &mut files.ring) else {
             return Ok(());
         };
 
         let Ok(mut slot) = writer.open() else {
             return Ok(());
         };
+        if !slot.sized(*size) {
+            return Err(io::Error::other("a luma entry larger than its ring")); // `lay_out` admits none
+        }
         reduce(plan, &mut slot)?;
         let note = slot.commit(entry);
         let mut payload = Vec::new();

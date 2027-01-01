@@ -19,9 +19,6 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Windows sidecar IPC uses loopback TCP; Unix hosts retain filesystem sockets.
-pub const WINDOWS_BRIDGE_ADDRESS: &str = "127.0.0.1:9101";
-
 // =============================================================================
 // Audio constants (shared between core and bridge)
 // =============================================================================
@@ -69,23 +66,6 @@ pub enum BridgeCommand {
     /// Stop STT listener for a call.
     StopListener {
         call_id: String,
-    },
-
-    /// Publish TTS audio through a persona's LiveKit track.
-    /// Binary payload: i16 PCM samples (little-endian).
-    Speak {
-        call_id: String,
-        user_id: String,
-        /// Number of i16 samples in the binary payload.
-        sample_count: u32,
-    },
-
-    /// Inject raw audio through a persona's track (non-TTS).
-    /// Binary payload: i16 PCM samples (little-endian).
-    InjectAudio {
-        call_id: String,
-        user_id: String,
-        sample_count: u32,
     },
 
     /// Publish a video frame for a persona's avatar.
@@ -145,6 +125,9 @@ pub enum BridgeCommand {
     /// streaming. Replaces per-frame `Speak`/`InjectAudio`/`PublishVideoFrame`
     /// JSON envelopes for continuous media.
     OpenMediaOut {
+        /// The media plane the core speaks. Absent from a core older than this field.
+        #[serde(default)]
+        protocol: Option<Protocol>,
         channel: u16,
         kind: MediaKind,
         call_id: String,
@@ -156,20 +139,67 @@ pub enum BridgeCommand {
 // Bridge → Core events
 // =============================================================================
 
+/// What the bytes of the media plane mean. The bridge outlives the core it was started with (the 5090, 2026-12-26: one
+/// bridge across two core restarts), so each side names this before a channel is bound, and a channel is bound only
+/// where both name the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Protocol(pub u32);
+
+/// This build's media plane. A changed payload is a new number. 2: an [`MediaKind::AudioPcm`] payload the core sends is an
+/// utterance, its id first ([`voice_payload`]). 3: a video track asks for its files and the core makes them ([`BlockWant`]).
+/// 4: a voice track that is not a person's asks for its ring ([`VoiceWant`]); the JSON `AudioFrame` event is gone.
+pub const PROTOCOL: Protocol = Protocol(4);
+
+/// The two sides do not read the media plane alike.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mismatch {
+    /// What the other side names, if it names any.
+    pub theirs: Option<Protocol>,
+}
+
+impl std::fmt::Display for Mismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.theirs {
+            Some(Protocol(theirs)) => write!(f, "this side speaks media protocol {}, the other {theirs}: the older of core and bridge must be restarted on this build", PROTOCOL.0),
+            None => write!(f, "this side speaks media protocol {}, the other is too old to name one: it must be restarted on this build", PROTOCOL.0),
+        }
+    }
+}
+
+/// Whether media may be bound with a side that names `theirs`.
+pub fn agrees(theirs: Option<Protocol>) -> Result<(), Mismatch> {
+    if theirs == Some(PROTOCOL) { Ok(()) } else { Err(Mismatch { theirs }) }
+}
+
+/// What the bridge answers a bound channel with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Opened {
+    /// Absent from a bridge older than this field, which binds whatever it is asked to.
+    #[serde(default)]
+    pub protocol: Option<Protocol>,
+}
+
+/// One audio payload the core sends an agent to say. Minted by the core and never used twice, so what is said of it can
+/// never be taken for another's, whatever agent or bridge has come and gone since.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Utterance(pub u64);
+
+/// One moment of an agent's voice, as its call hears it. Every utterance sent is answered once with [`Playout::Began`] or
+/// [`Playout::Failed`]; one that began can fail after.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Playout {
+    /// `utterance` begins to be heard: the room took its first frame.
+    Began { utterance: Utterance },
+    /// Nothing of hers is queued behind `after`, which is about to end or was not heard.
+    Quiet { after: Utterance },
+    /// `utterance`, or the rest of it, is not heard.
+    Failed { utterance: Utterance, why: String },
+}
+
 /// Events sent from livekit-bridge to continuum-core.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum BridgeEvent {
-    /// Raw audio from a human participant (for VAD → STT processing).
-    /// Binary payload: i16 PCM samples (little-endian).
-    AudioFrame {
-        call_id: String,
-        speaker_id: String,
-        speaker_name: String,
-        track_sid: String,
-        sample_count: u32,
-    },
-
     /// Bind a BRIDGE-assigned inbound media channel (binary plane,
     /// 2026-09-01): after this, `(call_id, track_sid, kind)`'s media arrives
     /// as [`MEDIA_MAGIC`] binary frames on `channel` — identity once, then
@@ -182,15 +212,33 @@ pub enum BridgeEvent {
         speaker_id: String,
         speaker_name: String,
         track_sid: String,
-        /// The mapped block a video track's frames are written into; absent for audio.
-        block: Option<MappedBlock>,
     },
 
-    /// A video channel's ring of recent low-resolution luma (`continuum-frame-block::luma`): a second, small
-    /// mapped block of the same publication, written a few times a second whether or not a full frame is sent.
-    /// Each entry written is named by a [`MediaKind::VideoLuma`] note on `channel`; the core answers this
-    /// announcement with [`MediaKind::VideoLumaMapped`].
-    LumaRingOpened { channel: u16, ring: LumaRing },
+    /// A video track asks for the files its frames go in: its first ones, or larger ones. The core makes them, binds
+    /// the track to `channel` and answers with [`MediaKind::VideoBlockAnswer`]. Until then, and after a refusal, the
+    /// track goes on in the files it has, if any, with the frames that fit them.
+    BlockWanted {
+        channel: u16,
+        call_id: String,
+        speaker_id: String,
+        speaker_name: String,
+        track_sid: String,
+        block: BlockWant,
+    },
+
+    /// A voice track that is not a person's asks for the ring its samples go in. The core makes it, binds the track to
+    /// `channel` and answers with [`MediaKind::VoiceAnswer`]. Nothing of the voice is heard until then.
+    VoiceWanted {
+        channel: u16,
+        call_id: String,
+        speaker_id: String,
+        speaker_name: String,
+        track_sid: String,
+        voice: VoiceWant,
+    },
+
+    /// The bridge has the ring of `want` mapped, and says how its clock lies on the core's: listeners may open the voice.
+    VoiceFilled { channel: u16, want: u32, clock: BridgeClock },
 
     /// Stop accepting frames from this channel and release its publication.
     MediaChannelClosed { channel: u16 },
@@ -205,19 +253,8 @@ pub enum BridgeEvent {
     /// Human participant disconnected from the LiveKit room.
     ParticipantLeft { call_id: String, identity: String },
 
-    /// Agent successfully connected to room.
-    AgentConnected {
-        call_id: String,
-        user_id: String,
-        audio_track_sid: String,
-    },
-
-    /// Agent disconnected (error or intentional).
-    AgentDisconnected {
-        call_id: String,
-        user_id: String,
-        reason: String,
-    },
+    /// What a call hears of an agent's voice, said as it is played.
+    AgentPlayout { call_id: String, user_id: String, playout: Playout },
 
     /// A call's listener is in its room: said when it joins, and again when the core asks for a room the
     /// bridge already holds. `join` is which joining of a room this is.
@@ -358,29 +395,129 @@ pub enum JoinRefused {
 //     kind 2 = VIDEO_RGBA: payload = [w: u16 LE][h: u16 LE][rgba bytes]
 //     kind 3 = VIDEO_BLOCK: payload = a frame's fixed header (continuum-frame-block); its planes are in the mapped block
 //     kind 4 = VIDEO_BLOCK_RELEASE: payload = the frame and slot the core gives back (continuum-frame-block)
-//     kind 5 = VIDEO_BLOCK_MAPPED: payload = the binding's generation and whether the core mapped its block
+//     kind 5 = VIDEO_BLOCK_ANSWER: payload = the core's BlockAnswer to a track's want, once per block
 //
 // Channel id spaces are PER-DIRECTION (each sender assigns its own ids and
 // announces the binding), so no negotiation and no races. Receivers hold a
 // tiny channel→binding map and touch no strings on the frame path.
 
-/// The file a video track's frames live in, named once when the track is bound: the bridge writes planes into
-/// it and the core maps it to read them. `generation` is this binding's; every frame and release carries it.
+/// The files a video track needs: a block of `slots` slots of `slot_len` bytes for whole frames, and beside it a ring of
+/// recent low-resolution luma, written a few times a second whether or not a whole frame is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MappedBlock {
-    pub path: String,
-    pub len: u64,
-    pub generation: u32,
+pub struct BlockWant {
+    /// Which of the track's wants this is. An answer names it; one to an earlier want is void.
+    pub want: u32,
+    pub slot_len: u64,
+    pub slots: u8,
+    pub ring: LumaRing,
+    pub opened: BlockOpening,
 }
 
-/// The file a video track's ring of recent low-resolution luma lives in, and its shape: every entry is
-/// `width` x `height` bytes of Y, tight rows, upright and full range; the ring holds `slots` of them and is
-/// written about `per_second` times a second, so it spans about `slots / per_second` seconds. The file's length
-/// is each side's own layout of this shape (`continuum_frame::LumaLayout`). `generation` is this binding's.
+/// The core's answer to a [`BlockWant`], the payload of [`MediaKind::VideoBlockAnswer`]: said once per want, never per frame.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LumaRing {
-    pub path: String,
+#[serde(rename_all = "snake_case")]
+pub enum BlockAnswer {
+    /// The files are made, their room claimed, for this track alone to fill.
+    Granted { want: u32, files: GrantedFiles },
+    /// Nothing was made. `short` when that is for want of room; the core's `live.camera.block_refused` says any other why.
+    Refused { want: u32, short: Option<Short> },
+}
+
+/// A block of `len` bytes at `frames` and a ring at `luma`. `generation` is theirs: every frame, note and release carries
+/// it. The first of them says the bridge has both mapped, and their names go.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrantedFiles {
     pub generation: u32,
+    pub frames: String,
+    pub len: u64,
+    pub luma: String,
+}
+
+/// The ring a voice track needs: spans of at most `span` sample frames, `channels` samples to a frame, `rate` frames a
+/// second. How many spans it keeps is the core's to say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoiceWant {
+    /// Which of the track's wants this is. An answer names it; one to an earlier want is void.
+    pub want: u32,
+    pub rate: u32,
+    pub channels: u16,
+    pub span: u16,
+}
+
+/// The core's answer to a [`VoiceWant`], the payload of [`MediaKind::VoiceAnswer`]: said once per want, never per span.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceAnswer {
+    /// The ring of `slots` spans is made at `ring`, its room claimed, for this track alone to fill. `generation` is its
+    /// own: every note carries it. `at` is the core's media clock, in microseconds, as it answered.
+    Granted { want: u32, generation: u32, ring: String, slots: u16, at: u64 },
+    Refused { want: u32, why: VoiceRefused },
+}
+
+/// Why a voice has no ring.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceRefused {
+    /// The core speaks this voice itself: the track is its own, come back from the call, and is not forwarded.
+    Local,
+    /// Another voice is heard here under this one's name, and stays: this one is not forwarded.
+    Taken,
+    /// No room. A later want may be granted.
+    Short(Short),
+    /// The core's `live.voice.ring_refused` says why.
+    Unmade,
+}
+
+/// The bridge's clock on the core's: `captured` on the bridge's was `arrived` on the core's, give or take `uncertain`,
+/// all in microseconds. Measured across one want and its answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BridgeClock {
+    pub captured: u64,
+    pub arrived: u64,
+    pub uncertain: u64,
+}
+
+/// What a refused block had no room in, and how many bytes it asked there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Short {
+    Drive { bytes: u64 },
+    Memory { bytes: u64 },
+}
+
+/// Why a camera's block was opened, and what the frame that opened it looks like beside the last one written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockOpening {
+    pub cause: BlockCause,
+    pub layout: FrameLayout,
+    pub was: Option<FrameLayout>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BlockCause {
+    /// The track's first frame.
+    First,
+    /// The core refused the last want, and the track has no block.
+    Refused,
+    /// A frame does not fit the last one's slots. A frame that fits never opens another, whatever changed about it.
+    Outgrown,
+}
+
+/// A decoded frame's width, height and bytes from one row to the next of each plane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FrameLayout {
+    pub width: u32,
+    pub height: u32,
+    pub strides: [u32; 3],
+}
+
+/// The shape of a video track's ring of recent low-resolution luma: an entry is at most `width` x `height` bytes of Y and
+/// says its own size, tight rows, upright and full range; the ring holds `slots` of them and is written about `per_second`
+/// times a second, so it spans about `slots / per_second` seconds. The file's length is each side's own layout of this
+/// shape (`continuum_frame::LumaLayout`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LumaRing {
     pub width: u16,
     pub height: u16,
     pub slots: u16,
@@ -400,13 +537,14 @@ pub enum MediaKind {
     VideoBlock = 3,
     /// The core's last reader of a block frame is done; its slot may be written again (`continuum-frame-block`).
     VideoBlockRelease = 4,
-    /// The core's answer to a video track's block announcement: it mapped the block, or could not. Until this
-    /// arrives the bridge keeps the block's file name; after it, the name is not needed (`continuum-frame-block`).
-    VideoBlockMapped = 5,
+    /// The core's answer to a video track's [`BlockWant`]: a [`BlockAnswer`], as JSON.
+    VideoBlockAnswer = 5,
     /// The bridge wrote one entry of the channel's luma ring: which slot, which capture. No pixels.
     VideoLuma = 6,
-    /// The core's answer to a luma ring's announcement, as [`Self::VideoBlockMapped`] is to a block's.
-    VideoLumaMapped = 7,
+    /// The bridge wrote one span of the channel's voice ring: which slot, which sample frames, when. No samples.
+    VoiceSpan = 7,
+    /// The core's answer to a voice track's [`VoiceWant`]: a [`VoiceAnswer`], as JSON.
+    VoiceAnswer = 8,
 }
 
 impl MediaKind {
@@ -416,9 +554,10 @@ impl MediaKind {
             2 => Some(Self::VideoRgba),
             3 => Some(Self::VideoBlock),
             4 => Some(Self::VideoBlockRelease),
-            5 => Some(Self::VideoBlockMapped),
+            5 => Some(Self::VideoBlockAnswer),
             6 => Some(Self::VideoLuma),
-            7 => Some(Self::VideoLumaMapped),
+            7 => Some(Self::VoiceSpan),
+            8 => Some(Self::VoiceAnswer),
             _ => None,
         }
     }
@@ -456,6 +595,21 @@ pub fn encode_video_payload_into(buf: &mut Vec<u8>, width: u16, height: u16, pix
     buf.extend_from_slice(&width.to_le_bytes());
     buf.extend_from_slice(&height.to_le_bytes());
     buf.extend_from_slice(pixels);
+}
+
+/// An utterance as an [`MediaKind::AudioPcm`] payload: its id, then its samples (i16 PCM, little-endian).
+pub fn voice_payload(utterance: Utterance, samples: &[i16]) -> Vec<u8> {
+    let mut payload = Vec::with_capacity(size_of::<u64>() + size_of_val(samples));
+    payload.extend_from_slice(&utterance.0.to_le_bytes());
+    payload.extend(samples.iter().flat_map(|sample| sample.to_le_bytes()));
+    payload
+}
+
+/// The utterance in an [`MediaKind::AudioPcm`] payload; `None` when it is not one.
+pub fn parse_voice_payload(payload: &[u8]) -> Option<(Utterance, Vec<i16>)> {
+    let (id, pcm) = payload.split_first_chunk::<8>()?;
+    let samples = pcm.chunks_exact(2).map(|sample| i16::from_le_bytes([sample[0], sample[1]])).collect();
+    (pcm.len() % 2 == 0).then_some((Utterance(u64::from_le_bytes(*id)), samples))
 }
 
 /// Split a video payload into `(width, height, pixels)`.
@@ -539,6 +693,33 @@ impl ParticipantMetadata {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // what this catches (Codex on #6600 4f00495780): a core and a bridge of different builds binding a channel, so ids are
+    // played as sound, or the first samples of a sentence read as its id, and nothing is ever answered. Both ways round, as
+    // the older side's own words read.
+    #[test]
+    fn a_side_that_does_not_name_this_media_plane_binds_nothing() {
+        let open = BridgeCommand::OpenMediaOut { protocol: Some(PROTOCOL), channel: 3, kind: MediaKind::AudioPcm, call_id: "c".into(), user_id: "u".into() };
+        let mut words = serde_json::to_value(open).expect("test: this build's words");
+        assert!(words.as_object_mut().and_then(|words| words.remove("protocol")).is_some(), "the field an older core does not write");
+        let Ok(BridgeCommand::OpenMediaOut { protocol, .. }) = serde_json::from_value(words) else { panic!("test: an older core's words are read") };
+        assert_eq!(agrees(protocol), Err(Mismatch { theirs: None }));
+        let old_bridge: Opened = serde_json::from_str(r#"{"opened":true}"#).expect("test: an older bridge's answer is read");
+        assert_eq!(agrees(old_bridge.protocol), Err(Mismatch { theirs: None }));
+        assert_eq!(agrees(Some(Protocol(PROTOCOL.0 + 1))), Err(Mismatch { theirs: Some(Protocol(PROTOCOL.0 + 1)) }));
+        let same: Opened = serde_json::from_value(serde_json::json!(Opened { protocol: Some(PROTOCOL) })).expect("test: this build's answer is read");
+        assert_eq!(agrees(same.protocol), Ok(()));
+    }
+
+    // what this catches: an utterance that reads back as another's, a sample lost or swapped, or half a sample taken.
+    #[test]
+    fn an_utterance_reads_back_as_it_was_sent() {
+        let (id, samples) = (Utterance(u64::MAX - 1), [0, -1, i16::MAX, i16::MIN]);
+        let payload = voice_payload(id, &samples);
+        assert_eq!(parse_voice_payload(&payload), Some((id, samples.to_vec())));
+        assert_eq!(parse_voice_payload(&payload[..payload.len() - 1]), None);
+        assert_eq!(parse_voice_payload(&payload[..7]), None);
+    }
 
     // what this catches: a `CallId` that hashes or compares differently from the text it was made from (a
     // second field, a hand-written `Hash`), so a map of calls looked up by a command's `call_id` finds nothing

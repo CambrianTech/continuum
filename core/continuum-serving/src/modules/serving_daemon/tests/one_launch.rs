@@ -36,6 +36,7 @@ async fn a_ready_lane_is_never_relaunched_for_its_window_or_lanes() {
         lanes,
         host_prompt_cache_mib: 0,
         degraded_reason: None,
+        native_projection_incarnation: None,
         vision_ready: false,
         vision_base_url: None,
         vision_model: None,
@@ -181,10 +182,23 @@ async fn engine_pool_returns_with_a_planned_budget_set() {
         let (tx, rx) = std::sync::mpsc::channel();
         let sized = Arc::clone(&daemon);
         std::thread::spawn(move || {
-            let pool = sized.engine_pool(&fake_model("m"), 32_768, 2, 0);
+            let pool = sized.engine_pool(&fake_model("m"), super::super::launch::PoolAsk { served_ctx: 32_768, lanes: 2, host_cache_bytes: 0, placement: crate::inference::engine_control::LanePlacement::Gpu });
             let _ = tx.send(pool); // the receiver may have given up; the assertion below says so
         });
         let pool = rx.recv_timeout(std::time::Duration::from_secs(10));
         assert!(pool.is_ok(), "engine_pool did not return with a planned budget set ({credit:?}): a lock held across its own relock");
     }
+}
+
+#[test]
+fn cold_kv_fit_keeps_the_planned_device_budget() {
+    let plan = PlannedBudget { usable_bytes: 26_288_219_750, credit: OwnCredit::ToApply };
+    let physical = Some(34_190_917_632);
+    assert_eq!(plan.launch_device_room(physical, false), Some(plan.usable_bytes));
+    assert_eq!(plan.launch_device_room(None, false), Some(plan.usable_bytes));
+    assert_eq!(plan.launch_device_room(Some(21 * GB), false), Some(21 * GB));
+    assert_eq!(plan.launch_device_room(Some(0), false), Some(0));
+    assert_eq!(plan.launch_device_room(physical, true), physical);
+    let live = PlannedBudget { credit: OwnCredit::Included { own_bytes: 19 * GB }, ..plan };
+    assert_eq!(live.launch_device_room(physical, false), physical);
 }

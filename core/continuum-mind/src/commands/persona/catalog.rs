@@ -38,6 +38,7 @@ crate::action_command! {
     pub struct PersonaCatalog;
     name: "persona/catalog",
     access: Privileged,
+    effect: Observes,
     params: PersonaCatalogParams,
     output: PersonaCatalogResult,
     run(_this, _ctx, _p) => {

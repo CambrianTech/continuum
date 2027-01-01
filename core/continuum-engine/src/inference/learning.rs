@@ -20,17 +20,22 @@
 //! guards; never a fallback to another path.
 
 mod memory;
+mod tile_line;
 pub use memory::LearningMemory;
+pub use tile_line::TileLine;
 
 use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use super::lived::Served;
+
 pub use continuum_persona_engine::persona::PersonaId;
+pub use continuum_persona_engine::residency::{LessonRows, Price};
 use continuum_flow::dataflow::TopicName;
 use crate::resources::ResourceKind;
 // The seam's own vocabulary: a caller names the guards and the optimizer through it, never through llama.
-pub use llama::{BufferType, MemoryRole, MemoryRow, Optimizer, OptimizerLease, ReplyAdmission, Slot};
+pub use llama::{lineage_of_file, BlocksUnknown, BufferType, MemoryRole, MemoryRow, Optimizer, OptimizerLease, ReplyAdmission, Slot};
 
 /// The engine's one learning stream: every [`Said`], from its one producer (Cormac on #6254).
 pub const LEARNING_SAID: TopicName = TopicName("learning/said");
@@ -114,21 +119,6 @@ pub struct Fit {
     pub ram: u64,
 }
 
-impl Fit {
-    /// How many times past this fit a `seat`'s rows are, in the kind most past it; `None` within it. The
-    /// overshoot a smaller lesson is probed from.
-    pub fn overshoot(self, seat: &[&[MemoryRow]]) -> Option<f64> {
-        [(ResourceKind::Vram, self.vram), (ResourceKind::Ram, self.ram)]
-            .into_iter()
-            .filter_map(|(kind, most)| match leased(seat.iter().copied().flatten(), kind) {
-                Some(bytes) if bytes <= most => None,
-                Some(bytes) => Some(std::num::NonZeroU64::new(most).map_or(f64::INFINITY, |most| bytes as f64 / most.get() as f64)), // no room: past it by any byte
-                None => Some(f64::INFINITY), // rows past a byte count are past every fit
-            })
-            .reduce(f64::max)
-    }
-}
-
 /// The bytes of `kind` that `rows` lease: device rows are VRAM and host rows RAM, counted only for a role that
 /// leases ([`MemoryRole::leases`]: a shared buffer's growth, never its whole requirement or what it holds), and no
 /// seat row leases disk. The one
@@ -189,11 +179,30 @@ pub struct Learn {
     pub admission: Box<dyn ReplyAdmission>,
 }
 
-/// One lesson as the engine learns it: the conversation she was served and the reply to learn. The
-/// engine renders it with her chat template. Assistant messages marked `"train": false` are
-/// context; the last assistant message is the reply.
+/// One lesson as the engine learns it (IN-PROCESS-LEARNING.md, "A lesson is the tokens she lived").
 #[derive(Debug, Clone, PartialEq)]
-pub struct Lesson {
+pub enum Lesson {
+    /// Coursework: a conversation, rendered with her chat template.
+    Told(Told),
+    /// A turn of her own: the ids she was served and the ids she wrote, handed down as they are and never rendered.
+    Lived(LivedLesson),
+}
+
+/// A turn of hers in tokens, and where it was served: what the engine must be to read them, and which stream of hers held
+/// them. `served` says whose turn it was, not that `tokens` is all she was sent: spans that are hers alone may be out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LivedLesson {
+    pub served: Arc<Served>,
+    /// Her prompt, then every id she wrote to the token that ended it.
+    pub tokens: Arc<[i32]>,
+    /// The first id she wrote; everything before it is context.
+    pub reply_from: usize,
+}
+
+/// The conversation she was served and the reply to learn. The engine renders it with her chat template. Assistant
+/// messages marked `"train": false` are context; the last assistant message is the reply.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Told {
     pub messages: Vec<serde_json::Value>,
     /// The tools she was offered, as served (none for a conversation without tools).
     pub tools: Option<serde_json::Value>,
@@ -202,11 +211,16 @@ pub struct Lesson {
 /// What the engine says on [`LEARNING_SAID`], in the order it happened to each seat. The stream is
 /// bounded by what the trainer told: the engine says one state per Measure, Load, Seat and Release, one outcome
 /// per Learn and one per Checkpoint, and nothing on its own, so the trainer that tells at its own
-/// cadence also sets how much can wait in it. A Generation answers the Checkpoints of its seat in
-/// the order they were told.
+/// cadence also sets how much can wait in it. A Learn whose reply began says what its walk cost just before its
+/// outcome; a Load, a Seat and a Checkpoint say what they cost just after theirs. A Generation answers the
+/// Checkpoints of its seat in the order they were told.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Said {
     Seat { seat: SeatId, state: SeatState },
+    /// What the walk of `step`'s reply cost the Core, said before its outcome.
+    Walked { seat: SeatId, step: StepId, walked: Walked },
+    /// The engine thread's time on one Load, Seat or Checkpoint of the seat, its wait to be worked not in it.
+    Worked { seat: SeatId, work: SeatWork, took: std::time::Duration },
     Step { seat: SeatId, step: StepId, outcome: StepOutcome },
     Generation { seat: SeatId, outcome: GenerationOutcome },
 }
@@ -214,20 +228,20 @@ pub enum Said {
 /// Where a seat stands.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SeatState {
+    /// Told before any turn of hers on this Core: unmeasured and holding nothing until her first turn is admitted, when
+    /// Measured (or Refused) follows. Said once, so the trainer holds no memory for a seat that waits on her.
+    AwaitsHerTurn,
     /// Measured: lease `weights`, then tell Load. Nothing is allocated yet.
     Measured { weights: Vec<MemoryRow> },
-    /// Loaded (its weights held) and measured: lease `optimizer` and `workspace`, then tell Seat.
-    /// `workspace` is sized for a reply of up to `reply_rows` tokens in a lesson of `lesson_rows`
-    /// (within the Load's fit); a longer reply is [`StepOutcome::TooLong`], and every Learn carries
-    /// `lesson_rows` as its `within`.
+    /// Loaded (its weights held) and priced for the largest tile within the Load's fit: lease the price's
+    /// optimizer and workspace, then tell Seat. A reply longer than the seat was measured for is
+    /// [`StepOutcome::TooLong`], and every Learn carries `lesson_rows` as its `within`.
     Loaded {
-        optimizer: Vec<MemoryRow>,
-        workspace: Vec<MemoryRow>,
-        /// The tile measured within the fit: the reply rows one tile learns at once.
-        reply_rows: std::num::NonZeroU32,
+        price: Price<MemoryRow>,
+        /// What a tile's workspace takes of the device from one row to the widest the engine runs: what an elastic
+        /// workspace is declared from, and each lesson's tile sized by.
+        workspace: TileLine,
         lesson_rows: std::num::NonZeroU32,
-        /// Her whole reply: the most rows a tile can usefully learn at once, what an elastic workspace wants at most.
-        reply: std::num::NonZeroU32,
     },
     /// Retained: lessons may be learned into it.
     Seated { optimizer: OptimizerStart },
@@ -261,6 +275,29 @@ pub enum OptimizerStart {
     Cold,
 }
 
+/// The work of a seat apart from its lessons, whose cost the engine says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeatWork {
+    Load,
+    Seat,
+    Checkpoint,
+}
+
+/// What a lesson's walk cost: its units, the Core visits they ran in, and their own time on the Core as the engine
+/// measured each. Neither the time the walk was open between visits, while turns were served, nor the time its
+/// visits spent binding its stream back (`moving`) is in `compute`: a seat's tenure is its compute, never the wall
+/// time its lesson spanned or what the node's swaps cost (Cormac, card d9dc6a8b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Walked {
+    pub units: u32,
+    pub visits: u32,
+    /// The steps turns took while it was open: what leaving the Core between its units gave them.
+    pub beside: u32,
+    pub compute: std::time::Duration,
+    /// Its visits' time apart from its units: binding its stream back.
+    pub moving: std::time::Duration,
+}
+
 /// What one step did to the seat's shadow.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StepOutcome {
@@ -270,8 +307,8 @@ pub enum StepOutcome {
     Unchanged,
     /// Native code marks the shadow's effects uncertain: it must not be kept or published.
     Uncertain { steps: u64 },
-    /// Longer than the seat was measured for: release it and measure again for `need` tokens.
-    TooLong { need: std::num::NonZeroU32 },
+    /// The reply or total exceeds the measured geometry. Reprice the still-pending lesson.
+    TooLong { need: LessonRows },
     /// Not learned; the shadow is as it was.
     Refused { why: Arc<str> },
 }

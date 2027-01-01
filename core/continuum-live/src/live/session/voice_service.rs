@@ -73,6 +73,10 @@ impl VoiceService {
         Ok(self.orchestrator.on_utterance(event))
     }
 
+    pub fn attendance(&self, activity: Uuid, viewer: Uuid, member: impl FnOnce() -> bool) -> Option<crate::media::openings::Attendance> {
+        self.orchestrator.attendance(activity, viewer, member)
+    }
+
     /// The AI persona viewers for a live call — who should SEE its video frames.
     /// Parses the `call_id` string (the airc session id) and returns the session's AI
     /// roster; empty for a malformed id or unknown session (a frame

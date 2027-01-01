@@ -201,8 +201,15 @@ pub(super) struct WholeWindows {
 }
 
 impl WholeWindows {
+    pub(super) fn verified_window(footprint: Option<&ModelFootprint>, trained: u32) -> u32 {
+        match footprint {
+            Some(fp) => trained.min(fp.context_window),
+            None => trained,
+        }
+    }
+
     pub(super) fn that_fit(footprint: Option<&ModelFootprint>, trained: u32, rooms: Rooms, host_cache_bytes: u64, roster: u32, cost: Option<&StreamCost>) -> Self {
-        let window = footprint.map_or(trained, |footprint| trained.min(footprint.context_window)); // map_or: no footprint read yet serves the trained window
+        let window = Self::verified_window(footprint, trained);
         let fits = |streams: u32| match (cost, footprint) {
             (Some(cost), Some(footprint)) if cost.holding == KvHolding::PerMind => {
                 cost.bytes_for(streams).is_some_and(|bytes| rooms.hold(footprint.weights_bytes.saturating_add(bytes), host_cache_bytes))
@@ -267,7 +274,7 @@ mod tests {
     // a room below them fits nothing, and a room the old second stream would have starved now fits.
     #[test]
     fn native_pool_charges_the_fixed_bytes_of_its_one_stream() {
-        use crate::inference::llama_server::StreamLayout;
+        use crate::inference::engine_control::StreamLayout;
         let fp = crate::inference::planning::serving_plan::footprint::footprint_from_parts("m", 20 * GB, 262_144, true, None).expect("test: a footprint");
         let layout = StreamLayout::PersonaScheduler;
         let sequences = layout.sequences(1);

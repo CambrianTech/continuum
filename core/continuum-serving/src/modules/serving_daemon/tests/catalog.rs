@@ -65,6 +65,7 @@ fn pulled_model_becomes_a_candidate_without_reboot() {
         ModelStatus {
             availability: Availability::NotDownloaded,
             verified: None,
+            projector: None,
         },
     );
 
@@ -128,6 +129,7 @@ async fn live_candidates_honors_the_suppress_set() {
         ModelStatus {
             availability: Availability::NotDownloaded,
             verified: None,
+            projector: None,
         },
     );
     assert!(
@@ -184,6 +186,7 @@ async fn ineligible_rows_never_join_the_autonomic_plan_but_pin_bypasses() {
         ModelStatus {
             availability: Availability::NotDownloaded,
             verified: None,
+            projector: None,
         },
     );
     assert!(

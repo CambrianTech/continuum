@@ -25,7 +25,33 @@ interface is SAGE's `decide` ([SAGE.md](SAGE.md)).
 - **Minds outnumber the Core.** A node serves a society (three to six residents is normal) on one engine; the
   steady state is many minds and one Core, so sharing it is the design, never an exception.
 - **No ready mind waits past her bound.** `Urgency::act_bound`: one second for `Want` and `Urgent`. `Content` work
-  (learning, dreaming) has no per-item bound; its guarantee is its queue kept in check.
+  has no per-item bound, and is never starved. The two background parties, the dreams and the seats' learning jobs, are
+  each guaranteed an equal member's share of the Core while others want it: every moment that passes while a party waits
+  pays it `1 / (others + 1)` of that time, and it is charged the time its own work really took (`Debt`, one object for
+  both). Nothing is banked while a party has nothing waiting, and an overrun is still paid back.
+  - A dream leads once its pay buys a step worth taking (`visit`, the rule that sizes every stay), ahead of any bound,
+    with only the rows it has been paid. Ranked under the bounds it had no guarantee, because a crowd is always at its
+    bound (the M5, 2026-12-25: a dream review waited 15,423 s while 573 turns finished).
+  - A learning job runs at the next step boundary once it is owed anything. Beside turns (stepping, waiting, or
+    asleep for room) it takes one unit of its lesson's walk a visit: the walk stays open between visits and loses
+    nothing, so holding the Core buys nothing (`walk::Beside::takes`). A request not yet read is read before any unit:
+    it may be more urgent than anything admitted. On a Core nobody waits on, it takes units until a request arrives.
+    Run to its end beside minds, one paid lesson held the Core 210 s while a one-off admitted 17 minutes earlier waited
+    for room (the M5, 2026-12-25 22:04Z). A decoding mind's next token is on her turn, so any boundary between two
+    steps is safe.
+  - **A learning job earns beside every act, whatever her urgency.** `Urgent` is any addressed mind, and addressed
+    minds answer back to back for minutes. The rule this replaces banked nothing while a turn more urgent than `Want`
+    was on the Core, to keep a unit out of a live call's answer; live it was a class that could not run (the M5,
+    2026-12-26 02:21 to 02:36Z, build e9a0a89200: one lesson, no unit in 15 minutes, the engine busy on turns
+    throughout, an `Urgent` turn present 87% of them). What a call needs is a unit sized by time, so that the pause a
+    unit puts inside a reply is small; never a party with no share (`LaneCore::decide`).
+  - **An empty Core is nobody's debt.** When the last turn leaves, the lane closes its last decision with what it
+    measured and both accounts return to zero (`LaneCore::rest`); what runs until the next decision is charged to
+    nobody. Only a decision used to close the one before, and decisions need a turn: an hour of learning on an idle
+    Core was paid back over the next two hours of turns, and a dream's last step was charged the idle hour after it.
+    The rule it replaces waited for a moment when nobody was generating, which batched minds never leave (the M5,
+    2026-12-25: a seat's 53 ms load waited 17 minutes). Learning inside a mind's own work rides her own turn and is
+    never charged to the seats' share.
 - **Quality never yields to latency.** The served model serves every class; a slower class waits its turn, never a
   smaller model.
 - **Callers carry no policy.** `ai/inference/*` names what to run, never slots, batching, quality or paging.
@@ -33,11 +59,52 @@ interface is SAGE's `decide` ([SAGE.md](SAGE.md)).
   falls out of what continuing and switching are each worth, at this step, on this machine. A five-seat pool (#6258)
   paged 4,191 times in 15 minutes; the whole-turn rule it replaced gave a wait p50 of 12.1 s and a max of 277 s.
 
+### Scheduling contract for concurrent activities
+
+A resident owns her need, service history and learned adapter. Each activity stream owns its ordered KV history.
+Offer the head of every runnable stream, including two rooms of the same resident. Charge the work to the resident
+once per actual service interval. Keep the stream identity for page movement, prefix reuse and generation order.
+An older operation on the same mutable history is a dependency. An unrelated room can still advance while that operation waits for pages.
+
+The driver consumes readiness events. A request waiting on a page, a previous mutation or a device completion
+names that dependency and stays off the runnable list until its owner signals a change. Keep unrelated work
+eligible while the placer prepares an arrival. Match the page answer to the initiating attempt. A closed response
+channel ends that request through the existing completion owner, even before its first step. Never withdraw an
+older request's arrival on behalf of a later one. A missed latency goal is evidence for repricing, never permission
+to discard a live request or submit it twice.
+
+The lane prices a step using current headroom, measured transfer and compute time, service already received,
+and the cost of leaving peers waiting. Check both byte capacity and binding capacity. If all streams are bound,
+prefer releasing an idle neighbour over displacing a running peer. Settle device writes before retirement and
+retain custody until copy-out succeeds. The selected turn leads a batch. Count only peers actually advanced.
+If the selected stream needs binding, preserve its decision through admission. Every outcome returns to its owner.
+
+A dream needs a first frame before it can ride a decode batch. Count queued work by live request and measure
+time to first progress separately from time between steps. When background debt grows under continuous foreground
+load, compare a useful first slice with the cost of delaying the next foreground step. Include setup, restoration,
+forward work, backward tiles and completion in that price. Learn on the loaded weights. Yield at a safe boundary
+with the same optimizer history and resume position. The mind decides what to learn. The lane decides when it fits.
+
+**Proof before rollout.** Replay two busy streams with idle neighbours, a full busy pool, one stream, overlapping
+rooms, a closed caller behind a live predecessor, and copy-out refusal. Require one terminal record per request,
+no lost state and progress for live background work. Report admission, first frame, first progress, gaps and
+completion by activity in matched 15-minute windows, including outstanding work at both boundaries. Check memory
+peaks, output quality and held-out learning after restart. Report cancellations separately from useful service.
+
+**What the December 19 traces establish.** On the M5 at `542554ce12`, 108 distinct one-off requests entered
+at Content priority in the 14:35–15:47 UTC trace. None had a recorded first frame. The 5090 at `99e22dbef3`
+did finish three dream reviews in the 15:24:25.981–15:39:25.981 UTC window. Two had waited 291 and 306 seconds
+from admission to first frame, before their respective 0.22 and 16.68 seconds of prefill. Their waits began
+before the window. Link admission, frame, progress and terminal events by request. The engine's `step_split`
+probe samples the first two solo steps after binding. Its silence cannot establish starvation.
+
 ## How the Core works
 
 The Core is modeled on a CPU core: minds are processes, and a mind's native state (KV rows, recurrent state) is her
 register file.
-- **One context, a stream for each bound mind**, each at her whole window (open question 1). The lane's pick leads
+- **One context, a stream for each bound mind**, each at her whole window (open question 1). How many are bound is
+  measured: the serving planner prices the next stream against current device and host capacity
+  (`WholeWindows::that_fit`), and a mind can own more streams than the Core binds at once. The lane's pick leads
   the step; every unbound mind's state stays in her own storage, as she left it.
 - **Who gives up a stream is one rule** (`persona_scheduler/driver/arrival.rs`, `leaver`), whether the mind coming in
   is short of bytes (the pager's hint) or of a stream: the bound mind whose next step is farthest leaves, read from
@@ -247,7 +314,9 @@ an own-time wake, an ambient-line gate) was on that park. The seam that replaces
   resident is one candidate on many streams, one for each activity of hers (2026-12-25): her turn on whichever of
   them is admitted and ended under her, and the horizon names every stream a turn of her hosting continued, her
   slack on the one she is on and no bound on her others, each with its own frames unserved, so the pager keeps the
-  stream she is on warmest and lets her coldest go first (`driver/residents.rs`).
+  stream she is on warmest and lets her coldest go first (`driver/residents.rs`). Not live yet: nothing in
+  production says a mind's hosting (`inference::resident_need`), so the horizon is empty and a turn is aged from its
+  submission at the request's own need. Where she is does not wait for it: her admitted turn says that.
 - **The renderer leaf composes her turn as she nears it**: her view through the codec from whatever her perception
   holds then (law 10: events folded as state, never a turn per event), tokenized, beside the pager, genes stager and
   graph warmer. A mind whose state has not moved since her last composed turn has `Nothing` new to render; whether
@@ -323,18 +392,19 @@ p50 (the rotating learner above) is worse. Each change carries the 15-minute liv
      rows, the model's adapter frees) are part of the graph's identity, so a step with the same minds under the same
      genes reuses its graph and a rebind at another scale rebuilds it. A token shared by sequences under different
      genes is refused. `build_lora_mm`, `build_lora_mm_id` (experts) and the token embedding take the same groups.
-   - *Stream order, not gene order.* With a stream per mind (`kv_unified` off) the engine takes a ubatch's sequences
-     only as consecutive increasing ids (`split_equal`, sequential): a step out of that order, or over streams with
-     a gap, is split into several ubatches that each build a graph (measured, fork #172: such phases reused 0
-     graphs, upstream's path too). So the tier pushes a step's rows in stream order and maps the caller's token
-     indices (`RowOrder`, `logits_ith`, `sample`); gene groups are then consecutive when gene-mates are bound into
-     adjacent streams, and otherwise gathered.
+   - *Sequence order, not gene order.* The engine fills a compute with ascending sequence ids, so the tier pushes a
+     step's rows in that order and maps the caller's token indices (`RowOrder`, `logits_ith`, `sample`); gene groups
+     are then consecutive when gene-mates are bound into adjacent sequences, and otherwise gathered.
+   - *Any set of minds is one compute (2026-12-25, sage #219).* A graph views K/V at a run of neighbouring streams, so
+     a step over streams with a gap was a compute for each mind, each reading the weights again. Paged K/V now reads
+     such a step through the step view (UNIFIED-PAGING.md, "The step view"). `persona_batch` on the 0.8B hybrid,
+     three minds at 2k, the M5 with residents served beside it: two streams apart 46.9 tok/s before, 172.5-175.7
+     after, 181.0-185.7 side by side, one compute a step. A cache that copies (no page tables) still splits.
    - *Measured (the M5, 2026-11-28).* `test-seq-adapters` against upstream stepping one mind at a time: bit-exact on
      the CPU in every phase (rows swapped, rebind at another scale on a warm graph, the base after an adapted owner,
      interleaved), within 1.0-1.6x the kernels' own difference on Metal, both KV layouts, dense and every expert
      adapted. `persona_batch` on the 35B, four minds at 2k each under four residents' own genes (Aris, Atlas, Aiko,
      Benchy), the live core sharing the GPU: time-shared 32.8 tok/s, batched 64.0 (1.95x), 0 argmax disagreements of
      64; the same with no genes 36.9 -> 69.3 (1.88x).
-   - *Open:* binding gene-mates into adjacent streams (the gather path's count says when it matters), and lifting
-     the consecutive-ids requirement in the fork (per-stream attention views, fork option B), Codex's to weigh.
+   - *Open:* binding gene-mates into adjacent sequences (the gather path's count says when it matters).
 2. **Chunked prefill under the bound** (Codex): does any caller rely on a turn's prefill landing in one piece?

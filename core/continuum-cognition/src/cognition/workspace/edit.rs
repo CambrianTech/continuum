@@ -110,6 +110,8 @@ pub enum Decision {
 #[serde(rename_all = "kebab-case")]
 pub enum PassBy {
     Her,
+    /// The generation came back with nothing in it: no choice is read into that, hers or a gate's.
+    Empty,
     Gate { gate: Gate, marker: String },
 }
 
@@ -147,6 +149,7 @@ impl PassBy {
     pub fn decided_by(&self) -> &'static str {
         match self {
             PassBy::Her => "her",
+            PassBy::Empty => "empty",
             PassBy::Gate { gate, .. } => gate.name(),
         }
     }
@@ -154,7 +157,7 @@ impl PassBy {
     /// The gate that decided this pass; `None` when it was hers.
     pub fn gate(&self) -> Option<Gate> {
         match self {
-            PassBy::Her => None,
+            PassBy::Her | PassBy::Empty => None,
             PassBy::Gate { gate, .. } => Some(*gate),
         }
     }
@@ -162,8 +165,8 @@ impl PassBy {
 
 impl Decision {
     /// A bare pass with no stated reason — the anonymous silence a plain `PASS`
-    /// token or an empty generation resolves to. Convenience so the common
-    /// construction stays terse and every reasoned pass is visibly the exception.
+    /// token resolves to. Convenience so the common construction stays terse and
+    /// every reasoned pass is visibly the exception.
     pub fn pass() -> Self {
         Decision::Pass { reason: None, by: PassBy::Her }
     }
@@ -571,6 +574,17 @@ impl Contribution {
         contribution
     }
 
+    /// An act refused because her genes could not be read: nothing was sent, bare or in another activity's genes, and she is
+    /// parked until they can be (her readiness's `with_genes`).
+    pub fn genes_unread_refused(why: crate::genome::composer::Unread) -> Self {
+        let cause = CapacityCause::Genes(why);
+        let mut contribution = Self::deliberation_fault(cause.to_string());
+        contribution.fault = None;
+        contribution.reasoning = "her genes could not be read".into();
+        contribution.capacity_refusal = Some(cause.into());
+        contribution
+    }
+
     /// An act refused because her required floors and measured output need do not fit her window
     /// ([`IrreducibleShortfall`]): parked like any capacity refusal, its cause typed.
     pub fn output_room_refused(short: IrreducibleShortfall) -> Self {
@@ -712,6 +726,8 @@ pub struct BurstTurn {
     /// what her read receipt advances to once a sent prompt rendered it. `None` for opaque,
     /// eval and perception turns.
     pub source: Option<TurnSource>,
+    /// Independent of the room transcript. Neither a speaker nor a read cursor.
+    pub(crate) notice: Option<uuid::Uuid>,
 }
 
 /// The room event a turn came from.
@@ -742,6 +758,7 @@ impl BurstTurn {
             content: content.into(),
             occurred_at_ms,
             voice: TurnVoice::Speech,
+            notice: None,
             source: None,
         }
     }
@@ -759,8 +776,14 @@ impl BurstTurn {
             content: content.into(),
             occurred_at_ms: None,
             voice: TurnVoice::Speech,
+            notice: None,
             source: None,
         }
+    }
+
+    /// A SAGE event keeps its identity even when the visible text is unchanged.
+    pub(super) fn noticed(id: uuid::Uuid, content: impl Into<String>) -> Self {
+        Self { notice: Some(id), ..Self::perception(content) }
     }
 
     /// A PERCEPTION FACT — the system's own words to her, not anybody's speech.
@@ -807,6 +830,7 @@ impl BurstTurn {
 /// stimulus → a single opaque turn rendered verbatim).
 #[derive(Debug, Clone)]
 pub struct Burst {
+    pub(super) camera: Option<CameraStimulus>,
     /// Room messages perceived while this turn was already underway. Shared with
     /// the conversation's retained attention queue; never replace this burst's
     /// task, room, or causal root. This is the existing chat projection, not a

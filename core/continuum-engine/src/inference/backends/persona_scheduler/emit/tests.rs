@@ -83,7 +83,6 @@ fn a_loop_is_reported_at_its_own_period_as_its_copies_double() {
     let lines = reported(&mut repeats, cycle.iter().copied().cycle().take(5 * 17));
     assert_eq!(lines, vec![(5, 3), (5, 5), (5, 9), (5, 17)]);
     assert_eq!(repeats.longest(), Some(Cycle { period: 5, run: 5 * 16 }));
-    assert_eq!(repeats.last(5), vec![11, 12, 13, 14, 15], "one copy of the cycle, oldest first");
 }
 
 // what this catches: an answer that never repeats read as a loop. Distinct tokens report nothing

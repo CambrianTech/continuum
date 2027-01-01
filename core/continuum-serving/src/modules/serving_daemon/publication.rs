@@ -22,19 +22,21 @@ pub struct VerifiedServingCapture {
 
 pub(super) fn verified_capture(
     server: &dyn LlamaServerControl,
+    process: Option<&dyn crate::inference::llama_server::ProcessOwner>,
     snapshot: &ServingSnapshot,
     intent_revision: u64,
 ) -> Option<VerifiedServingCapture> {
     if !snapshot.ready || server.paging_recovery_required() {
         return None;
     }
-    let launch = server.owned_serving_target()?;
+    let process = process?; // only a process this core launched has launch evidence to verify
+    let launch = process.owned_serving_target()?;
     if snapshot.active_model.as_deref() != Some(launch.target.model.id.as_str())
         || snapshot.adapters != launch.target.adapter_paths()
         || (snapshot.served_context_window, snapshot.lanes)
             != sequence_share(launch.observed.pool_tokens, launch.observed.lanes, launch.target.model.context_window)
         || snapshot.host_prompt_cache_mib != launch.launched_host_prompt_cache_mib
-        || server.owned_engine()? != launch.identity
+        || process.owned_engine()? != launch.identity
     {
         return None;
     }
@@ -131,6 +133,7 @@ pub(super) fn snapshot_from_outcome(
                 // `vision` value projects all three fields, so readiness and
                 // the routing address can never disagree. The observe path
                 // gates on THIS, never on a row's declaration alone.
+                native_projection_incarnation: None,
                 vision_ready: vision.is_some(),
                 vision_base_url: vision.as_ref().map(|v| v.base_url.clone()),
                 vision_sidecar_window: vision.as_ref().and_then(|v| v.sight.sidecar_window()).map(std::num::NonZeroU32::get),
@@ -190,6 +193,21 @@ impl ServingDaemonModule {
         }
     }
 
+    /// Say on the snapshot what the engine says of its projector: one can come to it while it serves.
+    pub(super) fn publish_sight(&self) {
+        let sees = self.server.native_projection().map(|incarnation| incarnation.get());
+        let came = self.serving_tx.send_if_modified(|snapshot| {
+            let new = snapshot.ready && sees.is_some() && snapshot.native_projection_incarnation != sees;
+            if new {
+                snapshot.native_projection_incarnation = sees;
+            }
+            new
+        });
+        if came {
+            Self::emit_serving(self.bus.get(), &self.serving_tx.borrow());
+        }
+    }
+
     /// Subscribe to the published serving plan. Consumers (scheduler, spawner)
     /// hold the receiver and react to plan changes — the ebb/flow seam.
     pub fn subscribe(&self) -> watch::Receiver<Option<ServingPlan>> {
@@ -208,16 +226,23 @@ impl ServingDaemonModule {
         }
         let current = verified_capture(
             self.server.as_ref(),
+            self.process.as_deref(),
             &self.serving_tx.borrow(),
             capture.intent_revision,
         )?;
         (current.launch.identity == capture.launch.identity).then_some(capture)
     }
 
+    /// The child this daemon's engine runs in, when a process this core launched serves it.
+    pub(super) fn owned_engine(&self) -> Option<crate::inference::llama_server::OwnedEngineIdentity> {
+        self.process.as_ref().and_then(|process| process.owned_engine())
+    }
+
     pub(super) fn acknowledge_verified_target(&self, live: &ServingSnapshot, intent_revision: u64) {
         if self.intent.snapshot().revision == intent_revision {
             let _ = self.verified_target.send_replace(verified_capture(
                 self.server.as_ref(),
+                self.process.as_deref(),
                 live,
                 intent_revision,
             ));
@@ -234,8 +259,7 @@ impl ServingDaemonModule {
         loading: Option<&str>,
     ) {
         let mut snapshot = serving.borrow().clone();
-        snapshot.ready = false;
-        snapshot.ready_verified_at_ms = None;
+        snapshot.withdraw_readiness();
         snapshot.loading_model = loading.map(str::to_string);
         snapshot.degraded_reason = Some("serving lifecycle transition admitted".into());
         let _ = verified.send_replace(None);

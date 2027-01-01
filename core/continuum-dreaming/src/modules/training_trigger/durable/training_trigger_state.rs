@@ -54,12 +54,28 @@ impl TrainingTriggerState {
         T: Send + 'static,
         Fut: std::future::Future<Output = T> + Send + 'static,
     {
+        self.begin_operation(kind, persona, operation)?.await.map_err(|_| OperationRefused::Lost)
+    }
+
+    /// Admit `operation` as [`Self::run_operation`] does and leave it running: its answer comes on the receiver, and one
+    /// nobody waits for still ends under its owner.
+    pub(crate) fn begin_operation<T, Fut>(self: &Arc<Self>, kind: super::super::OwnedKind, persona: Option<Uuid>, operation: Fut) -> Result<tokio::sync::oneshot::Receiver<T>, OperationRefused>
+    where
+        T: Send + 'static,
+        Fut: std::future::Future<Output = T> + Send + 'static,
+    {
         let (send, receive) = tokio::sync::oneshot::channel();
         {
             let mut operations = self.operations.lock();
             // under the lock shutdown drains: admitted before it, or refused. Readiness is the caller's:
             // the recovery pass runs before it to retry an interrupted schema setup.
-            if self.stopping.load(Ordering::Acquire) {
+            // What the engine answers is still heard while its seats save (`closed` ends that): refused, a stop's
+            // checkpoint was written and never committed (card 7b8ab14c).
+            let refused = match kind {
+                super::super::OwnedKind::Settle => self.closed.load(Ordering::Acquire),
+                _ => self.stopping.load(Ordering::Acquire),
+            };
+            if refused {
                 return Err(OperationRefused::ShuttingDown);
             }
             while let Some(joined) = operations.try_join_next() {
@@ -77,7 +93,7 @@ impl TrainingTriggerState {
                 cancel.push(handle);
             }
         }
-        receive.await.map_err(|_| OperationRefused::Lost)
+        Ok(receive)
     }
 
     /// Admit no new owned operation, and count the ones still running.
@@ -98,11 +114,17 @@ impl TrainingTriggerState {
     /// Stop: the operations are joined (drain, before the save checkpoints the seats, so what an in-flight step
     /// learned is in the checkpoint), then every seat is let go. Idempotent: a second call joins an empty set.
     pub(crate) async fn drain_operations(&self) -> Result<(), String> {
+        self.closed.store(true, Ordering::Release);
         let failure = self.join_operations().await.err();
         // nothing learns now: leave no seat held
         let released = super::super::shutdown_step("shutdown.let_go_seats", async { self.let_go_seats() }).await;
         continuum_base::probe!(class = "training.on_engine.stopped", released = released as u64, "the trigger stopped: every seat on the node engine was let go");
         failure.map_or(Ok(()), Err)
+    }
+
+    /// Whether the trainer is stopping: its seats save what they learned and are told no further lesson.
+    pub(crate) fn is_stopping(&self) -> bool {
+        self.stopping.load(Ordering::Acquire)
     }
 
     /// Admit nothing new, abort what would run again, and wait for every operation still running. The count left
@@ -203,7 +225,13 @@ impl TrainingTriggerState {
         if self.stopping.load(Ordering::Acquire) {
             return Err("training-trigger is shutting down".into());
         }
+        // Either the trainer or its journal can arrive first. The second
+        // publishes the recovered sequence under the same lock as install_out.
+        let mut out = self.out.lock();
         self.ready.store(true, Ordering::Release);
+        if let Some(out) = out.as_mut() {
+            out.arrived(self.next_sequence.load(Ordering::Relaxed));
+        }
         Ok(())
     }
 
@@ -314,11 +342,13 @@ impl TrainingTriggerState {
         })
     }
 
-    /// Take the trainer's arrivals output and say the current sequence at once: the trainer's first
-    /// wake recovers whatever was already waiting.
+    /// Publish only a recovered sequence. A trainer installed first is woken by journal recovery.
     pub(crate) fn install_out(&self, mut out: super::super::trainer::TrainerOut) {
-        out.arrived(self.next_sequence.load(Ordering::Relaxed));
-        *self.out.lock() = Some(out);
+        let mut slot = self.out.lock();
+        if self.ready.load(Ordering::Acquire) {
+            out.arrived(self.next_sequence.load(Ordering::Relaxed));
+        }
+        *slot = Some(out);
     }
 
     /// Say something on the trainer's bus; nothing is said before a trainer is installed.
@@ -350,17 +380,30 @@ impl TrainingTriggerState {
         }
     }
 
+    fn trials(&self) -> Option<crate::genome::gene_trial::GeneTrials> {
+        #[cfg(not(test))]
+        return crate::genome::gene_trial::GeneTrials::default_store();
+        #[cfg(test)]
+        return Some(crate::genome::gene_trial::GeneTrials::at(self.test_trials.path()));
+    }
+
+    /// How long until the first of the genes now settling stops holding its bucket; `None` when none holds one. An
+    /// unreadable file has no end to wait for: the pass that decides a bucket says so, and holds it.
+    pub(crate) fn first_settled_in(&self) -> Option<std::time::Duration> {
+        let now_ms = continuum_base::time::EpochMs::now().millis();
+        let all = self.trials()?.load().ok()?;
+        let opened = all.iter().filter(|trial| trial.is_settling(now_ms)).map(|trial| trial.opened_at_ms).min()?; // the first to end
+        let held_ms = now_ms.saturating_sub(opened);
+        Some(std::time::Duration::from_millis(crate::genome::gene_trial::SETTLE_WINDOW_MS.saturating_sub(held_ms)))
+    }
+
     /// The gene of hers that just landed for this bucket's `(persona, trait, base)` and is
     /// still settling (its id). The trial file is one small JSON read, bounded by the genes
     /// ever trialled. Past its settling window a gene holds nothing (`is_settling`); it
     /// stays in her head regardless. An UNREADABLE file holds the bucket, loudly: nothing
     /// dispatches beside a gene nobody can see (Cormac on #4794, point 5).
     pub(super) fn trial_open_for(&self, key: &BucketKey) -> Result<Option<Uuid>, ()> {
-        #[cfg(not(test))]
-        let trials = crate::genome::gene_trial::GeneTrials::default_store();
-        #[cfg(test)]
-        let trials = Some(crate::genome::gene_trial::GeneTrials::at(self.test_trials.path()));
-        let Some(trials) = trials else {
+        let Some(trials) = self.trials() else {
             return Ok(None); // no home directory: no trial file can exist, nothing to hold
         };
         let all = match trials.load() {

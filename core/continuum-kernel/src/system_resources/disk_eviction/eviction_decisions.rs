@@ -76,6 +76,12 @@ pub(super) const DEFERRED: &[(&str, &str)] = &[
              only one process (live KV, a seat's optimizer block) is under live/<instance>, reclaimed with \
              an instance whose lease no running core holds",
         ),
+        // Hers, sealed, and the only copy of a lesson not learned yet, so no age- or size-based pool takes one.
+        (
+            "lived",
+            "continuum-lived Book::let_go (card 8d7f91cf): a file goes when no lesson names it and its stream has a \
+             newer whole prompt; never by age, size or pressure",
+        ),
         // Registered by card 75dd8bfe. Each writer now bounds its own files per persona
         // (prompt captures: two 64 MiB segments; workspace traces: 2 x MAX_LOG_BYTES), but
         // the class total scales with persona count, so the broker needs an owner it can
@@ -278,15 +284,12 @@ pub(super) const DEFERRED: &[(&str, &str)] = &[
             "training-demand",
             "bounded by one file per persona with parked examples",
         ),
-        // The bridge's frame names. No pool takes from it: a name removed before the core maps it is a camera
-        // that never shows, and the bytes of a block in use belong to no name at all (it is removed at the
-        // answer). Its owner is the bridge's lease: each bridge names frames only in its own directory, and a
-        // bridge that is gone has its directory removed by the next one to start.
+        // A camera's files, made by the core. No pool takes from it: their bytes are claimed on the board while a reader or
+        // the bridge has them mapped, and their names go with the bridge's first frame.
         (
             "frame-blocks",
-            "livekit-bridge `Cameras::join` over `continuum_blocks::Instance`: a gone bridge's directory is \
-             removed by the next bridge to start; a running one holds only the names the core has not answered. \
-             Card 4a72b19d: Windows cannot remove a mapped file's name, so there a name lasts as long as its bridge",
+            "continuum-live `media::camera_files` over `continuum_blocks::Instance`: a name goes when the bridge first \
+             writes, and with its connection; what a dead core left is removed by the next one's first camera",
         ),
         (
             "training-rate",
@@ -301,5 +304,18 @@ pub(super) const DEFERRED: &[(&str, &str)] = &[
             "31ac055d: one fixed worktree path refreshed in place — a tip change removes the stale \
              tree before recreating it, so no accumulation exists and no sweep is owed; re-creatable \
              by construction if pressure ever clears this class",
+        ),
+        // Loose top-level files at the continuum home root (2026-11-14 inventory, card 12ad2a0a):
+        // hand-made `config.env.bak-*` backups and stale `last*.jsonl` captures — twelve and ten at
+        // the M5's root. No writer in this repo produces these shapes (git grep on canary finds none),
+        // so there is no event to evict by; a backup may hold config an operator edited by hand, which
+        // is why nothing here is blind-deleted. The `root-strays` reporter row (disk_reporters::standard)
+        // names them with their bytes on every monitor poll; removal stays the operator's decision until
+        // a lifecycle owner exists. Not a TrackedDir — it weighs files AT a root, not a tree under one —
+        // so `the_runtime_stray_row_names_planted_files_and_carries_a_decision` pins this entry to the row.
+        (
+            "root-strays",
+            "12ad2a0a: hand-made home-root backups and stale captures; no writer exists to bound or \
+              evict by event, the reporter row names them each poll, removal is an operator's decision",
         ),
 ];

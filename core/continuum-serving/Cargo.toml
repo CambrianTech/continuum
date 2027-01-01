@@ -2,6 +2,7 @@
 name = "continuum-serving"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 publish = false
 
 [[bin]]
@@ -33,7 +34,6 @@ tracing.workspace = true
 ts-rs.workspace = true
 parking_lot.workspace = true
 futures = { workspace = true }
-num_cpus = { workspace = true }
 reqwest = { workspace = true, features = ["json"] }
 tempfile = { workspace = true, optional = true }
 

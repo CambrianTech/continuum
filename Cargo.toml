@@ -40,9 +40,9 @@ members = [
     "core/livekit-protocol",
     "core/continuum-contest",
     "core/continuum-frame",
+    "core/continuum-frame-graph",
     "core/continuum-host",
     "core/continuum-fetch",
-    "core/continuum-frame-block",
     "core/continuum-orm-derive",
     "core/continuum-persona-engine",
     "core/continuum-positron",
@@ -52,7 +52,6 @@ members = [
     "core/continuum-tool-protocol",
     "core/expert-pager-policy",
     "core/jtag-mcp",
-    "core/llama",
     "tools/manifest-gen",
     "core/serving-replay",
     "core/source-hygiene",
@@ -69,21 +68,31 @@ members = [
     "core/continuum-sage",
     "core/continuum-blocks",
     "core/continuum-context",
+    "core/continuum-types",
     "core/continuum-pass",
+    "core/llama",
+    "core/continuum-frame-block",
+    "core/continuum-frame-exec",
     "core/livekit-bridge",
     "core/continuum-persona-llama",
 
+    # Below the kernel — cut 4 memory layer (card 8c8508cf): what this machine has.
+    "core/continuum-machine",
+
     # On the kernel, below the engine.
     "core/continuum-kernel",
+    "core/continuum-capability",
+    "core/continuum-model-registry",
+    "core/continuum-lived",
     "core/continuum-experience",
     "core/continuum-grounding",
     "core/continuum-process",
     "core/continuum-rooms",
 
     # On the engine, below the mind: serving's parts, the stores, her hands and senses.
+    "core/continuum-embedding",
     "core/continuum-engine",
     "core/continuum-capture",
-    "core/continuum-embedding",
     "core/continuum-engram",
     "core/continuum-genome",
     "core/continuum-hands",
@@ -110,6 +119,7 @@ members = [
 # What every crate inherits (`edition.workspace = true`).
 [workspace.package]
 edition = "2021"
+license = "MIT OR Apache-2.0" # LICENSE-MIT, LICENSE-APACHE at the root; every crate inherits it
 version = "0.1.0"
 authors = ["JTAG Team"]
 
@@ -122,7 +132,8 @@ continuum-airc-protocol = { path = "core/continuum-airc-protocol" }
 continuum-base = { path = "core/continuum-base" }
 continuum-bridge-protocol = { path = "core/livekit-protocol" }
 continuum-contest = { path = "core/continuum-contest" }
-continuum-frame = { path = "core/continuum-frame" }
+continuum-frame = { path = "core/continuum-frame", version = "0.1.0" }
+frame-graph = { package = "continuum-frame-graph", path = "core/continuum-frame-graph" }
 continuum-frame-block = { path = "core/continuum-frame-block" }
 continuum-host = { path = "core/continuum-host" }
 continuum-fetch = { path = "core/continuum-fetch" }
@@ -147,11 +158,15 @@ tool-working-set = { path = "core/tool-working-set" }
 continuum-sage = { path = "core/continuum-sage" }
 continuum-blocks = { path = "core/continuum-blocks" }
 continuum-context = { path = "core/continuum-context" }
+continuum-types = { path = "core/continuum-types" }
 continuum-pass = { path = "core/continuum-pass" }
 continuum-persona-llama = { path = "core/continuum-persona-llama" }
 
 # On the kernel, below the engine.
+continuum-machine = { path = "core/continuum-machine" }
 continuum-kernel = { path = "core/continuum-kernel" }
+continuum-capability = { path = "core/continuum-capability" }
+continuum-model-registry = { path = "core/continuum-model-registry" }
 continuum-experience = { path = "core/continuum-experience" }
 continuum-grounding = { path = "core/continuum-grounding" }
 continuum-process = { path = "core/continuum-process" }
@@ -188,26 +203,27 @@ continuum-serving = { path = "core/continuum-serving" }
 # never from the node's installed airc CLI. Bump every line together; the reason for a bump is its commit
 # message (`git log -L '/^airc-lib = /,+1:Cargo.toml'`), never a note here. tools/scripts/check-airc-pin-fresh.sh
 # (CI: airc-pin-freshness.yml) refuses a pin that has fallen behind airc's canary.
-airc-core = { git = "https://github.com/CambrianTech/airc", rev = "52941c83da5395b440accbaafb8c3ebb54ee61f6" }
-airc-blobs = { git = "https://github.com/CambrianTech/airc", rev = "52941c83da5395b440accbaafb8c3ebb54ee61f6" }
-airc-protocol = { git = "https://github.com/CambrianTech/airc", rev = "52941c83da5395b440accbaafb8c3ebb54ee61f6" }
-airc-ipc = { git = "https://github.com/CambrianTech/airc", rev = "52941c83da5395b440accbaafb8c3ebb54ee61f6" }
-airc-bus = { git = "https://github.com/CambrianTech/airc", rev = "52941c83da5395b440accbaafb8c3ebb54ee61f6" }
-airc-lib = { git = "https://github.com/CambrianTech/airc", rev = "52941c83da5395b440accbaafb8c3ebb54ee61f6" }
-airc-identity = { git = "https://github.com/CambrianTech/airc", rev = "52941c83da5395b440accbaafb8c3ebb54ee61f6" }
+airc-core = { git = "https://github.com/CambrianTech/airc", rev = "b264f60fa6cfb4f8c864c9e7c2457f30aa2b1447" }
+airc-blobs = { git = "https://github.com/CambrianTech/airc", rev = "b264f60fa6cfb4f8c864c9e7c2457f30aa2b1447" }
+airc-protocol = { git = "https://github.com/CambrianTech/airc", rev = "b264f60fa6cfb4f8c864c9e7c2457f30aa2b1447" }
+airc-ipc = { git = "https://github.com/CambrianTech/airc", rev = "b264f60fa6cfb4f8c864c9e7c2457f30aa2b1447" }
+airc-bus = { git = "https://github.com/CambrianTech/airc", rev = "b264f60fa6cfb4f8c864c9e7c2457f30aa2b1447" }
+airc-lib = { git = "https://github.com/CambrianTech/airc", rev = "b264f60fa6cfb4f8c864c9e7c2457f30aa2b1447" }
+airc-identity = { git = "https://github.com/CambrianTech/airc", rev = "b264f60fa6cfb4f8c864c9e7c2457f30aa2b1447" }
 # The peer trust store's tier writes. Test fixtures only: TwoAircLoopback enrols its two peers at
 # `own_account`, the tier the command ingress contract requires.
-airc-trust = { git = "https://github.com/CambrianTech/airc", rev = "52941c83da5395b440accbaafb8c3ebb54ee61f6" }
+airc-trust = { git = "https://github.com/CambrianTech/airc", rev = "b264f60fa6cfb4f8c864c9e7c2457f30aa2b1447" }
 # The work-board domain (cards, lanes, PRs). `Airc::work_board` returns a `WorkBoardProjection` the positron
 # kanban projector maps to `KanbanViewState`. Only continuum-core depends on it; the neutral
 # continuum-positron contract crate mirrors these enums and must NOT depend on airc-work.
-airc-work = { git = "https://github.com/CambrianTech/airc", rev = "52941c83da5395b440accbaafb8c3ebb54ee61f6" }
+airc-work = { git = "https://github.com/CambrianTech/airc", rev = "b264f60fa6cfb4f8c864c9e7c2457f30aa2b1447" }
 
 # ── Every target, by purpose ────────────────────────────────────────────────────────────────────────────
 # Runtime and concurrency
 tokio = { version = "1", features = ["full"] }
 tokio-stream = "0.1"
 futures = "0.3"
+wgpu = { version = "27", default-features = false, features = ["std", "wgsl", "dx12", "metal", "vulkan"] }
 futures-util = "0.3"
 async-trait = "0.1"
 rayon = "1.11"
@@ -293,7 +309,7 @@ earshot = "0.1"
 regex = "1"
 similar = "2.6"
 scraper = "0.21"
-rustpython-parser = "0.4.0"
+rustpython-parser = { version = "0.4.0", default-features = false, features = ["location", "num-bigint"] } # num-bigint (MIT OR Apache-2.0), never the default malachite-bigint (LGPL-3.0-only)
 
 # Proc macros
 syn = { version = "2", features = ["extra-traits", "full"] }
@@ -312,6 +328,7 @@ sysinfo = "0.33"
 # macOS
 metal = "0.32" # 0.32 is the version wgpu-hal 27 (Bevy 0.18) uses, so their types are one
 objc = "0.2"   # the Metal calls the `metal` crate does not wrap
+block = "0.1"  # a Metal completion handler is a block; the version `metal` itself uses
 # Linux
 landlock = "0.4"
 # Windows
@@ -326,7 +343,7 @@ binaries = ["continuum-core"]
 # third-party dependencies change with it, and forwards it to every sibling it depends on that declares it.
 backends = ["metal", "cuda", "vulkan", "rocm", "directml", "openvino", "accelerate"]
 # Crates that exist on one OS ("By OS" above).
-macos = ["metal", "objc"]
+macos = ["metal", "objc", "block"]
 linux = ["landlock"]
 windows = ["windows-sys", "same-file"]
 

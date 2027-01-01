@@ -73,6 +73,15 @@ pub const HEURISTIC_DEFAULT_MODEL: &str = "heuristic-echo-v1";
 /// The need each warmup was asked at, in order; its length is how many ran.
 pub type WarmupNeeds = std::sync::Arc<parking_lot::Mutex<Vec<continuum_sage::component::Urgency>>>;
 
+/// Which node a stand-in's requests run on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Lane {
+    #[default]
+    Here,
+    /// A peer's, as a mind placed off this node has.
+    Elsewhere,
+}
+
 /// The adapter struct itself. No mutable state, no clock access, no
 /// external resources — instances are cheap and interchangeable.
 ///
@@ -129,6 +138,8 @@ pub struct HeuristicInferenceAdapter {
     /// Whether the server it stands for takes `tail_tools` (our fork's gateway does, a stock
     /// server does not): the cognition tests choose which server her tool epochs run against.
     takes_tail_tools: bool,
+    /// Where it stands for: this node, or a peer.
+    lane: Lane,
 }
 
 impl HeuristicInferenceAdapter {
@@ -196,6 +207,12 @@ impl HeuristicInferenceAdapter {
     /// Stand for a server that takes `tail_tools` after the messages (our fork's gateway).
     pub fn with_tail_tools(mut self) -> Self {
         self.takes_tail_tools = true;
+        self
+    }
+
+    /// Stand for a lane on another node.
+    pub fn on_a_peer(mut self) -> Self {
+        self.lane = Lane::Elsewhere;
         self
     }
 
@@ -398,8 +415,8 @@ impl AIProviderAdapter for HeuristicInferenceAdapter {
         // HeuristicVisionAdapter / HeuristicEmbeddingAdapter would each add
         // its capability to this set.
         AdapterCapabilities {
-            // Local in the "no network, no GPU" sense.
-            is_local: true,
+            // Local in the "no network, no GPU" sense, unless it stands for a peer's lane.
+            is_local: self.lane == Lane::Here,
             // Effectively unlimited — we never reject by length.
             max_context_window: Some(u32::MAX),
             max_output_tokens: Some(4096),

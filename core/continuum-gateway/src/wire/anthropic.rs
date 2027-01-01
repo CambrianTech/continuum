@@ -198,7 +198,7 @@ fn part(block: &Value) -> Option<ContentPart> {
             let source = block.get("source")?;
             Some(ContentPart::Image { image: ImageInput {
                 url: source.get("url").and_then(Value::as_str).map(str::to_owned),
-                base64: source.get("data").and_then(Value::as_str).map(str::to_owned),
+                data: source.get("data").and_then(Value::as_str).map(Into::into),
                 mime_type: source.get("media_type").and_then(Value::as_str).map(str::to_owned),
             }})
         }

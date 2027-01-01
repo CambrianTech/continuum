@@ -13,7 +13,7 @@ const select = (...paths) => {
 // the leaves that depend on nothing in the workspace (the codec continuum-context, the flow
 // continuum-flow, the proving ground's types continuum-proving-types, selection's floor continuum-contest, a
 // frame's surface descriptors continuum-frame).
-const BELOW_KERNEL = ['continuum-frame', 'continuum-frame-block', 'continuum-base', 'continuum-host', 'continuum-blocks', 'continuum-pass', 'continuum-git', 'continuum-service', 'continuum-saved-state', 'continuum-context', 'continuum-flow', 'continuum-contest', 'continuum-proving-types', 'continuum-persona-engine', 'continuum-persona-llama', 'continuum-sage', 'step-replay', 'continuum-fetch'];
+const BELOW_KERNEL = ['continuum-frame', 'continuum-frame-graph', 'continuum-frame-block', 'continuum-frame-exec', 'continuum-base', 'continuum-host', 'continuum-blocks', 'continuum-pass', 'continuum-git', 'continuum-service', 'continuum-saved-state', 'continuum-context', 'continuum-flow', 'continuum-contest', 'continuum-proving-types', 'continuum-persona-engine', 'continuum-persona-llama', 'continuum-sage', 'step-replay', 'continuum-fetch', 'continuum-types', 'continuum-machine'];
 // continuum-fetch sits on continuum-host alone (durable::Partial keeps what it fetched).
 // continuum-sage is under the kernel (the kernel's disk relief is a SAGE component); step-replay reads captures
 // on continuum-base alone: neither depends on the kernel or the CLI lifecycle.
@@ -77,6 +77,12 @@ test('protected publication configuration, packages and unknown paths require ar
     assert.equal(publication([publisher, path], evidence()), true);
   }
   assert.equal(selectChecks([{ filename: 'docs/moved.md', previous_filename: 'core/lib.rs' }], evidence()).publication, true);
+});
+
+test('each side of the CUDA binding independently requires a binary build', () => {
+  for (const path of ['core/vendor/llama.cpp', 'core/llama/src/cuda_frame.rs']) {
+    assert.equal(publication([path], evidence()), true, path);
+  }
 });
 
 test('missing or malformed publication source cannot prove a skip', () => {
@@ -143,27 +149,32 @@ test('a crate-local change runs that crate and every crate that depends on it', 
   assert.deepEqual(scope(['core/continuum-mind/src/persona/unified.rs']), crates('continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core'));
   assert.deepEqual(scope(['core/continuum-core/src/modules/chat.rs']), crates('continuum-core'));
   assert.deepEqual(scope(['core/continuum-hands/src/lib.rs']), crates('continuum-hands', 'continuum-cognition', 'continuum-academy', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core'));
-  assert.deepEqual(scope(['core/continuum-live/src/lib.rs']), crates('continuum-live', 'continuum-perception', 'continuum-cognition', 'continuum-academy', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core'));
+  const aboveLive = ['continuum-live', 'continuum-perception', 'continuum-cognition', 'continuum-academy', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core'];
+  assert.deepEqual(scope(['core/continuum-live/src/lib.rs']), crates(...aboveLive));
   assert.deepEqual(scope(['core/continuum-perception/src/lib.rs']), crates('continuum-perception', 'continuum-cognition', 'continuum-academy', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core'));
   // capture's S5 replay frames lessons with genome's learn_messages (a dev-dependency), so capture and the crates on it run too.
-  assert.deepEqual(scope(['core/continuum-genome/src/lib.rs']), crates('continuum-genome', 'continuum-store', 'continuum-vitals', 'continuum-capture', 'continuum-cognition', 'continuum-academy', 'continuum-gateway', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core'));
-  assert.deepEqual(scope(['core/continuum-memory/src/lib.rs']), crates('continuum-memory', 'continuum-embedding', 'continuum-store', 'continuum-cognition', 'continuum-academy', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core'));
+  assert.deepEqual(scope(['core/continuum-genome/src/lib.rs']), crates('continuum-genome', 'continuum-vitals', 'continuum-capture', 'continuum-cognition', 'continuum-academy', 'continuum-gateway', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core'));
+  assert.deepEqual(scope(['core/continuum-memory/src/lib.rs']), crates('continuum-memory', 'continuum-cognition', 'continuum-academy', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core'));
   assert.deepEqual(scope(['core/continuum-experience/src/lib.rs']), crates('continuum-experience', 'continuum-rooms', 'continuum-vitals', 'continuum-capture', 'continuum-cognition', 'continuum-academy', 'continuum-gateway', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core'));
   assert.deepEqual(scope(['core/continuum-cognition/src/lib.rs']), crates('continuum-cognition', 'continuum-academy', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core'));
-  const belowMind = crates('continuum-engine', 'continuum-vitals', 'continuum-prompt', 'continuum-engram', 'continuum-capture', 'continuum-embedding', 'continuum-store', 'continuum-models', 'continuum-hands', 'continuum-live', 'continuum-perception', 'continuum-genome', 'continuum-memory', 'continuum-cognition', 'continuum-academy', 'continuum-sentinel', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core', 'continuum-gateway');
+  // The plan's executor (continuum-frame-exec) is a leaf on it: it runs too, and nothing below the kernel beside it.
+  assert.deepEqual(scope(['core/continuum-frame-graph/src/lib.rs']), crates('continuum-frame-graph', 'continuum-frame-exec', ...aboveLive));
+  const belowMind = crates('continuum-engine', 'continuum-vitals', 'continuum-prompt', 'continuum-capture', 'continuum-models', 'continuum-genome', 'continuum-cognition', 'continuum-academy', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core', 'continuum-gateway');
   assert.deepEqual(scope(['core/continuum-engine/src/lib.rs']), belowMind);
   // The floor crates (base, host, git) sit below the kernel: a kernel change runs everything above them.
-  // The persona engine sits under serving's engine now (persona_scheduler drives it): a change runs it,
-  // its llama tier, and everything the engine reaches.
-  assert.deepEqual(scope(['core/continuum-persona-engine/src/persona/unit.rs']), crates(...belowMind.crates, 'continuum-persona-engine', 'continuum-persona-llama'));
   const aboveFloor = TESTED_CRATES.filter(n => !BELOW_KERNEL.includes(n));
+  // A request names the activity its turn is of, so the shared types sit on the persona engine and the kernel on
+  // them: a change to it runs its llama tier, the types and everything above the kernel.
+  assert.deepEqual(scope(['core/continuum-persona-engine/src/persona/unit.rs']), crates(...aboveFloor, 'continuum-types', 'continuum-persona-engine', 'continuum-persona-llama'));
+  assert.deepEqual(scope(['core/continuum-types/src/ai/types.rs']), crates(...aboveFloor, 'continuum-types'));
   assert.deepEqual(scope(['core/continuum-kernel/src/lib.rs']), { crates: aboveFloor, cli: false });
   // A floor change runs the floor crate and every crate built on it.
-  assert.deepEqual(scope(['core/continuum-host/src/durable/mod.rs']), { crates: TESTED_CRATES.filter(n => !['continuum-frame', 'continuum-base', 'continuum-service', 'continuum-flow', 'continuum-contest', 'continuum-proving-types', 'continuum-persona-engine', 'continuum-sage', 'step-replay'].includes(n)), cli: true });
+  assert.deepEqual(scope(['core/continuum-host/src/durable/mod.rs']), { crates: TESTED_CRATES.filter(n => !['continuum-frame', 'continuum-frame-graph', 'continuum-base', 'continuum-service', 'continuum-flow', 'continuum-contest', 'continuum-proving-types', 'continuum-persona-engine', 'continuum-sage', 'step-replay'].includes(n)), cli: true });
   // continuum-git is used by hands (a citizen's git) and core (the deploy tree): both run, and every crate above hands.
   assert.deepEqual(scope(['core/continuum-git/src/index_lock.rs']), crates('continuum-git', 'continuum-hands', 'continuum-cognition', 'continuum-academy', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core'));
-  // Untested crates reach the tested ones through the graph: llama -> engine -> ...
-  assert.deepEqual(scope(['core/llama/src/lib.rs']), crates(...belowMind.crates, 'continuum-persona-llama'));
+  // Untested crates reach the tested ones through the graph: llama -> engine -> ...; the model registry is built
+  // on llama too (it measures resident weight bytes through its planner).
+  assert.deepEqual(scope(['core/llama/src/lib.rs']), crates(...belowMind.crates, 'continuum-persona-llama', 'continuum-model-registry'));
   assert.deepEqual(scope(['core/continuum-mind/src/a.rs', 'core/continuum-live/src/b.rs']), crates('continuum-live', 'continuum-perception', 'continuum-cognition', 'continuum-academy', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core'));
   // A crate's own manifest is that crate's change; a rename counts both ends.
   assert.deepEqual(scope(['core/continuum-hands/Cargo.toml']), crates('continuum-hands', 'continuum-cognition', 'continuum-academy', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core'));

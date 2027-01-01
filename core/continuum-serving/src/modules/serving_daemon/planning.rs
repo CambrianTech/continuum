@@ -143,13 +143,15 @@ impl ServingDaemonModule {
         // successor sampled `usable_gb=6`, downshifted to a 14B at MIN_SERVE_CTX, and reclaimed
         // the 27B 1.2s later — freeing 45 GB it could no longer use. An inherited lane is not an
         // external squeeze; it is a past form of ourself, and it is the incumbent.
+        use super::own_credit::PlanCredit;
+        let live = (self.inherited_lane)();
         let incumbent = incumbent_for_plan(
             self.plan_tx
                 .borrow()
                 .plan
                 .as_ref()
                 .map(|p| p.base_model.model_id.clone()),
-            (self.inherited_lane)().as_ref(),
+            live.as_ref(),
         );
         // Remembered geometry is a cache preference, never capacity or demand.
         // The current roster, knee and admission budget decide lanes and width.
@@ -162,38 +164,15 @@ impl ServingDaemonModule {
             .serving_demand()
             .with_sticky_window(seat_model.and_then(crate::inference::served_window_store::load_for));
         account_training_leases(&mut demand, leases);
-        // THE INCUMBENT'S OWN BYTES ARE CREDITED BACK EXACTLY ONCE. `budget` is the
-        // ledger's replace-myself budget: serving's own measured footprint added back,
-        // capped at the device. Once serving has REPORTED that footprint (steady state,
-        // and the inherited lane once its attribution lands), the budget is at rest and
-        // the plan must not credit again — twice planned 2 × 70,093 on a card whose fit
-        // was 2 × 47,098 and the re-home law relaunched the lane three times mid-solve
-        // chasing it (5090, 2026-09-17). Before that report exists (the first ticks of a
-        // boot over an inherited lane, #438) the ledger has nothing to add back, and the
-        // plan's own credit is the one that keeps the successor from fleeing its
-        // predecessor onto a smaller model. One credit, whichever layer holds the fact,
-        // and the fact is `credit`, read with the budget (`own_credit`): a bool read off the
-        // board at another moment is how the arm and the budget drifted apart.
-        let ledger_credited = matches!(credit, OwnCredit::Included { .. });
-        if let OwnCredit::ToApply = credit {
-            // The boot planner adds incumbent bytes after this snapshot. That
-            // enlarged budget no longer proves these leases were excluded.
+        // Cold replanning can see the previous plan before any weights exist.
+        // Preserve its model preference without inventing capacity or losing leases.
+        let source = PlanCredit::resolve(credit, incumbent.as_deref(), live.as_ref().map(|lane| lane.model.as_str()));
+        let ledger_credited = matches!(source, PlanCredit::Included);
+        if source == PlanCredit::Inherited {
+            // Only this arm enlarges the snapshot beyond what its leases prove.
             account_training_leases(&mut demand, &[]);
         }
-        // WHICH BRANCH PLANNED THIS, AND WHAT IT PLANNED FROM (card d0ba2342, 2026-09-21).
-        // These two arms differ by exactly ONE engine footprint: `at_rest` trusts that the
-        // ledger has already credited serving's own bytes back, `stable` credits them here.
-        // Taking the wrong one puts the budget off by a whole engine in one direction or the
-        // other — and the selector is a board attribution, so which arm ran is OBSERVABLE and
-        // was being inferred instead. Measured that night on the M5: the engine held a SETTLED
-        // 3 lanes at 78,592 while the plan said 1 (`bound_by=host-fit`, `demand_lanes=2`) with
-        // one lane of KV costing 2.4 GiB against 13.9 GiB available. Two confident explanations
-        // — the plan charging f16 while the engine served q8_0, and the weights being charged
-        // against a budget that already excluded the running engine — were both refuted by
-        // reading the guards that prevent them (#232's `apply_kv_quantization`, and the
-        // credit-back-exactly-once ledger above). Nobody could say which arm had run, because
-        // nothing said so. This says it.
-        let traced = super::own_credit::plan_by_credit(credit, &budget, candidates, incumbent.as_deref(), &demand);
+        let traced = super::own_credit::plan_by_credit(source, &budget, candidates, incumbent.as_deref(), &demand);
         // The chosen plan's training growth decision, reported by the change-gated
         // serving.plan probe below instead of by the planner on every call.
         let training_growth = traced.as_ref().and_then(|t| t.training_growth.clone());
@@ -210,13 +189,13 @@ impl ServingDaemonModule {
             // which arm ran, and what it produced. The budget is CONTEXT for reading that
             // decision, carried as fields, and a budget that drifts while the arm and the
             // plan hold steady is not a new fact about the planner.
-            static LAST_BRANCH: parking_lot::Mutex<Option<(bool, Option<(u32, u32)>)>> =
+            static LAST_BRANCH: parking_lot::Mutex<Option<(PlanCredit, Option<(u32, u32)>)>> =
                 parking_lot::Mutex::new(None);
-            let now = Some((ledger_credited, planned));
+            let now = Some((source, planned));
             if say_on_change(&mut *LAST_BRANCH.lock(), now).is_some() {
                 continuum_base::probe!(
                     target: "continuum_core::modules::serving_daemon", class = "serving.plan.branch",
-                    branch = credit.arm(),
+                    branch = source.arm(),
                     ledger_credited = ledger_credited,
                     credited_bytes = credited_bytes,
                     usable_bytes = budget.usable_bytes,

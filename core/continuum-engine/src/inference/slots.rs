@@ -45,8 +45,7 @@ mod state_sampler;
 use state_sampler::StateSampler;
 mod citizen_slots;
 pub use citizen_slots::*;
-mod page_key;
-pub use page_key::*;
+pub use continuum_types::ai::page_key::*;
 mod mind_gate;
 pub(crate) use mind_gate::MindTurn;
 #[cfg(any(test, feature = "test-fixtures"))]

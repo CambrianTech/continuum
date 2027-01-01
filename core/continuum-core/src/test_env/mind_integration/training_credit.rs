@@ -25,7 +25,7 @@ mod lived;
 mod refused_submit;
 mod reviewed_credit;
 mod settlement;
-mod staging;
+pub(super) mod staging;
 
 /// A real `DataModule` over a real SQLite adapter, reached through the SAME
 /// dispatch and authorization path production uses — a local persona must
@@ -35,7 +35,7 @@ mod staging;
 pub(super) fn shown<T: airc_core::shown_id::ShownKind>(
     id: Uuid,
 ) -> Result<airc_core::shown_id::Shown<T>, airc_core::shown_id::ShownIdError> {
-    airc_core::shown_id::Shown::try_from(id.to_string().as_str())
+    id.to_string().parse()
 }
 
 pub(super) fn data_runtime() -> Arc<CommandExecutor> {
@@ -191,7 +191,7 @@ pub(super) async fn captured(
     let sink: Arc<dyn crate::cognition::prompt_capture::PromptCaptureSink> =
         Arc::new(FramePromptCaptureSink::new(persona, continuum_capture::capture_writer::Delivery::inline(class)));
     let call = lived_call(&receipt);
-    let prompt = PromptCall {
+    let prompt = PromptCall { keep: continuum_engine::inference::lived::Keep::Whole,
         request_id: receipt.submitted_request_id,
         persona_id: persona,
         room_id: Uuid::new_v4(),

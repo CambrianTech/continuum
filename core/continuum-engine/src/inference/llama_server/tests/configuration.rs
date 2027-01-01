@@ -1,6 +1,7 @@
 //! Configuration regression fixtures.
 #![cfg(test)]
 use super::*;
+use crate::inference::engine_control::cold_expert_offload_ot;
 // what this catches: the slice-1 K3 -ot builder — the LAYER-granular buft-override that
 // physically pages MoE experts. Cold = (0..n_layers) minus hot; the value keys on the
 // real blk.N with `\.` anchors (so blk.3 never matches blk.31), covers all four stacked
@@ -162,6 +163,7 @@ async fn ready_predicate_requires_ready_and_a_model() {
         lanes: 0,
         host_prompt_cache_mib: 0,
         degraded_reason: None,
+        native_projection_incarnation: None,
         vision_ready: false,
         vision_base_url: None,
         vision_model: None,
@@ -183,6 +185,7 @@ async fn ready_predicate_requires_ready_and_a_model() {
         lanes: 0,
         host_prompt_cache_mib: 0,
         degraded_reason: None,
+        native_projection_incarnation: None,
         vision_ready: false,
         vision_base_url: None,
         vision_model: None,
@@ -204,6 +207,7 @@ async fn ready_predicate_requires_ready_and_a_model() {
         lanes: 0,
         host_prompt_cache_mib: 0,
         degraded_reason: None,
+        native_projection_incarnation: None,
         vision_ready: false,
         vision_base_url: None,
         vision_model: None,

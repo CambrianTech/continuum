@@ -95,6 +95,8 @@ impl LlmDeliberationFaculty {
             // (the M5, 2026-11-09; Joel: "If you cut off thoughts it totally ruins their mind").
             think: crate::ai::types::Think::ModelDefault,
             after: None,
+            // said where her request leaves, from her view as it stands then (`generate_for_workspace`)
+            privacy: crate::inference::kept_turns::Privacy::Private,
         };
         let Some(cap) = request.max_tokens.filter(|_| kind == TurnKind::Act) else {
             return (terms, None);

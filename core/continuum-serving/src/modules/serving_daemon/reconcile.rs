@@ -136,11 +136,7 @@ impl ServingDaemonModule {
         if self.server.paging_recovery_required() {
             let mut live = self.serving_tx.borrow().clone();
             if live.ready {
-                live.ready = false;
-                live.vision_ready = false;
-                live.vision_base_url = None;
-                live.vision_model = None;
-                live.vision_sidecar_window = None;
+                live.withdraw_readiness();
                 live.degraded_reason =
                     Some("KV paging completion unverified; replacing owned engine".into());
                 Self::emit_serving(self.bus.get(), &live);
@@ -220,7 +216,7 @@ impl ServingDaemonModule {
                 let live = self.serving_tx.borrow();
                 if live.active_model.is_none()
                     && live.loading_model.is_none()
-                    && self.server.owned_engine().is_none()
+                    && self.owned_engine().is_none()
                 {
                     return None;
                 }
@@ -263,7 +259,7 @@ impl ServingDaemonModule {
                             Self::emit_serving(bus.as_ref(), &snapshot);
                             let _ = serving_tx.send_replace(snapshot);
                         }
-                        Err(crate::inference::llama_server::LlamaServerError::Superseded) => {}
+                        Err(crate::inference::engine_control::LlamaServerError::Superseded) => {}
                         Err(e) => {
                             tracing::warn!(target: "continuum_core::modules::serving_daemon", error = %e, "empty-plan retirement failed")
                         }

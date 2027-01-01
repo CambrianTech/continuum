@@ -1,7 +1,7 @@
 //! Cargo and CMake must agree when a Windows native toolchain changes.
 use std::{env, fs, io, path::Path};
 
-const STAMP: &str = "msvc-toolchain.identity";
+pub const STAMP: &str = "msvc-toolchain.identity";
 
 /// The native producer's resolved runtime contract, not merely requested flags.
 /// Unknown/older cache schemas retain their outputs rather than guess custody.
@@ -98,6 +98,15 @@ fn owned_directory(root: &Path, name: &str) -> io::Result<Option<std::path::Path
         )));
     }
     Ok(Some(path))
+}
+
+/// Whether `out` holds what `identity` names, whole: the identity is written last.
+pub fn holds(out: &Path, identity: &str) -> io::Result<bool> {
+    match fs::read_to_string(out.join(STAMP)) {
+        Ok(previous) => Ok(previous == identity),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 pub fn prepare(out: &Path, identity: &str) -> io::Result<()> {

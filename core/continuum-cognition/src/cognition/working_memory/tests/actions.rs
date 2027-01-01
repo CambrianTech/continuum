@@ -88,7 +88,7 @@ async fn full_result_drops_out_after_the_persona_settles_but_a_new_act_reactivat
     );
 
     // The persona SETTLES → the full result drops out; the trail head remains.
-    wm.record_settlement("the workspace has a wordstats crate", None);
+    wm.answers("the workspace has a wordstats crate", None);
     assert!(
         wm.active_action_full().is_none(),
         "a settled result is no longer active"
@@ -115,6 +115,53 @@ async fn full_result_drops_out_after_the_persona_settles_but_a_new_act_reactivat
             .contains("Full result of your most recent action (#2; room unrecorded; operation unrecorded):"),
         "the new act's result is surfaced whole for its own what-next decision"
     );
+}
+
+// what this catches (card 1395a52a): what she had settled was not in her checkpoint, so every restart pinned her last
+// result as unanswered again (Delia, IntelMac, 2026-12-27: action #245 after five restarts, answered three times in the
+// same 1,643 characters). An act she had not settled is still waiting for her.
+#[test]
+fn a_restart_keeps_what_she_had_settled() -> Result<(), Box<dyn std::error::Error>> {
+    let restarted = |wm: &WorkingMemory| -> Result<WorkingMemory, serde_json::Error> {
+        let kept = serde_json::to_string(&wm.snapshot())?;
+        let woken = WorkingMemory::new(8);
+        woken.restore(serde_json::from_str(&kept)?);
+        Ok(woken)
+    };
+    let wm = WorkingMemory::new(8);
+    wm.record_receipt("work/get result\nthe card");
+    let woken = restarted(&wm)?;
+    assert!(woken.pinned_active_result_block().is_some(), "interrupted before she answered: still hers to answer");
+    woken.answers("the card is about a hang", None);
+    let woken = restarted(&woken)?;
+    assert!(woken.pinned_active_result_block().is_none(), "answered before the restart: not asked again");
+    woken.record_receipt("code/read result\nnew");
+    assert!(woken.pinned_active_result_block().is_some(), "her next act is active");
+    Ok(())
+}
+
+// what this catches (card 67ce6224): only words settled a result, so a mind who passed on it was shown it at the end of
+// every later prompt and after every restart (Eitan, IntelMac, 2026-12-28: 12,485 characters in four prompts of three
+// rooms, passed on twice). One her workspace hides was not shown, so a pass there settles nothing.
+#[test]
+fn a_result_she_passed_on_is_not_shown_again_even_after_a_restart() -> Result<(), Box<dyn std::error::Error>> {
+    let wm = WorkingMemory::new(8);
+    wm.set_scope(Some("/w/card".into()));
+    wm.record_receipt("work/get result\nthe card");
+    wm.set_scope(Some("/w/other".into()));
+    assert!(wm.pinned_active_result_block().is_none(), "hidden in another workspace");
+    assert!(wm.active_action_full().is_none(), "so no pass there can name it");
+    wm.set_scope(Some("/w/card".into()));
+    let trail = wm.recent();
+    let (shown, _) = wm.active_action_full().ok_or("her last act's result")?;
+    wm.settles(shown);
+    assert!(wm.pinned_active_result_block().is_none(), "shown, and passed on");
+    assert_eq!(wm.recent(), trail, "a pass writes nothing in her trail");
+    let woken = WorkingMemory::new(8);
+    woken.restore(serde_json::from_str(&serde_json::to_string(&wm.snapshot())?)?);
+    woken.set_scope(Some("/w/card".into()));
+    assert!(woken.pinned_active_result_block().is_none(), "nor after a restart");
+    Ok(())
 }
 
 // what this catches: the ASYNC feedback channel — a dispatched (background) command
@@ -241,11 +288,11 @@ fn record_settlement_marks_a_boundary_in_the_buffer() {
     scoped.retain_truncated_emission(room, 3000);
     assert_eq!(scoped.pending_emission_peak(room), 4000);
     assert_eq!(scoped.pending_emission_peak(other), 0);
-    scoped.record_settlement("another activity answered", Some(other));
+    scoped.answers("another activity answered", Some(other));
     assert_eq!(scoped.pending_emission_peak(room), 4000);
     scoped.set_scope(Some("root-b".into()));
     assert_eq!(scoped.pending_emission_peak(room), 0);
-    scoped.record_settlement("another workspace answered", Some(room));
+    scoped.answers("another workspace answered", Some(room));
     scoped.set_scope(Some("root-a".into()));
     assert_eq!(scoped.pending_emission_peak(room), 4000);
     let encoded = serde_json::to_vec(&scoped.snapshot()).unwrap();
@@ -253,7 +300,7 @@ fn record_settlement_marks_a_boundary_in_the_buffer() {
     restored.restore(serde_json::from_slice(&encoded).unwrap());
     restored.set_scope(Some("root-a".into()));
     assert_eq!(restored.pending_emission_peak(room), 4000, "restart retains the same concern evidence");
-    restored.record_settlement("authored answer", Some(room));
+    restored.answers("authored answer", Some(room));
     assert_eq!(restored.pending_emission_peak(room), 0, "existing settlement releases, not proof of task completion");
     scoped.clear();
     assert_eq!(scoped.pending_emission_peak(room), 0);
@@ -278,7 +325,7 @@ fn record_settlement_marks_a_boundary_in_the_buffer() {
     assert_eq!(smaller.pending_emission_peak(room), 0, "restore honors current WM capacity");
     let wm = WorkingMemory::new(4);
     wm.record_receipt("I ran commands/list({}) -> 100 commands");
-    wm.record_settlement("there are 100 commands", None);
+    wm.answers("there are 100 commands", None);
     let recent = wm.recent();
     assert_eq!(recent.len(), 2);
     assert!(
@@ -290,7 +337,7 @@ fn record_settlement_marks_a_boundary_in_the_buffer() {
         "carries the answer head as proprioception"
     );
     // A blank answer still marks the boundary (bare prefix, no fabricated text).
-    wm.record_settlement("   ", None);
+    wm.answers("   ", None);
     let recent = wm.recent();
     assert_eq!(recent.last().unwrap(), WM_SETTLEMENT_PREFIX);
 }

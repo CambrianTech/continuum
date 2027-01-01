@@ -10,6 +10,8 @@ use crate::genome::fine_tuning::types::{LoRAHyperparams, ScheduleParams, Trainin
 /// Where it sits and how far it was learned are its [`Counted`] columns.
 #[derive(Debug, Clone)]
 pub(crate) struct Arrival {
+    /// When the journal took it (ISO 8601, the row's own stamp).
+    pub(crate) accepted_at: String,
     pub(crate) persona_name: String,
     pub(crate) examples: Vec<TrainingExample>,
     pub(crate) lora: Option<LoRAHyperparams>,
@@ -37,6 +39,13 @@ pub(crate) enum JournalRead {
     Missing(Uuid),
     #[error("the training journal is not installed yet")]
     NotInstalled,
+}
+
+/// For the journal's callers whose own failure is still text: said once here, not at each of them.
+impl From<JournalRead> for String {
+    fn from(why: JournalRead) -> Self {
+        why.to_string()
+    }
 }
 
 /// The counting columns of a submission row, read without its payload (a projected query).
@@ -91,6 +100,7 @@ impl BucketColumns {
 /// Submission `row`'s payload, as the learner reads it.
 fn arrival_at(row: Submission) -> Arrival {
     Arrival {
+        accepted_at: row.base.created_at,
         persona_name: row.batch.persona_name,
         lora: row.batch.lora,
         schedule: row.batch.schedule,
@@ -185,23 +195,28 @@ impl DurableStore {
         Ok(examples)
     }
 
+    /// Submission `id`, whole.
+    pub(in crate::modules::training_trigger) async fn submission(&self, id: Uuid) -> Result<super::Submission, JournalRead> {
+        self.submissions.find_by_id(id).await?.ok_or(JournalRead::Missing(id))
+    }
+
     /// Submission `id` as the learner reads it, one row decoded: its next lesson and her policy are
     /// read from it, never from her whole history.
     pub(in crate::modules::training_trigger) async fn arrival_of(&self, id: Uuid) -> Result<Arrival, JournalRead> {
-        let row = self.submissions.find_by_id(id).await?.ok_or(JournalRead::Missing(id))?;
+        let row = self.submission(id).await?;
         Ok(arrival_at(row))
     }
 
     /// The examples submission `id` carries, pending or not: what a generation consumed from it.
     pub(in crate::modules::training_trigger) async fn submission_examples(&self, id: Uuid) -> Result<Vec<TrainingExample>, String> {
-        let row = self.submissions.find_by_id(id).await.map_err(|e| e.to_string())?.ok_or_else(|| format!("submission {id} is not in the journal"))?;
+        let row = self.submission(id).await?;
         Ok(row.batch.examples)
     }
 
     /// Record that submission `id` has its first `learned` examples learned; when that is all of
     /// them it leaves pending. Never moves backwards, and never past the examples it holds.
     pub(in crate::modules::training_trigger) async fn record_learned(&self, id: Uuid, learned: u32) -> Result<(), String> {
-        let mut row = self.submissions.find_by_id(id).await.map_err(|e| e.to_string())?.ok_or_else(|| format!("submission {id} is not in the journal"))?;
+        let mut row = self.submission(id).await?;
         let total = u32::try_from(row.batch.examples.len()).map_err(|_| format!("submission {id} holds more examples than a count can name"))?;
         if learned > total {
             return Err(format!("submission {id} holds {total} examples, not {learned}"));
@@ -257,6 +272,20 @@ pub(super) mod tests {
             carried_offset: 0,
         };
         (id, row)
+    }
+
+    // what this catches (card 1d43006d, the 5090 2026-12-25: 2.0-3.7 s to count one row between two lessons): a column a
+    // count reads that an index lacks. One missing sends every count back to the row, through its whole batch.
+    #[test]
+    fn a_count_reads_only_columns_its_indexes_hold() {
+        let schema = <Submission as crate::orm::OrmEntity>::collection_schema();
+        // what every query reads beside its projection (the store's own columns), and what a count filters on
+        let read: Vec<String> = CountColumns::names().into_iter().chain(["createdAt", "updatedAt", "version", "isPending"].map(String::from)).collect();
+        for name in ["idx_training_submission_bucket_counts", "idx_training_submission_pending_counts"] {
+            let index = schema.indexes.iter().find(|index| index.name == name).expect("test: declared");
+            let missing: Vec<&String> = read.iter().filter(|column| !index.fields.contains(*column)).collect();
+            assert!(missing.is_empty(), "{name} lacks {missing:?}");
+        }
     }
 
     // what this catches: the learned cursor moving backwards, past its examples, or leaving a row

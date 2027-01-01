@@ -15,7 +15,7 @@ use continuum_tool_protocol::GenerationEnd;
 use serde_json::{json, Value};
 
 use super::*;
-use crate::ai::types::{ChatMessage, ToolCall};
+use continuum_types::ai::types::{ChatMessage, ToolCall};
 use crate::inference::native_tool_calls;
 use crate::inference::request_body::{openai_tool_choice, openai_tools, wire_messages};
 use crate::inference::sse_stream::StreamToolAccum;
@@ -26,7 +26,7 @@ pub enum ChatTurnError {
     #[error(transparent)]
     Refused(#[from] llama::ChatRefusal),
     #[error(transparent)]
-    InvalidToolChoice(#[from] crate::ai::types::ToolChoiceError),
+    InvalidToolChoice(#[from] continuum_types::ai::types::ToolChoiceError),
     /// A continuation's render holds its stub turn's mark other than exactly once, so where her turn ends in it
     /// is unknown.
     #[error("the continuation's render holds its stub turn {found} times, not once")]
@@ -95,8 +95,12 @@ fn prefix_text(
 /// it into the turn's grammar (wrapped so it constrains her answer, never her thinking), exactly as
 /// llama-server did.
 pub(super) fn chat_request(request: &TextGenerationRequest, messages: &[ChatMessage]) -> Result<Value, ChatTurnError> {
+    request_with_wire(request, wire_messages(messages, request.system_prompt.as_deref(), false, false, LLAMACPP_PROVIDER_ID))
+}
+
+fn request_with_wire(request: &TextGenerationRequest, wire: Vec<Value>) -> Result<Value, ChatTurnError> {
     let mut body = json!({
-        "messages": wire_messages(messages, request.system_prompt.as_deref(), false, false, LLAMACPP_PROVIDER_ID),
+        "messages": wire,
         "add_generation_prompt": true,
     });
     if let Some(tools) = request.tools.as_deref().filter(|tools| !request.tools_disabled() && !tools.is_empty()) {
@@ -106,7 +110,7 @@ pub(super) fn chat_request(request: &TextGenerationRequest, messages: &[ChatMess
     if let Some(choice) = &request.tool_choice {
         body["tool_choice"] = openai_tool_choice(choice);
     }
-    if let Some(crate::ai::types::ResponseFormat::JsonSchema { json_schema }) = &request.response_format {
+    if let Some(continuum_types::ai::types::ResponseFormat::JsonSchema { json_schema }) = &request.response_format {
         body["json_schema"] = json_schema.schema.clone();
     }
     if let Some(tail) = request.tail_tools.as_deref().filter(|tools| !request.tools_disabled() && !tools.is_empty()) {
@@ -123,6 +127,41 @@ pub fn thinking_request(request: &TextGenerationRequest, thinking: bool) -> Resu
 
 /// [`thinking_request`] for `messages`, a part of hers read in place: a prompt rendered in pieces copied her whole
 /// conversation for every turn she had written (2026-12-17).
+pub(super) fn visual_request(request: &TextGenerationRequest, thinking: bool, message: usize) -> Result<(Value, Vec<u32>), ChatTurnError> {
+    let mut indices = Vec::new();
+    use crate::inference::request_body::{Served, Takes};
+    let (mut wire, _) = crate::inference::request_body::wire_with_origins(
+        &request.messages, request.system_prompt.as_deref(),
+        Served { vision: Takes::Told, audio: Takes::Told, provider: LLAMACPP_PROVIDER_ID, mark: None },
+        |source, index| if source == message { indices.push(index) },
+    );
+    // Pixels already belong to FrameInputs. A tool reply leaves the observation
+    // in a one-part array, but native chat tracks occurrences only on strings.
+    // Move just that text into the selected user slot. The renderer still has
+    // to prove the exact occurrence and bytes before we use any image offsets.
+    let mut selected = Vec::new();
+    for index in indices {
+        let row = &mut wire[index];
+        if row["role"] != "user" {
+            continue;
+        }
+        let content = &mut row["content"];
+        if let Value::Array(parts) = content {
+            if let [part] = parts.as_mut_slice() {
+                if part["type"] == "text" && part["text"].is_string() {
+                    *content = part["text"].take();
+                }
+            }
+        }
+        if let Ok(id) = u32::try_from(index) {
+            selected.push(id);
+        }
+    }
+    let mut body = request_with_wire(request, wire)?;
+    body["enable_thinking"] = json!(thinking);
+    Ok((body, selected))
+}
+
 pub(super) fn thinking_request_of(request: &TextGenerationRequest, messages: &[ChatMessage], thinking: bool) -> Result<Value, ChatTurnError> {
     let mut body = chat_request(request, messages)?;
     body["enable_thinking"] = json!(thinking);
@@ -156,6 +195,38 @@ pub(super) fn tail_of(prompt: &str) -> Result<&str, ChatTurnError> {
     }
 }
 
+/// Why a replay arm's lived prefix could not be laid ahead of its turn's tail.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum OntoUnlaid {
+    #[error(transparent)]
+    Turn(#[from] ChatTurnError),
+    #[error(transparent)]
+    Cut(#[from] crate::inference::onto::OntoRefused),
+    #[error("this model's vocabulary is not held: {0}")]
+    Vocabulary(crate::inference::backends::llamacpp::TurnBlockRefused),
+    #[error("the turn seam could not be read in this model's tokens: {0}")]
+    Tokens(String),
+}
+
+impl From<OntoUnlaid> for continuum_types::ai::inference_error::InferenceError {
+    fn from(refused: OntoUnlaid) -> Self {
+        Self::Protocol(refused.to_string()) // cold: a replay arm's refusal, once
+    }
+}
+
+/// What this template lays between a message and a turn of hers (the message's end, then the generation prompt): a
+/// continuation that holds no message renders exactly it. A replay arm cuts a turn of hers with the seam that opened it.
+pub(super) fn turn_seam(request: &TextGenerationRequest, thinking: bool, render: &dyn Fn(&Value) -> Result<llama::ChatRender, ChatTurnError>) -> Result<String, OntoUnlaid> {
+    let seam = render(&continuation_request(request, &[], thinking)?)?;
+    Ok(tail_of(seam.prompt())?.into())
+}
+
+/// A replay arm's prefix with its cuts (`inference::onto`), each cut turn opened by `seam` ([`turn_seam`]).
+pub(super) fn laid_onto(onto: &crate::inference::onto::Onto, seam: &str, backend: &crate::inference::backends::llamacpp::LlamaCppBackend) -> Result<Vec<i32>, OntoUnlaid> {
+    let model = backend.vocabulary().map_err(OntoUnlaid::Vocabulary)?.model;
+    Ok(onto.laid(&model.tokenize(seam, false, true).map_err(OntoUnlaid::Tokens)?)?)
+}
+
 /// What the model wrote, read by her render: the visible text, her reasoning, and her native calls.
 pub(super) struct ParsedTurn {
     pub(super) text: String,
@@ -172,9 +243,10 @@ pub(super) struct GeneratedTurn<'a> {
 }
 
 impl ParsedTurn {
-    /// A turn that kept no text and no call, told apart by its raw tail and the stop it ended on: a
-    /// stop string firing where her call began, the model ending inside its thinking, or a call the
-    /// parse dropped (Aiko, 20 turns from 15:36Z 2026-11-19, text 0, reasoning only).
+    /// A turn that kept no text and no call, told apart by counts and by which of the request's stops it ended on: a
+    /// stop string firing where her call began, the model ending inside its thinking, or a call the parse dropped
+    /// (20 turns from 15:36Z 2026-11-19, text 0, reasoning only). None of what was written is in it: those are her
+    /// words, in any room of hers (card dad81e4e).
     pub(super) fn probe_if_empty(&self, output: GeneratedTurn<'_>, request: &TextGenerationRequest) {
         let GeneratedTurn { written, tokens, end, stops } = output;
         if !self.text.is_empty() || self.tool_calls.as_ref().is_some_and(|calls| !calls.is_empty()) {
@@ -186,20 +258,16 @@ impl ParsedTurn {
             .map(|(name, _)| name)
             .filter(|name| !name.is_empty() && name.len() <= 128 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b)));
         let offered = marker.map(|name| request.offered_tools().any(|tool| tool.name == name));
-        let chars: Vec<char> = written.chars().collect();
-        let tail: String = chars[chars.len().saturating_sub(160)..].iter().collect();
         continuum_base::probe!(
             class = "inference.turn.wrote_nothing",
             persona = ?request.persona_id,
-            function_marker = ?marker,
             offered_on_request = ?offered,
             tokens = tokens as u64,
             end = ?end,
-            stop = ?stops.iter().find(|stop| written.ends_with(stop.as_str())),
+            stop_at = ?stops.iter().position(|stop| written.ends_with(stop.as_str())),
             reasoning_chars = ?self.reasoning.as_ref().map(|r| r.chars().count()),
-            written_chars = chars.len() as u64,
-            tail = %tail,
-            "a turn ended with no text and no call: the raw tail and the stop it ended on"
+            written_chars = written.chars().count() as u64,
+            "a turn ended with no text and no call: whether it named an offered tool, and which of its stops it ended on"
         );
     }
 }
@@ -230,7 +298,7 @@ pub(super) fn parse_turn(render: llama::ChatRender, said: llama::Said<'_>, end: 
 /// Whether her turn carries media (an image, audio, or a video the media path refuses): only then
 /// does it take the plain template's media path; every other turn renders through her chat render.
 pub(super) fn carries_media(request: &TextGenerationRequest) -> bool {
-    use crate::ai::types::ContentPart;
+    use continuum_types::ai::types::ContentPart;
     request.messages.iter().any(|message| match &message.content {
         MessageContent::Parts(parts) => parts
             .iter()
@@ -253,7 +321,7 @@ pub(super) fn finish_reason(end: GenerationEnd, called: bool) -> FinishReason {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::ai::types::ToolChoice;
+    use continuum_types::ai::types::ToolChoice;
 
     /// A turn recorded live: the request as cognition sent it, and what she wrote after its generation prompt.
     #[derive(serde::Deserialize)]
@@ -338,11 +406,11 @@ pub(super) mod tests {
             && call.input["file_path"] == "core/continuum-core/src/bin/continuum/graceful_stop/mod.rs"), "{calls:?}");
     }
 
-    fn spec(name: &str) -> crate::ai::types::NativeToolSpec {
-        crate::ai::types::NativeToolSpec {
+    fn spec(name: &str) -> continuum_types::ai::types::NativeToolSpec {
+        continuum_types::ai::types::NativeToolSpec {
             name: name.to_owned(),
             description: format!("{name} does one thing"),
-            input_schema: crate::ai::types::ToolInputSchema {
+            input_schema: continuum_types::ai::types::ToolInputSchema {
                 schema_type: "object".into(),
                 properties: json!({}),
                 required: None,
@@ -415,8 +483,8 @@ pub(super) mod tests {
     fn a_json_schema_reaches_her_template_whole() {
         let schema = json!({"type": "object", "properties": {"lesson": {"type": "string"}}, "required": ["lesson"]});
         let request = TextGenerationRequest {
-            response_format: Some(crate::ai::types::ResponseFormat::JsonSchema {
-                json_schema: crate::ai::types::JsonSchemaFormat { name: "lesson".into(), schema: schema.clone() },
+            response_format: Some(continuum_types::ai::types::ResponseFormat::JsonSchema {
+                json_schema: continuum_types::ai::types::JsonSchemaFormat { name: "lesson".into(), schema: schema.clone() },
             }),
             ..TextGenerationRequest::mint(Vec::new())
         };
@@ -460,14 +528,14 @@ pub(super) mod tests {
     // the chat render.
     #[test]
     fn only_a_turn_with_media_takes_the_media_path() {
-        use crate::ai::types::ContentPart;
+        use continuum_types::ai::types::ContentPart;
         let turn = |content: MessageContent| TextGenerationRequest {
             messages: vec![ChatMessage { role: "user".into(), content, name: None, generated: None  }],
             ..TextGenerationRequest::mint(Vec::new())
         };
         assert!(!carries_media(&turn(MessageContent::Text("hello".into()))));
         assert!(!carries_media(&turn(MessageContent::Parts(vec![ContentPart::Text { text: "hello".into() }]))));
-        let video = crate::ai::types::VideoInput { url: None, base64: None, mime_type: None };
+        let video = continuum_types::ai::types::VideoInput { url: None, base64: None, mime_type: None };
         assert!(carries_media(&turn(MessageContent::Parts(vec![ContentPart::Video { video }]))));
     }
 

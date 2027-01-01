@@ -82,7 +82,7 @@ impl ServingDaemonModule {
         // it out needs the engine to report it per sequence: card c8b2e1df.
         let placement = crate::inference::llama_server::main_lane_placement();
         let (source, beyond_weights, allocated) = match (placement, self.system.gpu_memory_mode()) {
-            (crate::inference::llama_server::LanePlacement::Gpu, Some(crate::gpu::monitor::MemoryMode::Discrete)) => {
+            (crate::inference::engine_control::LanePlacement::Gpu, Some(crate::gpu::monitor::MemoryMode::Discrete)) => {
                 let baseline = self.spawn_baseline_vram.load(Ordering::Relaxed);
                 let now = vram_physical_used(&self.resource_daemon);
                 let delta = device_delta_beyond_weights(baseline, now, fp.weights_bytes);

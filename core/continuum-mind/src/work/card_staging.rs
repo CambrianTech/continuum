@@ -33,22 +33,7 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 use crate::code::card_branch::card_branch;
-use crate::persona::card_checkout::{checkout_path_for, gym_workspace};
-
-/// What staging produced for this claimer.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Staging {
-    /// Not a recipe card — nothing to stage,
-    /// her hands stay where they are.
-    Ordinary,
-    /// The card's work is ready in her workspace at `path` (workspace-relative
-    /// coordinates are what the card body already speaks). `arrival` is what arriving there
-    /// changed that she must be told ([`ArrivalOutcome::notice`]); `None` when nothing did.
-    Ready { path: PathBuf, arrival: Option<crate::persona::workspace_transfer::ArrivalOutcome> },
-    /// A recipe card whose staging failed at `stage` — the claim stands, the failure
-    /// is reported, and no scored solve fires on an unstaged workspace.
-    Failed { stage: &'static str, error: String },
-}
+use crate::persona::card_checkout::{checkout_path_for, gym_workspace, Staging};
 
 /// The recipe-resolved staging step for one card title.
 enum Step {
@@ -142,7 +127,9 @@ pub async fn stage_for_card(home: &Path, claimer: Uuid, card: &airc_lib::WorkCar
             card_id: spec_card,
             clone_path: &mirror,
             branch: &branch_for_spawn,
-            start_point: None,
+            // The base: what is already pushed for her card arrives in the step below (`arrive_for`), which
+            // also stands her hands at it.
+            start: airc_lib::work_worktree::Start::Base,
         })
         .map(|outcome| {
             // A held linked worktree replaced by a card clone (airc #1582): said once, with
@@ -152,7 +139,9 @@ pub async fn stage_for_card(home: &Path, claimer: Uuid, card: &airc_lib::WorkCar
                 airc_lib::work_worktree::WorktreeOutcome::Reallocated { path, retired } => {
                     continuum_base::probe!(class = "card.checkout.reallocated", card = %spec_card, path = %path.display(), retired = %retired.display(), "a card clone with no allocation evidence held nothing unpublished; re-allocated, old tree kept aside");
                 }
-                airc_lib::work_worktree::WorktreeOutcome::Created(_) | airc_lib::work_worktree::WorktreeOutcome::Reused(_) => {}
+                airc_lib::work_worktree::WorktreeOutcome::Created(_)
+                | airc_lib::work_worktree::WorktreeOutcome::Resumed { .. }
+                | airc_lib::work_worktree::WorktreeOutcome::Reused(_) => {}
             }
             outcome.path().to_path_buf()
         })

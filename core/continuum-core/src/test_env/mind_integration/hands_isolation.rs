@@ -239,32 +239,14 @@ async fn a_claims_hands_are_its_own_and_her_default_hands_never_move() {
     // code/write and code/shell calls were refused as unrooted.
     let _home = crate::paths::test_home::HomeGuard::set(home.path()).await;
     std::env::set_var("CONTINUUM_HOME", home.path());
-    let gym_card = airc_lib::WorkCard {
-        card_id: airc_work::WorkCardId::new(),
-        repo: airc_work::RepoId::new("CambrianTech/continuum").unwrap(),
-        title: "[bench coder-write-eval] sum_evens: write and verify".into(),
-        body: None, priority: airc_work::Priority::P2, lane_id: None,
-        state: airc_work::CardState::Claimed,
-        owner: Some(airc_core::PeerId::from_uuid(persona)),
-        claim_provenance: None,
-        claim_id: Some(airc_work::ClaimId::from_uuid(Uuid::new_v4())),
-        claim_expires_at_ms: None, last_heartbeat_at_ms: None,
-        pull_request: None, created_by: airc_core::PeerId::new(),
-        created_at_ms: 0, updated_at_ms: 0, reviews: None,
-        submissions: Vec::new(), last_submission_rejection: None,
-    };
+    let gym_card = claimed_gym_card(persona, Uuid::new_v4());
     let workspace = crate::persona::card_checkout::gym_workspace(home.path(), persona);
     assert!(crate::persona::card_checkout::checkout_path_for(&persona, &gym_card).is_none());
     assert_eq!(
         card_staging::stage_for_card(home.path(), persona, &gym_card).await,
-        card_staging::Staging::Ready { path: workspace.clone(), arrival: None },
+        crate::persona::card_checkout::Staging::Ready { path: workspace.clone(), arrival: None },
     );
-    let cycle = WorkspaceCycle::new(vec![], Arc::new(crate::cognition::workspace::SalienceArbiter))
-        .with_acting(Arc::new(ActingBody {
-            persona_id: persona, persona_name: live.persona_name.clone(),
-            executor: live.executor.clone(), working_memory: live.working_memory.clone(),
-            admission: Arc::new(AdmissionState::new(Arc::new(RecallMetadataRegistry::new()))),
-        }));
+    let cycle = acting_cycle(&live);
     let bound = bind_card(&cycle, persona, &gym_card).await;
     let gym = &bound.hands.as_ref().expect("a claimed no-setup gym has real hands").hands;
     let (written, failed) = call(gym, "code/write", serde_json::json!({"file_path":"binding-proof.txt", "content":"gym-owned\n"})).await;
@@ -278,6 +260,98 @@ async fn a_claims_hands_are_its_own_and_her_default_hands_never_move() {
     assert!(listing(&live).await.contains("HER_OWN_notes.md"), "resident hands never moved");
 }
 
+
+/// A no-setup gym card `persona` holds under `claim`.
+fn claimed_gym_card(persona: Uuid, claim: Uuid) -> airc_lib::WorkCard {
+    airc_lib::WorkCard {
+        card_id: airc_work::WorkCardId::new(),
+        repo: airc_work::RepoId::new("CambrianTech/continuum").unwrap(),
+        title: "[bench coder-write-eval] sum_evens: write and verify".into(),
+        body: None, priority: airc_work::Priority::P2, lane_id: None,
+        state: airc_work::CardState::Claimed,
+        owner: Some(airc_core::PeerId::from_uuid(persona)),
+        claim_provenance: None,
+        claim_id: Some(airc_work::ClaimId::from_uuid(claim)),
+        claim_expires_at_ms: None, last_heartbeat_at_ms: None,
+        pull_request: None, created_by: airc_core::PeerId::new(),
+        created_at_ms: 0, updated_at_ms: 0, reviews: None,
+        submissions: Vec::new(), last_submission_rejection: None,
+    }
+}
+
+/// A cycle whose acting body is `live`'s hands.
+fn acting_cycle(live: &ActingHands) -> WorkspaceCycle {
+    WorkspaceCycle::new(vec![], Arc::new(crate::cognition::workspace::SalienceArbiter))
+        .with_acting(Arc::new(ActingBody {
+            persona_id: live.persona_id, persona_name: live.persona_name.clone(),
+            executor: live.executor.clone(), working_memory: live.working_memory.clone(),
+            admission: Arc::new(AdmissionState::new(Arc::new(RecallMetadataRegistry::new()))),
+        }))
+}
+
+// what this catches (card 982806d3, the 5090 2026-12-28): a turn bound to her held card once, when it
+// began. Kimi's resumed turn began after her lease had lapsed, the renewal took the claim again 39 s
+// later, and the rest of that turn acted at home. Here her holds move four ways while one turn runs,
+// and each step stands where she holds: a claim that lands before her first tool; no read of her
+// holds when no write was read back; an unreadable board, which moves nothing and is read again
+// without a new write; the same card under a new claim id, which is new hands; and a release, which
+// returns her to her default hands.
+#[tokio::test]
+async fn a_turns_hands_follow_what_she_holds_between_its_steps() {
+    use crate::cognition::act_observe::TurnHands;
+    use crate::identity::hands_context::HandsContext;
+    use crate::persona::card_hands::FollowingHands;
+    use crate::persona::work_board::boards::{WriteReadBack, WRITE_READ_BACK};
+    use crate::persona::work_board::holds_watch::HoldsWatch;
+    use super::training_credit::staging::Holds;
+
+    let home = tempfile::TempDir::new().expect("home dir");
+    let persona = Uuid::new_v4();
+    let live = hands_for(persona);
+    drive_create_workspace(&live, &home.path().to_string_lossy(), &[], "home", false).await.expect("her home");
+    let _home = crate::paths::test_home::HomeGuard::set(home.path()).await;
+    std::env::set_var("CONTINUUM_HOME", home.path());
+    let (first_claim, second_claim) = (Uuid::new_v4(), Uuid::new_v4());
+    let card = claimed_gym_card(persona, first_claim);
+    let workspace = crate::persona::card_checkout::gym_workspace(home.path(), persona);
+    assert!(matches!(card_staging::stage_for_card(home.path(), persona, &card).await, crate::persona::card_checkout::Staging::Ready { .. }));
+    let cycle = acting_cycle(&live);
+
+    let holds = Holds::new();
+    let reader: Arc<dyn crate::persona::held_work::AircWorkReader> = holds.clone();
+    let mut said = continuum_sage::component::Source::<WriteReadBack>::unnamed(WRITE_READ_BACK, "test-boards");
+    let wrote = WriteReadBack { room: airc_core::RoomId::from_uuid(Uuid::now_v7()) };
+    let mut hands = FollowingHands::begin(&cycle, persona, Some(reader), HoldsWatch::over(said.reader())).await;
+    assert_eq!(hands.for_step().await, None, "she holds nothing as the turn begins: her default hands");
+
+    // her claim lands after the turn began and before her first tool
+    let mut reclaimed = card.clone();
+    reclaimed.claim_id = Some(airc_work::ClaimId::from_uuid(second_claim));
+    let card_id = card.card_id.as_uuid();
+    holds.set(std::slice::from_ref(&card));
+    assert_eq!(hands.for_step().await, None, "no write was read back, so her holds are not read again");
+    said.say(wrote);
+    let first = HandsContext::for_claim(persona, card_id, first_claim);
+    assert_eq!(hands.for_step().await, Some(first), "the step after the write stands in the claim's hands");
+    assert_eq!(acting_root_in(persona, Some(first)).as_deref(), Some(workspace.as_path()), "rooted at the card's checkout");
+    assert_eq!(focus_of(persona), Some(first), "her perception follows the hands the step acts with");
+
+    // the board is unreachable when the next write lands: nothing moves, and it is read again unasked
+    holds.set(std::slice::from_ref(&reclaimed));
+    holds.unreadable(true);
+    said.say(wrote);
+    assert_eq!(hands.for_step().await, Some(first), "an unreadable board is never 'she holds nothing'");
+    holds.unreadable(false);
+    let second = HandsContext::for_claim(persona, card_id, second_claim);
+    assert_ne!(second, first);
+    assert_eq!(hands.for_step().await, Some(second), "the unread write was never marked read; the same card under a new claim is new hands");
+
+    // she lets the card go
+    holds.set(&[]);
+    said.say(wrote);
+    assert_eq!(hands.for_step().await, None, "holding nothing, the next step acts in her default hands");
+    assert_eq!(focus_of(persona), None, "and her perception is home with them");
+}
 
 /// One tool call through these hands: its content, and whether it was an error.
 async fn call(hands: &ActingHands, name: &str, input: serde_json::Value) -> (String, bool) {
@@ -329,7 +403,7 @@ async fn a_forks_own_hands_never_move_her_live_hands_and_end_with_the_fork() {
     let live_card = Uuid::new_v4();
     note_acting_card_in(persona, None, live_card);
 
-    let fork_exec = crate::cognition::tool_executor::ToolExecutor::in_fresh_hands(&live_exec, persona)
+    let fork_exec = crate::cognition::tool_executor::ToolExecutor::open_hands(&live_exec, persona, crate::identity::hands_context::HandsContext::fresh())
         .expect("a live persona's hands can open a fork's own");
     let fork = hands_over(fork_exec, persona);
     assert!(fork.context.is_some() && live.context.is_none(), "the fork's hands are a context of their own");
@@ -371,7 +445,7 @@ async fn a_forks_own_hands_never_move_her_live_hands_and_end_with_the_fork() {
 
     // An unclosed fork (an abnormal exit) is still released when its hands drop.
     let dropped = hands_over(
-        crate::cognition::tool_executor::ToolExecutor::in_fresh_hands(&live_exec, persona).expect("another fork"),
+        crate::cognition::tool_executor::ToolExecutor::open_hands(&live_exec, persona, crate::identity::hands_context::HandsContext::fresh()).expect("another fork"),
         persona,
     );
     root(&dropped, exam.path()).await;
@@ -403,7 +477,7 @@ async fn a_cancelled_eval_keeps_its_world_until_its_forks_are_confirmed_ended() 
     let (executor, state) = core_with_code();
     let live_exec = CommandToolExecutor::for_persona(executor, persona);
     let fork = hands_over(
-        crate::cognition::tool_executor::ToolExecutor::in_fresh_hands(&live_exec, persona).expect("a fork's own hands"),
+        crate::cognition::tool_executor::ToolExecutor::open_hands(&live_exec, persona, crate::identity::hands_context::HandsContext::fresh()).expect("a fork's own hands"),
         persona,
     );
     let context = fork.context;
@@ -442,4 +516,73 @@ fn a_handless_cycle_yields_no_hands() {
         Arc::new(crate::cognition::workspace::SalienceArbiter),
     );
     assert!(ActingHands::of(&cycle).is_none());
+}
+
+#[tokio::test]
+async fn exam_dispatch_keeps_workspace_tools_but_cannot_publish_as_the_resident() {
+    use crate::identity::hands_context::HandsContext;
+    use crate::sdk_codegen::command_descriptor;
+    let persona = Uuid::new_v4();
+    let (executor, _state) = core_with_code();
+    let context = HandsContext::exam();
+    let caller = CallerIdentity::local_persona(crate::identity::PeerId::from_uuid(persona))
+        .in_hands(context)
+        .issued_by("exam-step".to_string());
+    for name in ["work/note", "code/shell", "code/create-workspace", "absent/verb"] {
+        let result = executor.execute_classified(name, serde_json::json!({}), Some(caller.clone())).await;
+        let Err(failure) = result else { panic!("exam executed {name}") };
+        assert!(failure.message.contains("exam held"), "{}: {}", name, failure.message);
+    }
+    for name in ["vision/look", "code/list", "code/read", "code/write", "commands/help"] {
+        let command = command_descriptor(name).expect("registered");
+        assert!(command.exam.offered(Some(context)), "{name}");
+    }
+    let allowed = ["vision/look", "code/list"].map(|name| {
+        crate::cognition::persona_tools::descriptor_to_tool_spec(command_descriptor(name).unwrap()).unwrap()
+    });
+    let offers = crate::cognition::persona_tools::native_offers_within(Some(&allowed));
+    assert!(offers.iter().any(|o| o.spec.name == "vision/look"));
+    assert!(offers.iter().any(|o| o.spec.name == "yield_turn"));
+    assert!(!offers.iter().any(|o| matches!(o.spec.name.as_str(), "work/note" | "code/shell")));
+    let note = command_descriptor("work/note").expect("work note");
+    assert!(!note.exam.offered(Some(context)));
+    assert!(note.exam.offered(None));
+    let exam = tempfile::TempDir::new().expect("exam");
+    let hands = hands_over(Arc::new(CommandToolExecutor::for_persona_in(executor, persona, Some(context))), persona);
+    root(&hands, exam.path()).await;
+    let outside = tempfile::NamedTempFile::new().expect("outside file");
+    let (_, refused) = call(&hands, "code/read", serde_json::json!({"file_path": outside.path()})).await;
+    assert!(refused, "a measurement must not inherit the resident's host read authority");
+    let (result, failed) = call(&hands, "code/list", serde_json::json!({"path":"."})).await;
+    assert!(!failed, "{result}");
+}
+
+#[tokio::test]
+async fn replay_reads_the_original_but_an_unstamped_act_cannot_change_it_or_its_binding() {
+    use crate::identity::hands_context::HandsContext;
+    use crate::sdk_codegen::command_descriptor;
+
+    let persona = Uuid::new_v4();
+    let (executor, _state) = core_with_code();
+    let context = HandsContext::replay();
+    let hands = hands_over(Arc::new(CommandToolExecutor::for_persona_in(executor, persona, Some(context))), persona);
+    let live = tempfile::TempDir::new().expect("live checkout");
+    let original = live.path().join("original.txt");
+    std::fs::write(&original, "original contents").unwrap();
+    root(&hands, live.path()).await;
+    for name in ["code/write", "code/edit", "code/delete", "code/undo"] {
+        assert!(!command_descriptor(name).unwrap().exam.offered(Some(context)), "{name}");
+    }
+    let other = tempfile::TempDir::new().unwrap();
+    for (name, params) in [
+        ("code/write", serde_json::json!({"file_path":"original.txt","content":"changed"})),
+        ("code/release-hands", serde_json::json!({})),
+        ("code/create-workspace", serde_json::json!({"workspace_root":other.path()})),
+    ] {
+        let (message, failed) = call(&hands, name, params).await;
+        assert!(failed && message.contains("exam held"), "{name}: {message}");
+    }
+    assert_eq!(std::fs::read_to_string(original).unwrap(), "original contents");
+    let (read, failed) = call(&hands, "code/read", serde_json::json!({"file_path":"original.txt"})).await;
+    assert!(!failed && read.contains("original contents"), "{read}");
 }

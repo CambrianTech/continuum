@@ -63,6 +63,13 @@ pub struct Progress {
     pub rows: std::num::NonZeroU64,
 }
 
+impl Progress {
+    /// How long ago this step ended.
+    pub fn age(&self, now: Instant) -> Duration {
+        now.saturating_duration_since(self.at)
+    }
+}
+
 pub(super) struct Record {
     incarnation: u64,
     steps: u64,
@@ -153,6 +160,15 @@ impl Stage for Record {
             // idle gap before her turn counts against the share as much as the work in it.
             Fact::Transition(transition) => transition.write(self.incarnation),
             Fact::Turn(turn) => {
+                // The in-process writer of the measured prefill rate (card de235c12): every answered turn here
+                // ended in a completed prefill on THIS box's lane — her fresh tokens over the engine's own prefill
+                // time, keyed by the model that served it, the same key the render budget reads its rate under. The
+                // HTTP adapter keeps its writer for external lanes; observe() still skips short prefills and our own
+                // transients. Here, off the engine thread, with her row — a file write never runs on the Core's step.
+                let served = &turn.served;
+                if let Some(tps) = served.measured_prefill_tps() {
+                    crate::inference::prefill_rate::observe(&served.model, served.prefill_ms as f64, tps);
+                }
                 crate::inference::engine_turn::say_turn(turn);
                 self.close_window(self.last_end);
                 self.say_time(self.last_end.max(self.time_from));

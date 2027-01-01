@@ -23,8 +23,21 @@ use std::collections::HashSet;
 use super::expert_pager::plan_expert_residency_budgeted;
 use super::expert_residency::{ExpertActivationProfile, ExpertId, ExpertResidencyPlan};
 use super::SystemProfile;
-use crate::inference_capability::expert_layout::expert_set_artifact_id;
-use crate::inference::page_ref::{PageKind, PageOffset, PageRef};
+use crate::inference::page_ref::{ArtifactId, PageKind, PageOffset, PageRef};
+
+/// Stable namespace for `(gguf_id, layer)` → expert-set `ArtifactId` derivation.
+/// A fixed constant so the same GGUF layer always yields the same artifact id on
+/// any machine (deterministic, content-addressed at model+layer granularity).
+const EXPERT_SET_NAMESPACE: uuid::Uuid = uuid::Uuid::from_u128(0x6b33_e17e_5ea1_4c0d_9a11_e59e0f7ac001);
+
+/// The deterministic artifact id for one layer's expert set of a given GGUF.
+/// `gguf_id` is the model's own content identity (registry id / blob hash) —
+/// same model + same layer → same id, so re-ingest is idempotent and two nodes
+/// agree on the id without coordination.
+fn expert_set_artifact_id(gguf_id: &str, layer: u32) -> ArtifactId {
+    let key = format!("{gguf_id}:{layer}");
+    ArtifactId::new(uuid::Uuid::new_v5(&EXPERT_SET_NAMESPACE, key.as_bytes()))
+}
 
 /// Map an [`ExpertId`] to its genome [`PageRef`]: the per-layer expert-set artifact
 /// (keyed by `(gguf_id, layer)`), with the expert selected by index. THE one place the

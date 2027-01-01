@@ -29,6 +29,8 @@ use crate::runtime;
 /// Why a turn did not complete. The mind stays in the engine's custody either way.
 #[derive(Debug, thiserror::Error)]
 pub(super) enum TurnError {
+    #[error(transparent)]
+    Sight(#[from] continuum_persona_llama::SightError),
     /// Her sampler refused a step (a token its grammar could not accept, named by llama.cpp).
     #[error("her sampler was refused: {0}")]
     Sampler(#[from] llama::ChatRefusal),
@@ -50,8 +52,6 @@ pub(super) enum TurnError {
     NoneActive,
     #[error(transparent)]
     ContinuationLost(super::ContinuationLost),
-    #[error("only her genes' identity was kept (she was resumed from disk): her prefix cannot be prefilled under them")]
-    GenesNotHeld,
     #[error("her history is longer than a context position holds")]
     TooLong,
     #[error("nothing was decoded for her turn")]
@@ -89,6 +89,10 @@ enum PreserveError {
 /// The context could not be made, so no turn can run.
 #[derive(Debug, thiserror::Error)]
 enum StartError {
+    #[error("visual projection: {0}")]
+    Projection(super::projection::Unprojected),
+    #[error("the projector has no way in for a camera frame: {0}")]
+    Frames(llama::MediaError),
     #[error("the persona scheduler's context was refused: {0}")]
     Context(String),
     #[error("the persona scheduler's batch size is zero")]
@@ -151,21 +155,34 @@ mod ending;
 pub(in crate::inference::backends::persona_scheduler) mod history;
 mod lane;
 mod learning;
+mod lesson_head;
 mod lesson_stream;
+mod walk;
 mod in_work;
 mod basis;
-mod divergence;
 use basis::Basis;
-mod prefix;
 mod on_board;
 mod prefill_rate;
+mod read_cost;
 mod resume;
 mod intake;
 mod step;
+use continuum_sage::decide::cases::lane::StepEnd;
+
+fn step_end(step: &Result<Advanced, TurnError>) -> StepEnd {
+    match step {
+        Ok(Advanced::Continues) => StepEnd::Continues,
+        Ok(Advanced::Done { .. }) => StepEnd::Done,
+        Err(TurnError::CallerReleased) => StepEnd::Withdrawn,
+        Err(_) => StepEnd::Failed,
+    }
+}
 mod batch_step;
 mod facts;
 mod switch;
 mod turn;
+mod sight;
+mod vision;
 mod residents;
 mod residency;
 #[cfg(test)]
@@ -194,8 +211,8 @@ impl Footprint for Bound<'_, '_, '_> {
 }
 
 /// Where `prompt` under `basis` would start for `her`.
-fn reuse_for(her: &Mind, prompt: &[i32], basis: &Basis) -> reuse::Decision {
-    her.parts().tokens.reuse(&her.parts().genome, prompt, basis)
+fn reuse_for(her: &Mind, prompt: &[i32], basis: &Basis, visual: bool) -> reuse::Decision {
+    her.parts().tokens.reuse(&her.parts().genome, prompt, basis, visual)
 }
 
 fn resident(her: &Mind) -> bool {
@@ -222,6 +239,8 @@ struct Driver<'c, 'm> {
     parked: HashMap<PersonaId, Mind>,
     /// Admitted anonymous turns that still own their native blocks, across all transfer states.
     live_one_offs: HashSet<PersonaId>,
+    /// The lesson streams reading pages of the stream their turn was lived on (`driver/lesson_head.rs`).
+    heads: Vec<lesson_head::Head>,
     /// Where decoded tokens and answer ends go (4.16); the engine thread never does text work.
     emit: Outbox<emit::Out>,
     /// Where each GPU step's span and each finished turn's row go; measured and written off this
@@ -249,6 +268,8 @@ struct Driver<'c, 'm> {
     live: std::path::PathBuf,
     /// The model this engine serves: preserved minds resume only on it.
     model_id: String,
+    /// Where the lane's measured read and write cost is said (inference/read_cost.rs).
+    read_cost: crate::inference::read_cost::Said,
     /// What its streams cost, said to the record the next launch prices from (`stream_cost`).
     cost: crate::inference::stream_cost::Engine,
     /// Which mind's generation runs next, once the Core is free: the SAGE lane (driver/lane.rs).
@@ -265,6 +286,8 @@ struct Driver<'c, 'm> {
     on_board: on_board::CoreHeld,
     /// The stop has suspended every mind: no new turn is taken.
     stopping: bool,
+    /// What this engine can be shown (driver/sight.rs).
+    sight: sight::Sight<'c>,
     /// Every resident hosted here, between her turns too (driver/residents.rs).
     hosted: residents::Hosted,
     /// The Core recovered from a failed step and no step has landed since (driver/recover.rs).
@@ -274,7 +297,7 @@ struct Driver<'c, 'm> {
 /// The root resume: every mind the last stop published, held Warm (in RAM, bound when scheduled),
 /// each verified first (her model through the manifest, her token history's length and checksum
 /// here, her owner, epoch and memory layout in the fork). A mind may have several entries (one an
-/// earlier core held): the deepest is tried first, and the first that verifies is hers. An entry that
+/// earlier core held): the latest publication is tried first, and the first that verifies is hers. An entry that
 /// does not verify is named and held, so it stays on disk and in every manifest this core publishes;
 /// with none verified she starts cold.
 fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, model: &str, log: &runtime::ModuleLogger) -> HashMap<PersonaId, Mind> {
@@ -292,15 +315,8 @@ fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, m
     };
     // the last complete generation: what a mind whose next write fails keeps (preserve.rs)
     preserved.remember(&minds);
-    let mut minds = minds;
-    minds.sort_by(|a, b| b.tokens.count.cmp(&a.tokens.count)); // her deepest entry first (stable among equals)
-    let mut parked = HashMap::new();
-    for mind in minds {
-        let id = PersonaId(mind.persona);
+    preserve::resume_published(minds, |id, mind| {
         let epoch = Epoch(mind.epoch);
-        if parked.contains_key(&id) {
-            continue; // a deeper entry of hers resumed: this one is superseded, replaced at her next write
-        }
         match preserved.restore(tier, &mind) {
             Ok(preserve::Restored { blocks, held, checkpoints }) => {
                 continuum_base::probe!(class = "persona.engine.resumed", persona = %mind.persona, tokens = held.len() as u64, in_place = mind.kv.is_some(), marked = mind.answered.is_some(), basis = %mind.basis, checkpoints = checkpoints.len() as u64,
@@ -311,7 +327,7 @@ fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, m
                     continuum_base::probe!(class = "persona.engine.mark_refused", persona = %mind.persona, why = %past, "her preserved mark names tokens she did not come back with: her next act is sent whole");
                 }
                 let parts = Parts { blocks, tokens, genome, learning: (), decode: Tenure::Resident };
-                parked.insert(id, Mind::new(id, epoch, parts));
+                Some(Mind::new(id, epoch, parts))
             }
             // an entry whose history is gone holds nothing of hers: it leaves the manifest at the next publish, so it is
             // not tried again at every start (the M5 2026-12-12: entries naming .tok files deleted at 14:02Z were
@@ -320,20 +336,23 @@ fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, m
                 continuum_base::probe!(class = "persona.engine.entry_retired", persona = %mind.persona, tokens = mind.tokens.count, why = %refused,
                     "a preserved entry names a history that is gone: it is retired, and another of hers, or her context, serves her");
                 preserved.retire(&mind);
+                None
             }
             Err(refused) => {
                 log.warn(&format!("preserved mind {} did not verify; her entry is held: {refused}", mind.persona));
                 continuum_base::probe!(class = "persona.engine.resume_refused", persona = %mind.persona, tokens = mind.tokens.count, why = %refused, "a preserved entry did not verify; it is held on disk and in every manifest, and another of hers, or a cold start, serves her");
                 preserved.hold(mind);
+                None
             }
         }
-    }
-    parked
+    })
 }
 
 /// What the driver thread starts with: the incarnation it serves as, where it publishes what the engine
 /// is, and its one queue.
 pub(super) struct Start {
+    pub(super) projection: super::projection::Port,
+    pub(super) projector: Option<llama::VisualProjector>,
     pub(super) incarnation: Incarnation,
     pub(super) state: continuum_sage::component::State<EngineState>,
     /// What this thread is doing, said at every change (busy.rs).
@@ -345,6 +364,8 @@ pub(super) struct Start {
     pub(super) stop_target: tokio::sync::mpsc::WeakUnboundedSender<Submission>,
     pub(super) emit: StageInput<emit::Out>,
     pub(super) record: StageInput<record::Fact>,
+    /// Where the lane's measured read and write cost is said.
+    pub(super) read_cost: crate::inference::read_cost::Said,
     /// The runtime its stages run on, which a driver with nothing to advance awaits their space on.
     pub(super) stages_on: tokio::runtime::Handle,
 }
@@ -352,7 +373,7 @@ pub(super) struct Start {
 /// Run until every handle is dropped.
 pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
     let log = runtime::logger("persona-scheduler");
-    let Start { incarnation, state, mut busy, mut requests, wake, stop_target, emit, record, stages_on } = start;
+    let Start { projection, projector, incarnation, state, mut busy, mut requests, wake, stop_target, emit, record, read_cost, stages_on } = start;
     // However this thread ends (its last handle dropped, an early return, or a panic unwinding it),
     // a Starting or Ready it leaves becomes Stopped: serving never grants turns to a gone engine.
     let _stops = StopsOnExit { state: &state, incarnation };
@@ -365,10 +386,11 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         while let Some(submission) = requests.blocking_recv() {
             match submission {
                 Submission::Turn(req) => {
-                    tell(&req.turn.response_tx, TokenEvent::Error(why.clone())); // cold: a refused engine start answers each queued turn with why
+                    tell(&req.turn.response_tx, TokenEvent::Error(why.clone().into())); // cold: a refused engine start answers each queued turn with why
                 }
                 Submission::Learning(job) => job.refuse(&why),
                 Submission::RoomChanged => {} // no engine reads the room
+                Submission::Eye(_) => {} // the next start reads its projector from the disk
                 Submission::NeedsChanged => {} // no engine to host them: the next incarnation registers and reads the latest
                 Submission::Suspend(reply) => {
                     report(reply, Suspended::default());
@@ -398,7 +420,16 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         refuse_all(StartError::ZeroBatch.to_string()); // cold: a refused engine start
         return;
     };
-    let geometry = EngineGeometry::applied(incarnation, &mut ctx, config);
+    let mut sight = sight::Sight { port: projection, lane: wake.clone(), stages_on: stages_on.clone(), state: &state, incarnation, worker: None }; // cold: once, when the engine thread starts
+    if let Some(eye) = projector {
+        let layout = eye.row_layout(&ctx);
+        if let Err(refused) = sight.open(eye, layout) {
+            refuse(&refused);
+            refuse_all(refused.to_string()); // cold: a refused engine start
+            return;
+        }
+    }
+    let geometry = EngineGeometry::applied(incarnation, &mut ctx, config, sight.eye());
     let capacity = admission::Capacity::new(geometry.n_ctx_seq as usize);
     // The root resume (CONTINUUM-ENGINE 4.16): the minds the last stop preserved come back Warm, in
     // RAM, and bind when they are next scheduled. A mind that does not verify stays on disk, named.
@@ -451,6 +482,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         engine: PersonaEngine::new(tier),
         parked,
         live_one_offs: HashSet::new(),
+        heads: Vec::new(),
         emit: Outbox::new(emit),
         record: Outbox::new(record),
         pager: residency::sayer(&stages_on),
@@ -468,6 +500,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         store: Some(store),
         live,
         model_id: config.model.clone(),
+        read_cost,
         cost,
         stopping: false,
         learning: learning::Learning::default(),
@@ -484,6 +517,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
             &lane,
         ),
         lane,
+        sight,
         recovering: false,
     };
     driver.on_board.read(driver.engine.tier());
@@ -500,11 +534,21 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         // while deferred, the thread waits for EITHER a submission (a turn, or the stop's suspend) or
         // the stage's space: a wake on both, never a poll, and a stalled caller never blocks a stop.
         let holding = driver.holding();
-        // Learning between generations: with no turn, or when the lane owed the background class a step at its last
-        // choice and no generation is running. A running generation is never stepped around.
-        if !holding && driver.learning.waiting() && (turns.is_empty() || (driver.lane.learning_owed() && driver.generating(&turns).is_none())) {
+        // Learning between two steps, as `walk::Beside::takes` decides: until a request arrives on a Core with no turn,
+        // one unit of the lesson's walk beside turns once the lane's share has paid for it (`LaneCore::learning_owed`).
+        // The walk stays open for its next visit (`walk`): nothing it did is lost.
+        let waiting = match (requests.is_empty(), turns.is_empty()) {
+            (false, _) => walk::Waiting::Arriving,
+            (true, true) => walk::Waiting::Nobody,
+            (true, false) => walk::Waiting::Turns,
+        };
+        if turns.is_empty() {
+            driver.lane.rest(); // no turn on the Core: what runs until the next decision is nobody's cost
+        }
+        let takes = walk::Beside { waiting, owed: driver.lane.learning_owed() }.takes();
+        if !holding && driver.learning.waiting() && takes != walk::Takes::Nothing {
             busy.begin(Doing::Learning);
-            driver.learn_next(&mut || requests.is_empty(), !turns.is_empty());
+            driver.learn_next(&mut || requests.is_empty(), takes == walk::Takes::OneUnit);
             continue;
         }
         if holding || turns.is_empty() || std::mem::take(&mut driver.arrival.asleep) {
@@ -527,6 +571,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                     Some(Some(Submission::Learning(_))) => "learning",
                     Some(Some(Submission::NeedsChanged)) => "needs",
                     Some(Some(Submission::RoomChanged)) => "room",
+                    Some(Some(Submission::Eye(_))) => "eye",
                     Some(None) => "closed",
                     None => "stage_space",
                 };
@@ -566,6 +611,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
             driver.arrival.asleep = driver.arrival.waits(); // only a turn waits, for room: the room's change wakes the queue
             continue;
         };
+        driver.learning.turn_stepped();
         busy.begin(match turns[index].phase {
             Phase::Decoding { .. } => Doing::Decode,
             Phase::Prefilling { .. } | Phase::Waiting => Doing::Prefill,
@@ -578,7 +624,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                     Some(members) if members.len() > 1 => Some(driver.decode_batch(&mut turns, &members)),
                     Some(_) | None => None,
                 },
-                Phase::Prefilling { pos } if driver.engine.active() == Some(turns[index].id) && driver.bound_decoding(&turns).any(|at| at != index) => {
+                Phase::Prefilling { pos } if pos < turns[index].prompt.len() && driver.engine.active() == Some(turns[index].id) && driver.bound_decoding(&turns).any(|at| at != index) => {
                     Some(driver.prefill_beside(&mut turns, index, pos))
                 }
                 Phase::Prefilling { .. } | Phase::Waiting => None,
@@ -589,10 +635,12 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                 let mut failed = None;
                 let mut carried = Vec::new();
                 for (at, outcome) in outcomes {
+                    if !outcome.as_ref().is_err_and(|why| why.device_failed()) {
+                        driver.lane.credit(&mut turns[at], step_end(&outcome));
+                    }
                     match outcome {
                         Ok(Advanced::Continues) => {
                             driver.stepped_since_recovery();
-                            crate::inference::llama_server::engine_step(turns[at].req.request);
                         }
                         Ok(Advanced::Done { tokens_generated, end, held }) => ended.push((at, Ending::Answered { tokens_generated, end, held })),
                         Err(refused) if refused.device_failed() => {
@@ -610,6 +658,9 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                     Some((recover::Recovery::Up(why), reason)) => Some(format!("{reason}; {why}")),
                     Some((recover::Recovery::Resumed, _)) | None => None,
                 };
+                for at in carried {
+                    driver.lane.credit(&mut turns[at], if failed.is_some() { StepEnd::Failed } else { StepEnd::Retry });
+                }
                 ended.sort_by(|a, b| b.0.cmp(&a.0));
                 for (at, ending) in ended {
                     driver.end(turns.remove(at), ending);
@@ -632,15 +683,18 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
             Ok(arrival::Admit::Waits) => continue,
             Err(refused) => Err(refused),
         };
+        if !advanced.as_ref().is_err_and(|why| why.device_failed()) {
+            driver.lane.credit(&mut turns[index], step_end(&advanced));
+        }
         let ending = match advanced {
             Ok(Advanced::Continues) => {
                 driver.stepped_since_recovery();
-                crate::inference::llama_server::engine_step(turns[index].req.request); // completed progress the act deadline reads
                 continue;
             }
             Ok(Advanced::Done { tokens_generated, end, held }) => Ending::Answered { tokens_generated, end, held },
-            Err(refused) if refused.device_failed() && matches!(driver.recover_from_failure(&mut turns, &[index], &refused.to_string()), recover::Recovery::Resumed) => continue, // cold: only a device failure, which ends or recovers the incarnation
+            Err(refused) if refused.device_failed() && matches!(driver.recover_from_failure(&mut turns, &[index], &refused.to_string()), recover::Recovery::Resumed) => { driver.lane.credit(&mut turns[index], StepEnd::Retry); continue; } // cold: only a device failure, which ends or recovers the incarnation
             Err(refused) if refused.device_failed() => {
+                driver.lane.credit(&mut turns[index], StepEnd::Failed);
                 // The device refuses every later step on this context: end this incarnation, with why, rather
                 // than refuse each turn after it. Serving recreates the engine and resumes every mind from what
                 // her checkpoints kept (`InProcessEngine::serve`).
@@ -669,7 +723,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
 fn context<'m>(model: &'m Model, config: &SchedulerConfig) -> Result<llama::Context<'m>, StartError> {
     let streams = config.streams.get();
     let n_ctx = config.n_ctx.checked_mul(streams).ok_or(StartError::WindowTimesStreams { window: config.n_ctx, streams })?;
-    let context = model
+    let mut context = model
         .new_context(ContextParams {
             n_ctx,
             n_batch: config.n_batch,
@@ -695,12 +749,18 @@ fn context<'m>(model: &'m Model, config: &SchedulerConfig) -> Result<llama::Cont
             expert_observer: None,
         })
         .map_err(StartError::Context)?;
+    // A model on the CPU is computed on every physical core. Qwen3.5-4B on 6 cores (IntelMac, 2026-12-28): 58.6 tokens a
+    // second read at 6 threads and 51.9 at the library's 4, and at 8,192 deep 35.9 and 32.6; a thread for each logical
+    // core read no faster and wrote slower. Where a GPU holds the memory the CPU's share is not measured: left as it is.
+    if context.runs_on_cpu().map_err(|unread| StartError::Context(unread.to_string()))? { // cold: a refused engine start
+        context.set_n_threads(crate::capacity::system_profile::physical_cores());
+    }
     Ok(context)
 }
 
 /// A gene set's identity: sorted `id:scale`, comma-joined; empty is the base model.
 /// Tell a turn's caller `event`. A caller that hung up has gone, and the probe says so.
-fn tell(caller: &tokio::sync::mpsc::UnboundedSender<TokenEvent>, event: TokenEvent) {
+pub(super) fn tell(caller: &tokio::sync::mpsc::UnboundedSender<TokenEvent>, event: TokenEvent) {
     if caller.send(event).is_err() {
         continuum_base::probe!(class = "persona.engine.caller_gone", "a turn's caller hung up before its answer");
     }

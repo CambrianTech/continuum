@@ -96,6 +96,7 @@ pub struct CognitionTraceResult {
 
 #[async_trait]
 impl ActionCommand for CognitionTrace {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Observes;
     const NAME: &'static str = "cognition/trace";
     const ACCESS: AccessLevel = AccessLevel::Privileged;
     const DESCRIPTION: &'static str =
@@ -148,7 +149,7 @@ pub(crate) fn playback_refusal(error: super::prompt_capture::PlaybackError) -> C
     match error {
         super::prompt_capture::PlaybackError::BadCursor(_) => CommandError::Invalid(error.to_string()),
         super::prompt_capture::PlaybackError::NotCaptured(_) => CommandError::NotFound(error.to_string()),
-        super::prompt_capture::PlaybackError::Log(_) | super::prompt_capture::PlaybackError::Frame(_) | super::prompt_capture::PlaybackError::Undecodable { .. } => {
+        super::prompt_capture::PlaybackError::Log(_) | super::prompt_capture::PlaybackError::Frame(_) | super::prompt_capture::PlaybackError::Undecodable { .. } | super::prompt_capture::PlaybackError::Unfinished(_) => {
             CommandError::Internal(error.to_string())
         }
     }
@@ -175,6 +176,7 @@ pub struct CognitionPromptResult {
 
 #[async_trait]
 impl ActionCommand for CognitionPrompt {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "cognition/prompt";
     const ACCESS: AccessLevel = AccessLevel::Privileged;
     const DESCRIPTION: &'static str =
@@ -193,8 +195,8 @@ impl ActionCommand for CognitionPrompt {
         let persona = uuid::Uuid::parse_str(p.persona_id.as_str())
             .map_err(|_| CommandError::Arguments(crate::sdk_codegen::ArgumentsRefusal::not_an_id("persona_id", p.persona_id.as_str(), "persona")))?;
         let class = prompt_class()?;
-        tokio::task::spawn_blocking(move || {
-            let records = super::prompt_capture::Playback::of(&class, persona)
+        super::prompt_capture::Playback::of(&class, persona).reading(move |playback| {
+            let records = playback
                 .completed(limit)
                 .map_err(playback_refusal)?
                 .iter()
@@ -208,7 +210,7 @@ impl ActionCommand for CognitionPrompt {
             })
         })
         .await
-        .map_err(|error| CommandError::Internal(format!("prompt capture read worker: {error}")))?
+        .map_err(playback_refusal)?
     }
 }
 
@@ -251,6 +253,7 @@ pub struct CognitionPersonasResult {
 
 #[async_trait]
 impl ActionCommand for CognitionPersonas {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Observes;
     const NAME: &'static str = "cognition/personas";
     const ACCESS: AccessLevel = AccessLevel::Privileged;
     const DESCRIPTION: &'static str =
@@ -323,6 +326,7 @@ pub struct CognitionPlaybackResult {
 }
 #[async_trait]
 impl ActionCommand for CognitionPlayback {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "cognition/playback";
     const ACCESS: AccessLevel = AccessLevel::Privileged;
     const NATIVE: bool = false;
@@ -333,8 +337,7 @@ impl ActionCommand for CognitionPlayback {
         let persona = uuid::Uuid::parse_str(p.persona_id.as_str())
             .map_err(|_| CommandError::Arguments(crate::sdk_codegen::ArgumentsRefusal::not_an_id("persona_id", p.persona_id.as_str(), "persona")))?;
         let class = prompt_class()?;
-        tokio::task::spawn_blocking(move || {
-            let playback = super::prompt_capture::Playback::of(&class, persona);
+        super::prompt_capture::Playback::of(&class, persona).reading(move |playback| {
             let (page, detail) = match p.selected {
                 Some(selected) => (None, Some(playback.detail(&selected).map_err(playback_refusal)?)),
                 None => {
@@ -347,7 +350,7 @@ impl ActionCommand for CognitionPlayback {
             Ok(CognitionPlaybackResult { page, detail })
         })
         .await
-        .map_err(|error| CommandError::Internal(format!("playback read worker: {error}")))?
+        .map_err(playback_refusal)?
     }
 }
 crate::register_stateless_command!(CognitionPlayback);

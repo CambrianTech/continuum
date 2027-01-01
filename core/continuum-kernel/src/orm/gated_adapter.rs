@@ -5,9 +5,9 @@
 //! own. [`GatedAdapter`] reproduces that shape deterministically. Every write runs on a
 //! detached task; [`GatedAdapter::pause_next_write`] makes the next one wait at a gate
 //! the test opens, so a test can cancel the caller, act, release, and observe what the
-//! orphaned write did. Reads and schema calls pass straight through.
+//! orphaned write did. Reads and schema calls pass straight through, but for one told to refuse them.
 
-#![cfg(test)]
+#![cfg(any(test, feature = "test-fixtures"))]
 
 use std::sync::{Arc, Mutex};
 
@@ -23,24 +23,43 @@ use super::types::{BatchOperation, CollectionSchema, CollectionStats, DataRecord
 /// The handles of one paused write: it signals `entered` when it reaches the gate,
 /// waits for `release`, and signals `done` once the wrapped write has finished.
 #[derive(Clone)]
-pub(crate) struct PausedWrite {
+pub struct PausedWrite {
     pub entered: Arc<Notify>,
     pub release: Arc<Notify>,
     pub done: Arc<Notify>,
 }
 
-pub(crate) struct GatedAdapter {
+/// What one refuses, as a store in trouble does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Refuses {
+    Nothing,
+    Deletes,
+    QueriesOf(&'static str),
+}
+
+pub struct GatedAdapter {
     inner: Arc<dyn StorageAdapter>,
     next: Mutex<Option<PausedWrite>>,
+    refuses: Refuses,
 }
 
 impl GatedAdapter {
-    pub(crate) fn new(inner: Arc<dyn StorageAdapter>) -> Self {
-        Self { inner, next: Mutex::new(None) }
+    pub fn new(inner: Arc<dyn StorageAdapter>) -> Self {
+        Self { inner, next: Mutex::new(None), refuses: Refuses::Nothing }
+    }
+
+    /// One that refuses every delete, as a full or read-only disk does.
+    pub fn keeping_rows(inner: Arc<dyn StorageAdapter>) -> Self {
+        Self { inner, next: Mutex::new(None), refuses: Refuses::Deletes }
+    }
+
+    /// One that refuses every query of `collection`, as a store that cannot read it does.
+    pub fn not_answering_for(inner: Arc<dyn StorageAdapter>, collection: &'static str) -> Self {
+        Self { inner, next: Mutex::new(None), refuses: Refuses::QueriesOf(collection) }
     }
 
     /// Hold the next write at a gate. Only that one write is held.
-    pub(crate) fn pause_next_write(&self) -> PausedWrite {
+    pub fn pause_next_write(&self) -> PausedWrite {
         let paused = PausedWrite {
             entered: Arc::new(Notify::new()),
             release: Arc::new(Notify::new()),
@@ -94,6 +113,9 @@ impl StorageAdapter for GatedAdapter {
         self.inner.read(collection, id).await
     }
     async fn query(&self, query: StorageQuery) -> StorageResult<Vec<DataRecord>> {
+        if matches!(self.refuses, Refuses::QueriesOf(collection) if query.collection == collection) {
+            return StorageResult::err("this fixture cannot read that collection");
+        }
         self.inner.query(query).await
     }
     async fn query_with_join(&self, query: StorageQuery) -> StorageResult<Vec<DataRecord>> {
@@ -108,6 +130,9 @@ impl StorageAdapter for GatedAdapter {
             .await
     }
     async fn delete(&self, collection: &str, id: &UUID) -> StorageResult<bool> {
+        if self.refuses == Refuses::Deletes {
+            return StorageResult::err("this fixture keeps its rows");
+        }
         let (collection, id) = (collection.to_string(), id.clone());
         self.write(move |a| Box::pin(async move { a.delete(&collection, &id).await })).await
     }

@@ -2,6 +2,7 @@
 name = "continuum-orm-derive"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 description = "Procedural derive macros for continuum-core ORM entities — #[derive(Entity)] + #[entity(...)] field attributes. The Rust analogue of TS decorators."
 
 [lib]

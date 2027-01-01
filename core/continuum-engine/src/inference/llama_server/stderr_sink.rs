@@ -54,6 +54,11 @@ const RELAY_READY_WITHIN: std::time::Duration = std::time::Duration::from_secs(1
 /// reads the engine, the relay is killed and reaped, and the caller must not leave that engine
 /// serving.
 pub(super) async fn attach(stderr: tokio::process::ChildStderr, pid: u32, port: u16, watch: Box<dyn LineWatch>) -> Result<(), String> {
+    // A locally owned pipe remains readable after a short-lived child exits.
+    // Only a relay needs a live incarnation to rendezvous with its followers.
+    if !continuum_host::output_handoff::SUPPORTED {
+        return drain_here(stderr, pid, port, watch);
+    }
     let engine = EngineIncarnation::of(pid, port)
         .ok_or_else(|| format!("engine {pid}'s start time is unreadable, so no relay can name it"))?;
     let socket = process::endpoint(port).ok_or("no home directory for the engine's relay")?;
@@ -80,12 +85,14 @@ pub(super) async fn attach(stderr: tokio::process::ChildStderr, pid: u32, port: 
                 }
             }
         }
-        Handoff::Kept(stderr) => {
-            let path = child_log::llama_server_log(port).ok_or("no home directory for the engine's log")?;
-            child_log::drain_capped(stderr, path, Some(pid), watch);
-            Ok(())
-        }
+        Handoff::Kept(stderr) => drain_here(stderr, pid, port, watch),
     }
+}
+
+fn drain_here(stderr: tokio::process::ChildStderr, pid: u32, port: u16, watch: Box<dyn LineWatch>) -> Result<(), String> {
+    let path = child_log::llama_server_log(port).ok_or("no home directory for the engine's log")?;
+    child_log::drain_capped(stderr, path, Some(pid), watch);
+    Ok(())
 }
 
 /// A relay spawned and not yet proven ready. If the launch is cancelled while it waits, the

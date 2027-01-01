@@ -1,23 +1,24 @@
 //! Records a convergence attempt only once the existing process owner starts a generation.
-use super::{LlamaServerControl, ENGINE_CONVERGE_TRIED};
+use super::{ProcessOwner, ENGINE_CONVERGE_TRIED};
 use crate::inference::slots::EngineGeneration;
 
-pub(super) struct ConvergenceAttempt<'a, C: LlamaServerControl + ?Sized> {
-    ctrl: &'a C,
+pub(super) struct ConvergenceAttempt<'a> {
+    /// The process owner whose launches count; the in-process engine has none, so its attempts record nothing.
+    process: Option<&'a dyn ProcessOwner>,
     before: Option<EngineGeneration>,
     pair: Option<String>,
 }
 
-impl<'a, C: LlamaServerControl + ?Sized> ConvergenceAttempt<'a, C> {
-    pub(super) fn new(ctrl: &'a C, pair: Option<String>) -> Self {
-        Self { ctrl, before: ctrl.last_launch_generation(), pair }
+impl<'a> ConvergenceAttempt<'a> {
+    pub(super) fn new(process: Option<&'a dyn ProcessOwner>, pair: Option<String>) -> Self {
+        Self { process, before: process.and_then(|process| process.last_launch_generation()), pair }
     }
 }
 
-impl<C: LlamaServerControl + ?Sized> Drop for ConvergenceAttempt<'_, C> {
+impl Drop for ConvergenceAttempt<'_> {
     fn drop(&mut self) {
         let Some(pair) = self.pair.take() else { return };
-        let Some(after) = self.ctrl.last_launch_generation() else { return };
+        let Some(after) = self.process.and_then(|process| process.last_launch_generation()) else { return };
         if !self.before.as_ref().is_some_and(|before| before.same_engine(&after)) {
             *ENGINE_CONVERGE_TRIED.lock() = Some(pair);
         }
@@ -41,7 +42,7 @@ mod tests {
         *process.last_started.lock() = Some(first.clone());
         let refused = format!("refused-{}", uuid::Uuid::new_v4());
         {
-            let _attempt = ConvergenceAttempt::new(&process, Some(refused.clone()));
+            let _attempt = ConvergenceAttempt::new(Some(&process), Some(refused.clone()));
         }
         assert_ne!(ENGINE_CONVERGE_TRIED.lock().as_ref(), Some(&refused));
         first.observed_exit();
@@ -49,7 +50,7 @@ mod tests {
         let (started, observed) = tokio::sync::oneshot::channel();
         {
             let operation = async {
-                let _attempt = ConvergenceAttempt::new(&process, Some(cancelled.clone()));
+                let _attempt = ConvergenceAttempt::new(Some(&process), Some(cancelled.clone()));
                 *process.last_started.lock() = Some(transition.start_generation()?);
                 let _ = started.send(());
                 std::future::pending::<Result<(), String>>().await

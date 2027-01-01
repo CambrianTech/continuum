@@ -64,8 +64,8 @@ pub use stamp::{CapturedCredit, ClaimReceipt, CreditRole, OutcomeStamp, ServedPr
 
 mod executor;
 pub use executor::*;
-mod speech_discipline_trait;
-pub use speech_discipline_trait::*;
+mod submit;
+pub use submit::*;
 mod redrive;
 mod credit_acceptance_region;
 mod settle_slots;
@@ -112,6 +112,7 @@ pub mod test_support {
         use crate::ai::types::{ChatMessage, TextGenerationRequest, TextGenerationResponse};
         crate::genome::fine_tuning::LivedCall {
             capture: receipt.capture.clone().unwrap_or_default(), // unwrap_or_default: a cursorless receipt reads back as no call
+            prompt_held: crate::inference::lived::PromptHeld::Whole,
             request: TextGenerationRequest::new(
                 receipt.submitted_request_id,
                 vec![ChatMessage::text("user", "card: verify the regression")],

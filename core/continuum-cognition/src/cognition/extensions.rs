@@ -102,8 +102,6 @@ pub fn request_card_carry() {
 
 /// Where cognition's judgments become training credit (persona's training producer).
 pub trait CreditSink: Send + Sync + 'static {
-    /// Stage a gated echo (`marker`: the gate that refused it) as a speech-discipline example.
-    fn speech_discipline(&self, persona_id: Uuid, persona_name: String, base_model: String, burst: String, marker: &'static str);
     /// Settle the staged credit of every card that worked `instance`.
     fn settle_instance(&self, instance: &str, passed: bool);
     /// Settle one card's staged credit.
@@ -122,13 +120,6 @@ fn credit_sink(slot: &'static str) -> Option<Arc<dyn CreditSink>> {
         missing(slot);
     }
     sink
-}
-
-/// Empty slot: probed, and the echo is not staged.
-pub fn produce_speech_discipline(persona_id: Uuid, persona_name: String, base_model: String, burst: String, marker: &'static str) {
-    if let Some(sink) = credit_sink("credit_sink.speech_discipline") {
-        sink.speech_discipline(persona_id, persona_name, base_model, burst, marker);
-    }
 }
 
 /// Empty slot: probed, and the instance's credit stays staged.
@@ -168,6 +159,24 @@ pub fn touch_cognition_pulse(persona: Uuid, now_ms: u64) {
 pub type MarkPerceived = fn(persona: Uuid, room: Uuid, lamport: u64, event: Option<Uuid>, now_ms: u64);
 
 static MARK_PERCEIVED: RwLock<Option<MarkPerceived>> = RwLock::new(None);
+
+/// An open camera can change between actions even without speech. Only the binding
+/// borrows the burst. The returned completion observes this step's receipt.
+pub type RefreshSight = for<'a> fn(Uuid, &'a mut super::workspace::Burst, Option<super::workspace::TurnSource>)
+    -> Pin<Box<dyn Future<Output = Option<SlotFuture<()>>> + Send + 'a>>;
+static REFRESH_SIGHT: RwLock<Option<RefreshSight>> = RwLock::new(None);
+
+pub fn install_refresh_sight(refresh: RefreshSight) {
+    *REFRESH_SIGHT.write() = Some(refresh);
+}
+
+pub async fn refresh_sight(persona: Uuid, burst: &mut super::workspace::Burst, source: Option<super::workspace::TurnSource>) -> Option<SlotFuture<()>> {
+    let bind = *REFRESH_SIGHT.read();
+    match bind {
+        Some(bind) => bind(persona, burst, source).await,
+        None => { missing("refresh_sight"); None }
+    }
+}
 
 pub fn install_mark_perceived(mark: MarkPerceived) {
     *MARK_PERCEIVED.write() = Some(mark);

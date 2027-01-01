@@ -1,36 +1,49 @@
 use super::*;
-use crate::ai::inference_error::InferenceError;
+use continuum_types::ai::inference_error::InferenceError;
 
 /// A turn's prompt: its text, how much her mind needs it and which request it is.
-#[derive(Debug, Clone, Copy)]
 pub struct TurnPrompt<'a> {
     pub text: PromptText<'a>,
     /// How much her mind needs this turn: the Core ranks waiting turns by it.
     pub urgency: continuum_sage::component::Urgency,
     /// The submitted request's id, carried into the engine's transitions.
-    pub request: crate::ai::RequestId,
+    pub request: continuum_types::ai::types::RequestId,
+    /// Whether its prompt carries what only she may keep, as its owner said (`DispatchTerms::privacy`).
+    pub privacy: crate::inference::kept_turns::Privacy,
 }
 
 /// What an act sends the engine as her prompt.
-#[derive(Debug, Clone, Copy)]
 pub enum PromptText<'a> {
+    Images { parts: Vec<llama::VisualPart<'a, &'a [u8]>>, add_special: bool },
+    Visual { permits: Vec<continuum_frame_block::delivery::Delivery>, parts: Vec<llama::VisualPart<'a, llama::FrameInput>>, add_special: bool },
     /// Her whole prompt, rendered, and the head of it her next act will hold unchanged (her view, without the
     /// generation prompt), which the engine checkpoints her at; `None` for a turn with no view. `settled_prefix` is her
     /// settled front's text, what a collapse keeps (`Seams::settled`).
     Whole { text: &'a str, stable_prefix: Option<&'a str>, settled_prefix: Option<&'a str> },
     /// Only what follows `generation` (one of hers her stream ends with): `tail`, rendered by the model's own
     /// template from her turn's end. Her stream's tokens through that generation are never re-encoded.
-    After { generation: crate::ai::RequestId, tail: &'a str },
+    After { generation: continuum_types::ai::types::RequestId, tail: &'a str },
     /// Her whole prompt with her own generated turns sent as her ids between its rendered text: what her stream held
     /// when each turn was answered, never her turns re-rendered from text.
     Spliced { parts: &'a [super::super::persona_scheduler::PromptPart] },
+    /// A replay arm (`inference::onto`): `prefix`, a prompt of hers in her own ids as her capture kept them, then
+    /// `tail` rendered as a continuation's is. Read whole, on whatever stream the replay names: never appended to hers.
+    Onto { prefix: &'a [i32], tail: &'a str, lived: &'a crate::inference::onto::Onto },
 }
 
 impl PromptText<'_> {
     /// The rendered characters this act sends (her spans are ids, not text).
-    pub fn chars(self) -> usize {
+    pub fn chars(&self) -> usize {
+        fn chars<F>(parts: &[llama::VisualPart<'_, F>]) -> usize {
+            parts.iter().map(|part| match part {
+                llama::VisualPart::Text { text, .. } => text.len(),
+                llama::VisualPart::Frame(_) => 0,
+            }).sum()
+        }
         match self {
-            Self::Whole { text, .. } | Self::After { tail: text, .. } => text.len(),
+            Self::Whole { text, .. } | Self::After { tail: text, .. } | Self::Onto { tail: text, .. } => text.len(),
+            Self::Images { parts, .. } => chars(parts),
+            Self::Visual { parts, .. } => chars(parts),
             Self::Spliced { parts } => parts.iter().map(|part| match part {
                 super::super::persona_scheduler::PromptPart::Text(text) => text.len(),
                 super::super::persona_scheduler::PromptPart::Span(_) | super::super::persona_scheduler::PromptPart::Settled => 0,
@@ -49,6 +62,15 @@ pub(crate) enum EmbedPlanError {
 
 impl From<EmbedPlanError> for String {
     fn from(error: EmbedPlanError) -> Self { error.to_string() }
+}
+
+/// A turn as it leaves for the engine, as its record needs it: the stream it continues, the request it is, the
+/// genes it wears, and whose eyes what it lives is for (`None` for a replay arm, which is not a turn she lived).
+struct Leaving<'t> {
+    stream: crate::inference::backends::persona_scheduler::TurnStream,
+    request: crate::ai::RequestId,
+    lived: Option<crate::inference::kept_turns::Privacy>,
+    worn: &'t [crate::inference::backends::persona_scheduler::WornGene],
 }
 
 impl LlamaCppBackend {
@@ -209,81 +231,8 @@ impl LlamaCppBackend {
         Ok(arc)
     }
 
-    /// Single-shot multimodal generation: text prompt + one image →
-    /// generated text. Bypasses the continuous-batching scheduler
-    /// because image encoding produces tokens that aren't trivially
-    /// batchable with concurrent text seqs (image tokens have a
-    /// fixed positional layout dictated by the projector). Opens a
-    /// fresh per-call llama_context, evaluates the image+text via
-    /// `MtmdContext::eval_image`, then samples until EOG / max_tokens
-    /// / stop sequence. Concurrent multimodal calls each get their
-    /// own context — slower than batched but isolated and correct.
-    ///
-    /// `prompt_with_marker` MUST contain the model's media marker
-    /// (see `llama::MtmdContext::default_marker()`, typically
-    /// `<__media__>`) — that's where the image tokens splice in. If
-    /// the caller's text doesn't include it, `mtmd_tokenize` returns
-    /// an error and we surface it.
-    pub fn generate_with_image(
-        &self,
-        allocation: GenerationAllocation,
-        prompt_with_marker: &str,
-        image_bytes: &[u8],
-        max_tokens: usize,
-        sampler: llama::TurnSampler,
-        stop_sequences: &[&str],
-    ) -> Result<Answer, InferenceError> {
-        self.generate_with_media(
-            allocation,
-            prompt_with_marker,
-            image_bytes,
-            max_tokens,
-            sampler,
-            stop_sequences,
-            llama::MediaKind::Image,
-        )
-    }
-
-    /// Audio analogue of `generate_with_image`. Same single-shot
-    /// per-call-context pattern; the mtmd projector path inside auto-
-    /// detects audio vs image from the bytes' magic numbers but the
-    /// caller's `MediaKind::Audio` selects the capability check
-    /// (`supports_audio` instead of `supports_vision`) and shapes error
-    /// messages so a mistakenly-routed audio call doesn't surface as a
-    /// confusing "vision unsupported" error.
-    ///
-    /// Supported audio container formats are whatever miniaudio
-    /// understands inside the vendored llama.cpp build (wav, mp3, flac
-    /// per upstream `tools/mtmd/mtmd-helper.h`). The caller is expected
-    /// to deliver one of those — re-encoding from other formats is a
-    /// sensory-bridge concern, not the backend's.
+    /// Audio uses its own decoder until scheduled audio chunks are supported.
     pub fn generate_with_audio(
-        &self,
-        allocation: GenerationAllocation,
-        prompt_with_marker: &str,
-        audio_bytes: &[u8],
-        max_tokens: usize,
-        sampler: llama::TurnSampler,
-        stop_sequences: &[&str],
-    ) -> Result<Answer, InferenceError> {
-        self.generate_with_media(
-            allocation,
-            prompt_with_marker,
-            audio_bytes,
-            max_tokens,
-            sampler,
-            stop_sequences,
-            llama::MediaKind::Audio,
-        )
-    }
-
-    /// Internal workhorse for single-shot multimodal generation. Mirrors
-    /// the eval+sample loop the public methods need; the only thing that
-    /// differs per modality is the capability check (vision vs audio
-    /// projector support) and which `MtmdContext::eval_*` method runs.
-    /// Centralizing here avoids the 150-LOC duplication that would land
-    /// if image and audio paths were copy-pasted.
-    pub(super) fn generate_with_media(
         &self,
         allocation: GenerationAllocation,
         prompt_with_marker: &str,
@@ -291,36 +240,13 @@ impl LlamaCppBackend {
         max_tokens: usize,
         mut sampler: llama::TurnSampler,
         stop_sequences: &[&str],
-        kind: llama::MediaKind,
     ) -> Result<Answer, InferenceError> {
         let log = runtime::logger("llamacpp");
         let start = Instant::now();
         let mtmd = self.ensure_mtmd()?;
-        match kind {
-            llama::MediaKind::Image => {
-                if !mtmd.supports_vision() {
-                    return Err(format!(
-                        "model {}'s mmproj does not declare vision support — \
-                         caller passed an image but the projector is text-only or audio-only",
-                        self.model_id
-                    ).into());
-                }
-            }
-            llama::MediaKind::Audio => {
-                if !mtmd.supports_audio() {
-                    return Err(format!(
-                        "model {}'s mmproj does not declare audio support — \
-                         caller passed audio but the projector is text-only or vision-only",
-                        self.model_id
-                    ).into());
-                }
-            }
+        if !mtmd.supports_audio() {
+            return Err(InferenceError::Protocol("projector does not support audio".into()));
         }
-
-        // Per-call context — see method-level docstring on why we don't
-        // share the scheduler's context.
-        //
-        // Consume the caller's allocation after validating model capability.
         let per_seq = self.effective_context_length(allocation)?;
         let mut ctx = self
             .model
@@ -348,19 +274,11 @@ impl LlamaCppBackend {
             seq_id: 0,
             logits_last: true,
         };
-        let eval_result = match kind {
-            llama::MediaKind::Image => {
-                mtmd.eval_image(&mut ctx, prompt_with_marker, media_bytes, &eval_params)
-            }
-            llama::MediaKind::Audio => {
-                mtmd.eval_audio(&mut ctx, prompt_with_marker, media_bytes, &eval_params)
-            }
-        };
-        let n_past = eval_result.map_err(|e| format!("mtmd eval ({:?}) failed: {e}", kind))?;
+        let n_past = mtmd.eval_audio(&mut ctx, prompt_with_marker, media_bytes, &eval_params)
+            .map_err(|e| format!("mtmd audio eval failed: {e}"))?;
         let prefill = start.elapsed();
         log.info(&format!(
-            "mtmd eval done ({:?}): prompt+media consumed {} positions in {}ms",
-            kind,
+            "mtmd audio eval done: prompt and audio consumed {} positions in {}ms",
             n_past,
             start.elapsed().as_millis()
         ));
@@ -379,7 +297,7 @@ impl LlamaCppBackend {
         // honors -1 as that position.
         let capacity = super::super::persona_scheduler::Capacity::new(ctx.n_ctx() as usize);
         let end = loop {
-            let token = sampler.sample(&ctx, -1)?;
+            let token = sampler.sample(&ctx, -1).map_err(crate::ai::sampler_refused)?;
             if self.model.is_eog_token(token) {
                 break TurnEnd::Finished;
             }
@@ -408,7 +326,7 @@ impl LlamaCppBackend {
         };
 
         log.info(&format!(
-            "generate_with_image done: {} tokens in {}ms ({:.1} tok/s)",
+            "generate_with_audio done: {} tokens in {}ms ({:.1} tok/s)",
             tokens_generated,
             start.elapsed().as_millis(),
             tokens_generated as f64 / start.elapsed().as_secs_f64().max(0.001)
@@ -461,6 +379,7 @@ impl LlamaCppBackend {
         request: &str,
         fallback_template: impl FnOnce() -> Option<String>,
         reasoning: llama::ReasoningFormat,
+        origins: &[u32],
     ) -> Result<llama::ChatRender, llama::ChatRefusal> {
         let templates = self
             .chat
@@ -474,7 +393,7 @@ impl LlamaCppBackend {
         // A render reads the templates and never mutates them, so a lock poisoned by a panicking
         // render leaves them intact.
         let templates = templates.lock().unwrap_or_else(std::sync::PoisonError::into_inner); // unwrap_or_else: a poisoned render lock guards immutable templates
-        templates.render(request, reasoning)
+        templates.render_shown(request, reasoning, origins)
     }
 
     /// Her turn's sampler on this model: from `render` when her turn has one (its tool grammar,
@@ -497,6 +416,24 @@ impl LlamaCppBackend {
         self.genes.lock().wear(&self.model, gene)
     }
 
+    fn projector(&self, path: &std::path::Path) -> Result<llama::VisualProjector, super::super::persona_scheduler::SchedulerError> {
+        use super::super::persona_scheduler::{SchedulerError, Unprojected};
+        let start = Instant::now();
+        let loaded = llama::VisualProjector::load(path, Arc::clone(&self.model));
+        continuum_base::probe!(class = "engine.projector.done", model = %self.config.model_path.display(), elapsed_ms = start.elapsed().as_millis() as u64, ok = loaded.is_ok(), "the visual projector loader returned");
+        loaded.map_err(|why| SchedulerError::Projector(Unprojected::Load(why)))
+    }
+
+    /// Open the projector at `path` on the engine this backend serves, for the model it holds: a projector of another
+    /// width is refused by the loader. An engine that already sees, or has not started (its start reads the disk), is
+    /// left as it is.
+    pub(crate) fn see(&self, path: &std::path::Path) -> Result<(), super::super::persona_scheduler::SchedulerError> {
+        match self.scheduler.get() {
+            Some((_, Ok(serving))) if serving.preparer().is_none() => serving.see(self.projector(path)?),
+            _ => Ok(()),
+        }
+    }
+
     /// Lazily spawn (or get) the persona scheduler. Single instance per backend: it owns the context
     /// and the driver thread. The allocation is the Core's whole context, and the mind swapped in has
     /// all of it: one mind decodes at a time, so nothing divides it among minds.
@@ -505,7 +442,7 @@ impl LlamaCppBackend {
         let (bound, scheduler) = self.scheduler.get_or_init(|| {
             (
                 allocation,
-                Scheduler::spawn(
+                self.config.mmproj_path.as_deref().map(|path| self.projector(path)).transpose().and_then(|projector|Scheduler::spawn(
                     self.model.clone(),
                     SchedulerConfig {
                         model: self.config.model_path.display().to_string(),
@@ -520,7 +457,8 @@ impl LlamaCppBackend {
                         in_work: self.config.in_work.clone(), // cold: once, when the scheduler spawns
                         genes: Arc::clone(&self.genes),
                     },
-                ),
+                    projector,
+                )),
             )
         });
         if *bound != allocation {
@@ -560,11 +498,23 @@ impl LlamaCppBackend {
         let (response_tx, response_rx) = tokio::sync::mpsc::unbounded_channel::<TokenEvent>();
 
         // Tokenized here, on this act's own thread, so the engine thread never tokenizes.
+        let preparer = || -> Result<&llama::VisualPreparer, InferenceError> {
+            self.scheduler(allocation)?.preparer()
+                .ok_or_else(|| InferenceError::Protocol("no bound projector".into()))
+        };
+        let visual = |prepared: Result<llama::PreparedVisual, llama::MediaError>, permits| {
+            prepared.and_then(|prepared| Prompt::visual(Selection { prepared, permits }, Default::default()))
+                .map_err(|error| InferenceError::Protocol(error.to_string())) // cold: a refused visual input ends the turn
+        };
+        // The visual preparer takes ownership of the surfaces. Keep only the journal terms.
+        let lived = (!matches!(&turn.text, PromptText::Onto { .. })).then_some(turn.privacy);
         let prompt = match turn.text {
+            PromptText::Visual { parts, add_special, permits } => visual(preparer()?.prepare_surfaces(parts, add_special), permits)?,
+            PromptText::Images { parts, add_special } => visual(preparer()?.prepare_visual(&parts, add_special), Vec::new())?,
             PromptText::Whole { text, stable_prefix, settled_prefix } => {
                 let whole = super::super::persona_scheduler::WholeText { prompt: text, view: stable_prefix, settled: settled_prefix };
                 let (tokens, seams) = self.held_views.prepare(&self.model, stream.resident().map(|stream| stream.id()), whole)?;
-                Prompt::Whole { tokens, seams }
+                Prompt::Whole { tokens: tokens.into(), seams }
             }
             // only the tail is tokenized: the engine appends it to her blocks while they end with `generation`
             // (`History::follows`), so her own tokens are never copied out of the engine and sent back
@@ -572,13 +522,22 @@ impl LlamaCppBackend {
                 stream.resident().ok_or_else(|| InferenceError::Protocol("a continuation names no stream to continue".into()))?;
                 Prompt::After { generation, tail: self.model.tokenize(tail, false, true)? }
             }
+            PromptText::Onto { prefix, tail, lived } => {
+                let tail = self.model.tokenize(tail, false, true)?;
+                lived.tail_as_lived(&tail)?;
+                let mut tokens = Vec::with_capacity(prefix.len() + tail.len());
+                tokens.extend_from_slice(prefix);
+                tokens.extend(tail);
+                Prompt::Whole { tokens: tokens.into(), seams: Default::default() }
+            }
             PromptText::Spliced { parts } => {
                 let frame = self.scheduler(allocation)?.snapshot().borrow().frame;
                 let blocks = self.turn_blocks()?;
                 let (tokens, seams) = self.held_views.spliced(&self.model, &blocks, stream.resident().map(|stream| stream.id()), parts, frame)?;
-                Prompt::Whole { tokens, seams }
+                Prompt::Whole { tokens: tokens.into(), seams }
             }
         };
+        let living = self.living(Leaving { stream, request: turn.request, lived, worn: &worn }, &prompt)?;
         // her generated span is held once her act is answered, for the turn her view keeps
         let strand = stream.resident().map(|_| Keeping { request: turn.request, blocks: self.turn_blocks() });
         let req = GenerationRequest {
@@ -611,7 +570,48 @@ impl LlamaCppBackend {
             decode: Arc::new(move |ids| model.pieces_text(ids)),
             max_tokens,
             strand: strand.map(|keeping| (keeping, frames)),
+            living,
         })
+    }
+
+    /// The tokens of a turn of a stream of hers, as it leaves for the engine, for the capture that watches it and for who
+    /// keeps her turns: `None` when neither does, or when no stream of hers is continued (nothing of it is ever learned).
+    fn living(&self, leaving: Leaving<'_>, prompt: &Prompt) -> Result<Option<crate::inference::lived::Living>, InferenceError> {
+        use crate::inference::kept_turns::Privacy;
+        use crate::inference::lived::{Living, Sent, Served};
+        let Leaving { stream, request, lived, worn } = leaving;
+        let Some(stream) = stream.resident() else { return Ok(None) };
+        let capture = crate::inference::wire_tap::keeps(request);
+        let hers = match (lived, crate::inference::kept_turns::keeper()) {
+            // a replay arm reads her ids on a stream: not a turn she lived
+            (None, _) | (_, None) => None,
+            // her mind room's stream is her private thinking, whatever its prompt's owner said
+            (Some(privacy), Some(_)) => Some((stream, if stream.is_private() { Privacy::Private } else { privacy })),
+        };
+        if capture.is_none() && hers.is_none() {
+            return Ok(None);
+        }
+        let sent = match prompt {
+            // Projected rows and trailing text are absent from a token-only head.
+            Prompt::Visual { .. } => return Ok(None),
+            Prompt::Whole { tokens, .. } => Sent::Whole(Arc::clone(tokens)),
+            Prompt::After { generation, tail } => Sent::After { generation: *generation, tail: tail.as_slice().into() }, // cold: once for an act, on its own thread, the tail alone
+        };
+        let served = Served {
+            stream: stream.id(),
+            generation: request,
+            model: self.served_model(),
+            vocabulary: self.turn_blocks()?.revision().0,
+            genes: crate::inference::backends::persona_scheduler::genes_signature(worn),
+            prompt_tokens: 0, // counted by the engine: `Living::ended`
+            held: 0,
+        };
+        Ok(Some(Living { served, sent, capture, hers }))
+    }
+
+    /// The model as a turn's record names it, and as a lesson lived on it is asked for by.
+    pub(super) fn served_model(&self) -> String {
+        self.config.model_path.display().to_string() // cold: once for a captured act or a lesson, off the engine's thread
     }
 
     /// The loaded model's vocabulary: the revision her spans are decoded in, and the model that reads her text.
@@ -638,7 +638,7 @@ pub struct Vocabulary<'a> {
 /// Where her answered act's generation is kept: her generated span, as a block.
 struct Keeping {
     /// The act's request id: the generation her span is born under.
-    request: crate::ai::RequestId,
+    request: continuum_types::ai::types::RequestId,
     blocks: Result<Arc<super::TurnBlocks>, super::TurnBlockRefused>,
 }
 
@@ -646,7 +646,7 @@ impl Keeping {
     /// The ids the engine decoded for her (`held` in all, her prompt `prompt_tokens` of them: a sampled end-of-generation
     /// is never decoded, a token cut at her cap is emitted and never decoded) held as one block in token form, or her ids
     /// saved when the board has no room for it.
-    fn answered(&self, ids: &[i32], held: usize, prompt_tokens: usize, frame: u64) -> Option<crate::ai::generated_span::GeneratedSpan> {
+    fn answered(&self, ids: &[i32], held: usize, prompt_tokens: usize, frame: u64) -> Option<continuum_types::ai::generated_span::GeneratedSpan> {
         // the engine holds her prompt and what it decoded: fewer held than her prompt, or more decoded than she was
         // sent, is the engine's defect, said, never clamped into a span she did not write
         let Some(decoded) = held.checked_sub(prompt_tokens).and_then(|n| ids.get(..n)) else {
@@ -661,11 +661,11 @@ impl Keeping {
             }
         };
         let span = match blocks.generated(self.request, decoded, frame) {
-            Ok(block) => crate::ai::generated_span::GeneratedSpan::held(self.request, blocks.revision(), block),
+            Ok(block) => continuum_types::ai::generated_span::GeneratedSpan::held(self.request, blocks.revision(), block),
             Err(refused) => {
                 // the board had no room for its block: her span stays her ids, saved, and is sent as them
                 continuum_base::probe!(class = "blocks.generated.saved", request = %self.request, tokens = decoded.len() as u64, refused = %refused, "her span's block was refused: her span is kept as her ids");
-                crate::ai::generated_span::GeneratedSpan::saved(self.request, blocks.revision(), decoded.into())
+                continuum_types::ai::generated_span::GeneratedSpan::saved(self.request, blocks.revision(), decoded.into())
             }
         };
         Some(span)
@@ -689,6 +689,8 @@ pub struct TurnAnswer {
     /// a turn with no stream or no request id.
     /// and the engine's snapshot, whose frame her span is born at.
     strand: Option<(Keeping, tokio::sync::watch::Receiver<continuum_persona_engine::protocol::EngineSnapshot>)>,
+    /// The turn in tokens, for the capture that watches it and for who keeps her turns.
+    living: Option<crate::inference::lived::Living>,
 }
 
 /// The answer's text from its `ids`, decoded once, with any trailing stop sequence trimmed (Emit
@@ -716,7 +718,7 @@ pub struct Answer {
     pub ids: Vec<i32>,
     pub facts: TurnFacts,
     /// Her decoded span as a block in token form, when her act has a stream to keep it in and the node a place for it.
-    pub generated: Option<crate::ai::generated_span::GeneratedSpan>,
+    pub generated: Option<continuum_types::ai::generated_span::GeneratedSpan>,
 }
 
 impl TurnAnswer {
@@ -748,6 +750,16 @@ impl TurnAnswer {
                     ));
                     let generated = self.strand.as_ref().and_then(|(keeping, frames)| keeping.answered(&ids, facts.held, facts.prompt_tokens, frames.borrow().frame));
                     let text = answer_text(&ids, &self.decode, &self.stops).map_err(|refused| InferenceError::Protocol(refused.to_string()))?;
+                    if let Some(living) = self.living.take() {
+                        let (capture, hers) = (living.capture, living.hers);
+                        let lived = Arc::new(living.ended(facts.prompt_tokens, facts.held, &ids));
+                        if let Some(keep) = capture {
+                            crate::inference::wire_tap::lived(lived.served.generation, lived.kept(keep));
+                        }
+                        if let (Some((stream, privacy)), Some(keeper)) = (hers, crate::inference::kept_turns::keeper()) {
+                            keeper.turn(crate::inference::kept_turns::Turn { stream, lived, privacy });
+                        }
+                    }
                     return Ok(Answer { text, ids, facts, generated });
                 }
                 Some(TokenEvent::Exceeded(exceeded)) => {
@@ -756,9 +768,7 @@ impl TurnAnswer {
                     return Err(refit_to(exceeded));
                 }
                 Some(TokenEvent::ContinuationLost(lost)) => return Err(InferenceError::ContinuationLost(lost)),
-                Some(TokenEvent::Error(e)) => {
-                    return Err(InferenceError::Transient(format!("scheduler error: {e}")));
-                }
+                Some(TokenEvent::Error(e)) => return Err(e),
                 None => {
                     return Err(InferenceError::Transient("scheduler closed without Done event".to_string()));
                 }
@@ -788,7 +798,7 @@ mod tests {
         let (refusal, events) = tokio::sync::mpsc::unbounded_channel();
         let exceeded = crate::inference::backends::persona_scheduler::Exceeded { prompt_tokens: 24_202, capacity: 24_320 };
         assert!(refusal.send(TokenEvent::Exceeded(exceeded)).is_ok());
-        let answer = TurnAnswer { events, started: Instant::now(), prompt_chars: 0, stops: Vec::new(), decode: fake_decode(), max_tokens: 0, strand: None };
+        let answer = TurnAnswer { events, started: Instant::now(), prompt_chars: 0, stops: Vec::new(), decode: fake_decode(), max_tokens: 0, strand: None, living: None };
         let refused = answer.collect().await;
         assert!(
             matches!(refused, Err(InferenceError::ContextExceeded { requested: 24_202, available: 24_320 })),
@@ -826,7 +836,7 @@ mod tests {
         let zero = std::time::Duration::ZERO;
         let facts = TurnFacts { prompt_tokens: 0, reused_tokens: 0, generated: 7, held: 7, prefill: zero, decode: zero, elapsed: zero, end: crate::inference::backends::persona_scheduler::TurnEnd::Stopped };
         assert!(tell.send(TokenEvent::Done(facts)).is_ok());
-        let answer = TurnAnswer { events, started: Instant::now(), prompt_chars: 0, stops: vec!["zz".into()], decode, max_tokens: 16, strand: None };
+        let answer = TurnAnswer { events, started: Instant::now(), prompt_chars: 0, stops: vec!["zz".into()], decode, max_tokens: 16, strand: None, living: None };
         let answer = answer.collect().await.expect("test: the answer ends");
         assert_eq!(answer.text, "hello", "decoded from every id, its trailing stop trimmed");
         assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1, "one decode for the whole answer");

@@ -3,7 +3,7 @@
 //! A [`ResourceLease`] is the handle the [resource authority](super) hands a
 //! consumer: "you hold N bytes of this `kind` until `expires_at_ms`; renew to
 //! keep it, or I will ask for it back." It is the **byte-residency** sibling of
-//! this module's [`ThroughputLease`](crate::resources::throughput_lease::ThroughputLease): the throughput
+//! this module's [`ThroughputLease`](continuum_machine::throughput_lease::ThroughputLease): the throughput
 //! lease admits a *transient job* to a concurrency lane (cost-units, slots);
 //! this lease tracks *durable bytes* a subsystem holds (a loaded model sits in
 //! VRAM for hours). Same Graceful/Hard/Pinned revocation vocabulary; different
@@ -16,47 +16,10 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-/// The physical resource axes one machine (or one container) hands out: device memory, host memory, and
-/// disk on each volume. Ports/handles can join later; these are the axes the authority must account for
-/// first (the ones that OOM or ENOSPC a node).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
-#[serde(rename_all = "kebab-case")]
-#[ts(
-    export,
-    export_to = "../../../protocol/typescript/resources/ResourceKind.ts"
-)]
-pub enum ResourceKind {
-    /// GPU memory. On UMA (Apple Silicon) this overlaps `Ram` physically; the
-    /// authority's scan layer is responsible for not double-counting.
-    Vram,
-    /// System RAM (resident set the consumer holds).
-    Ram,
-    /// On-disk footprint on one volume (model weights, caches, spill): each drive is its own axis, so a
-    /// full system drive refuses only what must live on it (the 5090, 2026-12-14: C: past its line
-    /// refused every region 1,238 times while D: had 7.9 TB free).
-    Disk(crate::system_resources::volume::Volume),
-}
-
-impl ResourceKind {
-    pub fn label(self) -> &'static str {
-        match self {
-            ResourceKind::Vram => "vram",
-            ResourceKind::Ram => "ram",
-            ResourceKind::Disk(_) => "disk",
-        }
-    }
-
-    /// The axis's name, unique on this node: a disk axis carries its volume.
-    pub fn name(self) -> String {
-        match self {
-            ResourceKind::Disk(volume) => format!("disk-{volume}"),
-            ResourceKind::Vram | ResourceKind::Ram => self.label().to_owned(),
-        }
-    }
-}
+pub use continuum_types::resource_kind::ResourceKind;
 
 /// How willing a lease is to be reclaimed under pressure. Mirrors inference planning's
-/// [`ThroughputLeaseRevocationPolicy`](crate::resources::throughput_lease::ThroughputLeaseRevocationPolicy)
+/// [`ThroughputLeaseRevocationPolicy`](continuum_machine::throughput_lease::ThroughputLeaseRevocationPolicy)
 /// so the two axes speak the same revocation vocabulary. Convergence onto one
 /// shared enum is deferred — noted, not forced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]

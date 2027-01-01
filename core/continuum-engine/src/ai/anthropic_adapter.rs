@@ -170,7 +170,7 @@ impl AnthropicAdapter {
                                     "text": text
                                 })),
                                 ContentPart::Image { image } => {
-                                    let source = if let Some(b64) = &image.base64 {
+                                    let source = if let Some(b64) = &image.data {
                                         let media = image.mime_type.as_deref().ok_or(AnthropicFormatError::ImageWithoutMediaType)?;
                                         json!({"type": "base64", "media_type": media, "data": b64})
                                     } else if let Some(url) = &image.url {

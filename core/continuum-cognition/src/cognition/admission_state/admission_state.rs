@@ -34,9 +34,11 @@ impl AdmissionState {
             engrams: Mutex::new(Vec::new()),
             recall_metadata,
             persistence: RwLock::new(persistence),
+            letting_go: tokio::sync::Mutex::new(()),
             owner_id: RwLock::new(None),
             graph: crate::cognition::engram_graph::EngramGraph::new(),
             tool_heads: None,
+            digested: None,
         }
     }
 
@@ -80,18 +82,25 @@ impl AdmissionState {
             engrams: Mutex::new(loaded_engrams),
             recall_metadata,
             persistence: RwLock::new(persistence),
+            letting_go: tokio::sync::Mutex::new(()),
             owner_id: RwLock::new(None),
             // Edges are not yet durable — a rehydrated store starts with an
             // empty graph and re-accumulates from live acts. Sidecar
             // persistence is the next slice (CAUSAL-MEMORY-GRAPH.md §4).
             graph: crate::cognition::engram_graph::EngramGraph::new(),
             tool_heads: None,
+            digested: None,
         }
     }
 
     /// Her tool head's row store, when this state has a disk.
     pub fn tool_heads(&self) -> Option<&Arc<crate::orm::OrmStore<crate::cognition::tool_head::entity::ToolHeadRecord>>> {
         self.tool_heads.as_ref()
+    }
+
+    /// The row store of the episodes her dreams digested, when this state has a disk.
+    pub fn digested(&self) -> Option<&Arc<crate::orm::OrmStore<crate::cognition::digested_episodes::DigestedRecord>>> {
+        self.digested.as_ref()
     }
 
     /// Borrow the shared recall metadata registry. Recall + decay tick
@@ -224,6 +233,7 @@ impl AdmissionState {
         // "row not found" miss; with the prime, it's an O(1) typed
         // update.
         let sink_concrete = Arc::new(OrmPersistenceSink::new(
+            Arc::clone(&adapter),
             Arc::clone(&engram_store),
             Arc::clone(&metadata_store),
         ));
@@ -242,6 +252,9 @@ impl AdmissionState {
         let tool_heads = Arc::new(
             OrmStore::<crate::cognition::tool_head::entity::ToolHeadRecord>::new(Arc::clone(&adapter)).await?,
         );
+        let digested = Arc::new(
+            OrmStore::<crate::cognition::digested_episodes::DigestedRecord>::new(Arc::clone(&adapter)).await?,
+        );
         let mut state = Self::new_rehydrated(
             recall_metadata,
             sink_concrete
@@ -250,6 +263,7 @@ impl AdmissionState {
             metadata,
         );
         state.tool_heads = Some(tool_heads);
+        state.digested = Some(digested);
         Ok(state)
     }
 
@@ -341,15 +355,19 @@ impl AdmissionState {
         self.seen_content.record(hash, engram.id);
         let metadata = fresh_recall();
         self.recall_metadata.admit(engram.id, metadata);
-        self.persistence
-            .read()
-            .observe_admission(&engram, metadata);
-        self.engrams.lock().push(engram.clone());
+        self.hold(&engram, metadata);
 
         Ok(AdmissionDecision::Admit {
             engram,
             why: "self-produced reflection admitted (SelfTrust, no external envelope)".to_string(),
         })
+    }
+
+    /// Take `engram` into memory. Its write is counted by the sink before anyone can see it, so whoever lets go of
+    /// what they see waits for that write first.
+    fn hold(&self, engram: &Engram, metadata: crate::cognition::recall_metadata::RecallMetadata) {
+        self.persistence.read().observe_admission(engram, metadata);
+        self.engrams.lock().push(engram.clone());
     }
 
     /// Apply the decision's side-effects to the stores. Pulled out so the
@@ -368,15 +386,7 @@ impl AdmissionState {
         match decision {
             AdmissionDecision::Admit { engram, .. } => {
                 let metadata = self.record_admitted(engram);
-                self.engrams.lock().push(engram.clone());
-                // Observe the admission through the persistence sink.
-                // NoopSink (default) does nothing; OrmPersistenceSink
-                // fires-and-forgets the disk write through tokio::spawn.
-                // The metadata snapshot reflects the just-admitted
-                // default state (admit_with_defaults above).
-                self.persistence
-                    .read()
-                    .observe_admission(engram, metadata);
+                self.hold(engram, metadata);
             }
             AdmissionDecision::Quarantine { engram, .. } => {
                 // Replay-only recording — see method-doc Quarantine note.
@@ -448,6 +458,11 @@ impl AdmissionState {
     }
 
     //--- read-only inspection (for tests + future recall surface) -----------
+
+    /// Every engram she holds, by id.
+    pub fn engram_ids(&self) -> std::collections::HashSet<Uuid> {
+        self.engrams.lock().iter().map(|e| e.id).collect()
+    }
 
     /// Number of admitted engrams currently in this persona's store.
     pub fn engram_count(&self) -> usize {
@@ -665,37 +680,43 @@ impl AdmissionState {
             .collect()
     }
 
-    /// Select whole, unprocessed episodes newest first, before cloning payloads.
-    /// Charge the inline record, text and keys against the caller's observation
-    /// budget. The returned flag distinguishes a bounded selection from exhaustion.
-    pub fn recall_episodes(
-        &self,
-        seen: Option<&std::collections::HashSet<Uuid>>,
-        mut bytes: usize,
-    ) -> (Vec<Engram>, bool) {
-        let mut selected = Vec::new();
-        let mut limited = false;
+    /// What a dream reads next: her unread episodes, clustered by their first recall key. A key that recurs is a
+    /// pattern; one episode is not. Mechanical grouping: the learned step is the distillation, not this.
+    ///
+    /// The cluster she began to live first comes first and each is as she lived it, so an episode that arrives joins
+    /// the end of its cluster and a new cluster comes after the others: what a stopped dream had read is the start of
+    /// what the next one asks (card dd55afa6). A cluster takes the oldest of its episodes that fit what is left of
+    /// `bytes`, and nothing at all when fewer than two do. Chosen one by one across keys, the oldest that fit could be
+    /// one of each, no cluster among them and the same ones every time, so she never dreamt again (Codex and Fable).
+    ///
+    /// The inline record, text and keys are charged before any payload is cloned. The flag distinguishes a bounded
+    /// selection from exhaustion.
+    pub fn recall_clusters(&self, seen: &std::collections::HashSet<Uuid>, mut bytes: usize) -> (Vec<Vec<Engram>>, bool) {
         let engrams = self.engrams.lock();
-        for episode in engrams.iter().rev() {
-            if episode.kind != crate::cognition::engram::EngramKind::Episodic
-                || seen.is_some_and(|ids| ids.contains(&episode.id))
-                || episode.recall_keys.is_empty()
-            {
-                continue;
+        let mut places: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        let mut unread: Vec<Vec<&Engram>> = Vec::new();
+        for episode in engrams.iter().filter(|e| e.kind == crate::cognition::engram::EngramKind::Episodic && !seen.contains(&e.id)) {
+            let Some(key) = episode.recall_keys.first() else { continue };
+            let place = *places.entry(key).or_insert(unread.len());
+            if place == unread.len() {
+                unread.push(Vec::new());
             }
-            let charge = episode.recall_keys.iter().fold(
-                std::mem::size_of::<Engram>().saturating_add(episode.content.len()),
-                |sum, key| sum.saturating_add(std::mem::size_of::<String>()).saturating_add(key.len()),
-            );
-            let Some(rest) = bytes.checked_sub(charge) else {
-                // Oversized arrivals cannot starve earlier, smaller episodes.
-                limited = true;
-                continue;
-            };
-            bytes = rest;
-            selected.push(episode.clone());
+            unread[place].push(episode);
         }
-        (selected, limited)
+        let mut clusters = Vec::new();
+        let mut limited = false;
+        for lived in unread.iter().filter(|lived| lived.len() > 1) {
+            let mut left = bytes;
+            // an episode too large for what is left cannot starve the smaller ones after it
+            let fits = |episode: &&&Engram| left.checked_sub(recall_charge(episode)).map(|rest| left = rest).is_some();
+            let taken: Vec<&Engram> = lived.iter().filter(fits).copied().collect();
+            limited |= taken.len() < lived.len();
+            if taken.len() > 1 {
+                bytes = left;
+                clusters.push(taken.into_iter().cloned().collect());
+            }
+        }
+        (clusters, limited)
     }
 
     pub fn recall_recent(&self, limit: usize) -> Vec<Engram> {
@@ -705,84 +726,11 @@ impl AdmissionState {
         let engrams = self.engrams.lock();
         engrams.iter().rev().take(limit).cloned().collect()
     }
+}
 
-    /// The AMNESIA FLASH (Joel's "MIB lamp"): drop every engram tagged with `context_id`,
-    /// returning how many were forgotten. This is what lets a benchmark be a PROCTORED EXAM of
-    /// the NATURAL living persona — she sits the exam with her full memory intact (never a
-    /// stripped fork), and afterward we neuralyze JUST that exam's episode so the answer key
-    /// can't leak into what she carries forward or trains on. Scoped strictly by `context_id`
-    /// (the exam's own context), so her life's other memories are untouched. In-memory drop;
-    /// the ORM/persistence sink deletion for the durable row is a follow-up (the eval fork uses
-    /// a NoopSink, so nothing durable is written during an exam anyway).
-    /// See [[benchmarks-are-proctored-exams-of-the-natural-living-persona]].
-    pub fn forget_context(&self, context_id: Uuid) -> usize {
-        let mut engrams = self.engrams.lock();
-        let before = engrams.len();
-        engrams.retain(|e| e.context_id != Some(context_id));
-        before - engrams.len()
-    }
-
-    /// The SURGICAL complement to [`forget_context`](Self::forget_context):
-    /// walk every engram and scrub a policy-defined *class* of content out of
-    /// its `content` and `recall_keys`, keeping the engram (its id, salience,
-    /// recall history, provenance) otherwise intact. Where `forget_context`
-    /// drops a whole exam episode, `redact` keeps the memory of *having been
-    /// asked and having answered* and excises only the crib sheet — the held-out
-    /// answer key, a leaked secret, PII on export. Returns an aggregate report
-    /// of what was removed across the whole store.
-    ///
-    /// Durable: every rewritten engram is re-saved through the persistence sink
-    /// (`observe_content_update`) so the scrub survives restart. A noop policy
-    /// (no detectors) short-circuits — no store walk, no lock churn.
-    ///
-    /// Note on dedup: rewriting `content` changes its hash, so the
-    /// `seen_content` map's old-hash→id pointer goes stale. That is harmless and
-    /// arguably correct — the pre-redaction content is gone, so a future admit of
-    /// the *old* text should NOT dedup against a memory that no longer holds it.
-    pub fn redact(
-        &self,
-        policy: &crate::cognition::redaction::RedactionPolicy,
-    ) -> crate::cognition::redaction::RedactionReport {
-        let mut total = crate::cognition::redaction::RedactionReport::default();
-        if policy.is_noop() {
-            return total;
-        }
-
-        // Rewrite in-memory under the engrams lock; collect the changed rows to
-        // persist AFTER releasing it (never hold the store lock across the sink).
-        let mut changed: Vec<Engram> = Vec::new();
-        {
-            let mut engrams = self.engrams.lock();
-            for engram in engrams.iter_mut() {
-                let mut touched = false;
-                let (new_content, r) = policy.redact(&engram.content);
-                if !r.is_empty() {
-                    engram.content = new_content;
-                    total.merge(&r);
-                    touched = true;
-                }
-                for key in engram.recall_keys.iter_mut() {
-                    let (new_key, rk) = policy.redact(key);
-                    if !rk.is_empty() {
-                        *key = new_key;
-                        total.merge(&rk);
-                        touched = true;
-                    }
-                }
-                if touched {
-                    changed.push(engram.clone());
-                }
-            }
-        }
-
-        if !changed.is_empty() {
-            let sink = self.persistence.read().clone();
-            for engram in &changed {
-                sink.observe_content_update(engram);
-            }
-        }
-        total
-    }
+/// What one episode costs a recall's budget: its inline record, its text and its keys.
+fn recall_charge(episode: &Engram) -> usize {
+    episode.recall_keys.iter().fold(std::mem::size_of::<Engram>().saturating_add(episode.content.len()), |sum, key| sum.saturating_add(std::mem::size_of::<String>()).saturating_add(key.len()))
 }
 
 /// The recall metadata an engram starts with when it is admitted: neutral salience, its decay clock starting now.

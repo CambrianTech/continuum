@@ -27,7 +27,7 @@
 
 use continuum_base::time::EpochMs;
 use crate::docker_tier::DockerTierProbe;
-use crate::paging::{ResourcePool, ResourcePoolEntry};
+use continuum_machine::paging::{ResourcePool, ResourcePoolEntry};
 use crate::runtime;
 use serde::{Deserialize, Serialize};
 use std::process::{Command, Stdio};

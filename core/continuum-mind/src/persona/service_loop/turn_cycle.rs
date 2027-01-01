@@ -25,7 +25,8 @@ pub(super) struct SpokenTurn {
 
 /// What the cycle needs beyond the trigger: the burst it reasons over and the engram of
 /// the message that woke the turn.
-pub(super) struct CycleInput {
+pub(super) struct CycleInput<'a> {
+    pub(super) mind: &'a mut MindWakeState,
     pub(super) workspace_burst: crate::cognition::workspace::Burst,
     pub(super) wake_engram: Option<Uuid>,
 }
@@ -39,7 +40,7 @@ pub(super) async fn run_turn_cycle(
     deferred_input: &mut crate::persona::wake_backlog::PendingInput,
     phase_timings: &mut PhaseTimings,
     trigger: TurnTrigger<'_>,
-    input: CycleInput,
+    input: CycleInput<'_>,
 ) -> CycleVerdict {
     let TurnTrigger {
         msg,
@@ -48,25 +49,13 @@ pub(super) async fn run_turn_cycle(
     } = trigger;
     let turn_room = room.as_uuid();
     let CycleInput {
+        mind,
         workspace_burst,
         wake_engram,
     } = input;
     let respond_started = std::time::Instant::now();
     // A turn in her mind room runs on her MIND cycle (PRIVACY-OF-THOUGHT.md §4).
     let cycle = ctx.cycles.for_room(turn_room);
-    // HER GENES ARE IN HER HEAD ON EVERY TURN, chosen by what her mind is on
-    // (GENE-REUSE-FORK-MINT §3d): every gene whose region the turn's focused line is
-    // inside, weighted by depth (`genome::composer`). They stay on her cycle until
-    // the next turn selects, so nothing between turns flips her slot's adapters (each
-    // flip clears her KV); a changed set waits for her view's next start (card
-    // c4905d7f). Unreadable: the genome she has. The receipt names the genes that ran
-    // (GenerationReceipt::genes).
-    // Nothing said (a wake briefing alone): no line to choose by, so her genes stay as the blocks of the
-    // activity this turn continues hold them (each activity of hers its own stream, `mind_room::Stream::of`).
-    cycle.ask_genes(match crate::cognition::recall_faculty::focused_query(&workspace_burst.rendered) {
-        Some(need) => crate::cognition::genome_slot::Asked::By(need.to_owned()),
-        None => crate::cognition::genome_slot::Asked::Kept,
-    });
     // Run the mind over the metadata-rich burst built above
     // (WHO/WHEN/WHAT per inbox item, own posts attributed, room as the
     // WHERE). Recall (the persona's own memories) is injected by the
@@ -173,6 +162,9 @@ pub(super) async fn run_turn_cycle(
         TokenRail::room_turn(conversation.stream_citizen(), &ctx.identity.agent_name, turn_room, ctx.identity.peer_id.as_uuid()),
     );
     let turn_act_count;
+    let mut workspace_burst = workspace_burst;
+    let speaker = crate::cognition::workspace::TurnSource { room: msg.room_id, event: msg.event_id, lamport: msg.lamport };
+    let camera = crate::persona::senses::TurnSight::bind(ctx.identity.peer_id.as_uuid(), msg.room_id, &mut workspace_burst, Some(speaker)).await;
     let (step, turn_metrics, settled_receipts, turn_credit, card_sync) = {
         // A citizen holding a card works at that repo, in a ROOM turn too: the turn
         // is bound to her card claim's hands (card fc9e9fd7), its credit captured on
@@ -185,7 +177,7 @@ pub(super) async fn run_turn_cycle(
             &msg.render_content(),
             workspace_burst,
             framing,
-            LIVE_MAX_ACTS,
+            Some(&mut || mind.after_message_act(turn_room, deferred_input, camera.as_ref())),
             conversation,
         )
         .await;
@@ -199,6 +191,10 @@ pub(super) async fn run_turn_cycle(
         let (step, metrics, receipts) = crate::cognition::act_observe::SettleStep::from_settled(outcome);
         (step, metrics, receipts, credit, card_sync)
     };
+    if let Some(camera) = camera {
+        if let Some(view) = camera.observed_view() { mind.record_view(view); }
+        camera.finish().await;
+    }
     // The credit is the turn's held CARD, captured with it, NOT read back out of
     // `acting_card_of`, a mutable persona-global that a later focus rebind would
     // re-attribute to the wrong card (card 0d51573a); and not off her hands, which a

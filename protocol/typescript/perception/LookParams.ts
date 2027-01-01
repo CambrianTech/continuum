@@ -10,6 +10,14 @@ import type { LookDetail } from "./LookDetail";
  */
 export type LookParams = { 
 /**
+ * The activity whose cameras to look at, by id: one you have opened a camera in. Omit: the one you are in now.
+ */
+room?: string, 
+/**
+ * One camera, by its name (`track`). Omit to see every camera of whoever you look at.
+ */
+camera?: string, 
+/**
  * Who to look at — a live-call participant id. Omit to see EVERYONE at once (a
  * contact sheet of every participant's current frame).
  */

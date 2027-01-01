@@ -28,6 +28,9 @@ use crate::ai::types::{
 use super::peer_breaker::{self, PeerBreaker, COLD_AFTER_DEADLINES, COLD_WINDOW};
 use super::protocol::{RemoteInferenceError, RemoteInferenceRequest};
 use super::transport::AircInferenceTransport;
+use crate::ai::inference_error::InferenceError;
+use crate::capacity::gossip::CapabilityId;
+use crate::inference::llamacpp_adapter::frames::{seeing::SeesFrames, FrameInputs};
 
 /// Provider ID used to register + select this adapter from the
 /// global AdapterRegistry. `Commands.execute('inference/llm/request',
@@ -270,6 +273,10 @@ impl AIProviderAdapter for AircRemoteInferenceAdapter {
         "Airc Remote (grid-routed)"
     }
 
+    fn beside(self: Arc<Self>) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+        Some(self)
+    }
+
     fn capabilities(&self) -> AdapterCapabilities {
         // Capabilities depend on the REMOTE peer's adapter, which
         // this adapter doesn't introspect. Advertise the
@@ -329,7 +336,7 @@ impl AIProviderAdapter for AircRemoteInferenceAdapter {
         sink: tokio::sync::mpsc::UnboundedSender<GenerationChunk>,
         dispatched: crate::ai::adapter::Dispatched,
     ) -> Result<TextGenerationResponse, String> {
-        self.generate_with(request, dispatched.terms().think.budget(), sink).await
+        self.generate_with(RemoteInferenceRequest::new(request).with_think(dispatched.terms().think.budget()), sink).await
     }
 
     async fn health_check(&self) -> HealthStatus {
@@ -444,11 +451,10 @@ impl AIProviderAdapter for AircRemoteInferenceAdapter {
 
 
 impl AircRemoteInferenceAdapter {
-    /// The remote lane's generation, carrying the requester's think budget to the seat.
+    /// The remote lane's generation: `envelope` is what crosses to the seat, addressed here.
     async fn generate_with(
         &self,
-        mut request: TextGenerationRequest,
-        think: Option<crate::ai::types::ThinkBudget>,
+        mut envelope: RemoteInferenceRequest,
         sink: tokio::sync::mpsc::UnboundedSender<GenerationChunk>,
     ) -> Result<TextGenerationResponse, String> {
         // The lane serves ONE model and the peer refuses any other: a request
@@ -457,7 +463,7 @@ impl AircRemoteInferenceAdapter {
         // served model (serving: Qwen3.8-27B)"). The lane's model is the
         // truth for every request on it; a caller's different name is noted.
         if let Some(lane_model) = &self.default_model {
-            if let Some(requested) = &request.model {
+            if let Some(requested) = &envelope.text_request.model {
                 if requested != lane_model {
                     continuum_base::probe!(
                         class = "remote_lane.model_overridden",
@@ -468,7 +474,7 @@ impl AircRemoteInferenceAdapter {
                     );
                 }
             }
-            request.model = Some(lane_model.clone());
+            envelope.text_request.model = Some(lane_model.clone());
         }
         if self.is_cold() {
             continuum_base::probe!(
@@ -497,7 +503,6 @@ impl AircRemoteInferenceAdapter {
             }
             .to_string());
         }
-        let mut envelope = RemoteInferenceRequest::new(request).with_think(think);
         if let Some(peer) = &self.default_target_peer {
             envelope = envelope.with_target_peer(peer.clone());
         }
@@ -569,19 +574,39 @@ impl AircRemoteInferenceAdapter {
         Ok(text)
     }
 
-    /// The seat this lane reaches takes a think budget: its beacon advertises
-    /// `CapabilityId::RemoteThinkBudget` (affirmative membership, never a version guess).
-    fn seat_takes_think(&self, model: Option<&str>) -> bool {
+    /// The seat this lane reaches shows a turn its camera views, with the model it serves now.
+    pub fn seat_sees(&self) -> bool {
+        self.seat_takes(self.default_model.as_deref(), CapabilityId::RemoteSight)
+    }
+
+    /// The seat this lane reaches advertises `needed` on its beacon (affirmative membership, never a version guess).
+    fn seat_takes(&self, model: Option<&str>, needed: CapabilityId) -> bool {
         let seat = self.default_target_peer.as_deref().and_then(|peer| uuid::Uuid::parse_str(peer).ok());
         let offer = seat.and_then(|seat| super::seat_deadline::heard_seat_offer(seat, model, EpochMs::now_or_latest().millis()));
-        takes_think(offer.as_ref())
+        takes(offer.as_ref(), needed)
+    }
+
+    /// What this lane refuses before anything crosses: terms a seat cannot be held to.
+    fn enforceable(&self, request: &TextGenerationRequest, terms: &crate::ai::types::DispatchTerms) -> Result<(), InferenceError> {
+        // a peer is a wire: `reads` would not cross it, and the peer would run the role's request as an open one
+        crate::ai::adapter::refuse_reading(request)?;
+        crate::ai::adapter::refuse_unenforceable_admission(request, terms)?;
+        // which peer still holds her stream is not tracked here, and a peer's refusal does not cross typed
+        crate::ai::adapter::refuse_continuation(terms)?;
+        let model = self.default_model.as_deref().or(request.model.as_deref());
+        if terms.think.budget().is_some() && !self.seat_takes(model, CapabilityId::RemoteThinkBudget) {
+            return Err(InferenceError::ThinkUnenforceable {
+                model: model.unwrap_or_default().to_owned(), // unwrap_or_default: no lane model and none requested is said as empty
+            });
+        }
+        Ok(())
     }
 }
 
-/// Whether a seat's offer advertises the think budget; no offer heard takes nothing.
-fn takes_think(offer: Option<&crate::capacity::gossip::CapacityOffer>) -> bool {
+/// Whether a seat's offer advertises `needed`; no offer heard takes nothing.
+fn takes(offer: Option<&crate::capacity::gossip::CapacityOffer>, needed: CapabilityId) -> bool {
     offer.is_some_and(|offer| {
-        crate::capacity::gossip::capability_decision(offer, crate::capacity::gossip::CapabilityId::RemoteThinkBudget)
+        crate::capacity::gossip::capability_decision(offer, needed)
             == crate::capacity::gossip::CapabilityDecision::Allow
     })
 }
@@ -596,16 +621,29 @@ impl crate::ai::adapter::DispatchTermsPolicy for AircRemoteInferenceAdapter {
         terms: crate::ai::types::DispatchTerms,
         sink: tokio::sync::mpsc::UnboundedSender<GenerationChunk>,
     ) -> Result<TextGenerationResponse, crate::ai::inference_error::InferenceError> {
-        crate::ai::adapter::refuse_unenforceable_admission(&request, &terms)?;
-        // which peer still holds her stream is not tracked here, and a peer's refusal does not cross typed
-        crate::ai::adapter::refuse_continuation(&terms)?;
-        let model = self.default_model.as_deref().or(request.model.as_deref());
-        if terms.think.budget().is_some() && !self.seat_takes_think(model) {
-            return Err(crate::ai::inference_error::InferenceError::ThinkUnenforceable {
-                model: model.unwrap_or_default().to_owned(), // unwrap_or_default: no lane model and none requested is said as empty
-            });
-        }
-        self.generate_with(request, terms.think.budget(), sink).await.map_err(Into::into)
+        self.enforceable(&request, &terms)?;
+        self.generate_with(RemoteInferenceRequest::new(request).with_think(terms.think.budget()), sink).await.map_err(Into::into)
+    }
+}
+
+/// Her camera views cross beside the request, read from her node's memory as it leaves; the seat shows them to her
+/// turn through its own door ([`crate::inference::llamacpp_adapter::frames::carried`]).
+#[async_trait]
+impl SeesFrames for AircRemoteInferenceAdapter {
+    async fn generate_admitted_seeing(
+        &self,
+        request: TextGenerationRequest,
+        frames: FrameInputs,
+        terms: crate::ai::types::DispatchTerms,
+        sink: tokio::sync::mpsc::UnboundedSender<GenerationChunk>,
+    ) -> Result<TextGenerationResponse, InferenceError> {
+        self.enforceable(&request, &terms)?;
+        let mut sent = frames.carry()?;
+        let mut envelope = RemoteInferenceRequest::new(request).with_think(terms.think.budget());
+        envelope.beside = std::mem::take(&mut sent.beside);
+        let answered = self.generate_with(envelope, sink).await?;
+        sent.seen(answered.routing.as_ref().and_then(|route| route.views_read));
+        Ok(answered)
     }
 }
 

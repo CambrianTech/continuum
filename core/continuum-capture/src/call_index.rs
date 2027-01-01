@@ -216,10 +216,10 @@ mod tests {
         assert!(index.get(&a).is_some_and(|p| p.terminal.is_none()), "not ended yet");
 
         let end = TerminalHead { key: a.clone(), status: CallStatus::Completed, elapsed_ms: 5, error: None };
-        append(&mut first, Ending { head: end.clone(), response: None, wire: None }.record(Uuid::nil(), crate::origin::Origin::Node, 12).expect("test: record"));
+        append(&mut first, Ending { head: end.clone(), response: None, wire: None, lived: None }.record(Uuid::nil(), crate::origin::Origin::Node, 12).expect("test: record"));
         drop(first);
         let mut second = CaptureLog::open(writer()).expect("test: reopen");
-        append(&mut second, Ending { head: TerminalHead { key: b.clone(), ..end }, response: None, wire: None }.record(Uuid::nil(), crate::origin::Origin::Node, 13).expect("test: record"));
+        append(&mut second, Ending { head: TerminalHead { key: b.clone(), ..end }, response: None, wire: None, lived: None }.record(Uuid::nil(), crate::origin::Origin::Node, 13).expect("test: record"));
         index.refresh().expect("test: refresh");
         index.refresh().expect("test: a second refresh reads nothing new");
         assert_eq!(index.get(&a).and_then(|p| p.terminal).map(|p| p.cursor), Some(Cursor { generation: 0, entry: 2 }), "appended since the last refresh");

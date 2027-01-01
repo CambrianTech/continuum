@@ -211,6 +211,24 @@
         }
     }
 
+    // what this catches (Aris on the M5, 2026-12-27): a refusal for a required field that a build added after her
+    // tool list was sent, indistinguishable from her own slips. Only a field of the command's own params, absent and
+    // not sent under another name, is recorded for her faculty to judge; every other refusal is hers to correct.
+    #[test]
+    fn only_an_absent_required_field_is_recorded_against_her_head() {
+        use crate::cognition::tool_executor::arguments::unmet_of;
+        use crate::cognition::tool_executor::dispatch::Refused;
+        use crate::sdk_codegen::{ArgumentsRefusal, FieldProblem, JsonKind};
+        let refused = |problem: FieldProblem| Refused::Arguments { canonical: "work/note".into(), refusal: ArgumentsRefusal::field("after", problem) };
+        let absent = refused(FieldProblem::Missing { sent: None, sent_as: None, choices: None });
+        assert_eq!(unmet_of(&absent), Some(crate::cognition::tool_head::Unmet { verb: "work/note".into(), field: "after".into() }));
+        let renamed = refused(FieldProblem::Missing { sent: None, sent_as: Some("then".into()), choices: None });
+        assert_eq!(unmet_of(&renamed), None, "a field she sent under another name is hers to rename");
+        let mistyped = refused(FieldProblem::WrongType { expected: "a string".into(), sent: JsonKind::Number });
+        assert_eq!(unmet_of(&mistyped), None, "a field she sent with the wrong type is hers to correct");
+        assert_eq!(unmet_of(&Refused::Panicked { verb: "work/note".into() }), None);
+    }
+
     fn executor_with_echo() -> CommandToolExecutor {
         // Registry audit (mind cut): stays in the mind: these tests dispatch only `test/echo`,
         // declared by this module's own `EchoModule`, never the auto-seeded surface.
@@ -297,6 +315,47 @@
         // Line 1 is the one frame (answer.rs); the client wrapper's own text never reaches her.
         assert!(content.starts_with("refused test/nonexistent()"), "one status line: {content}");
         assert_eq!(content.matches("refused").count(), 1, "no client-wrapper prefix leaks to the model: {content}");
+    }
+
+    // what this catches: a kept head may still declare a verb her gate now refuses (card 47ed6ba9); the
+    // declaration preserves bytes, the gate decides what runs. Her call must reach the gate AS HER (a local
+    // persona, her own peer id) and be refused there. An executor that dispatched without her identity would
+    // meet the default gate, which allows, and the verb would run.
+    #[tokio::test]
+    async fn a_verb_her_gate_refuses_is_refused_as_her_and_never_runs() {
+        use crate::routing::{CallerSource, ClosurePolicy, ForbiddenReason, Verdict};
+        // It saves through the production store: the class is the test fixture's, never ~/.continuum.
+        crate::cognition::result_store::prepare_store_fixture();
+        let registry = Arc::new(ModuleRegistry::new());
+        registry.register(Arc::new(EchoModule));
+        let persona = Uuid::new_v4();
+        let her = crate::identity::PeerId::from_uuid(persona);
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let record = Arc::clone(&asked);
+        let policy = ClosurePolicy::new("her echo is withdrawn", move |decision, caller| {
+            let as_her = caller.is_some_and(|id| id.peer_id == her && id.source == CallerSource::LocalPersona);
+            match record.lock() {
+                Ok(mut seen) => seen.push(as_her),
+                Err(poisoned) => panic!("the gate's record: {poisoned}"),
+            }
+            match as_her && decision.path().starts_with("test/") {
+                true => Verdict::Forbidden { reason: ForbiddenReason::NoPermissionForUri(decision.path().to_string()) },
+                false => Verdict::Allowed,
+            }
+        });
+        let executor = Arc::new(CommandExecutor::new(registry).with_policy(Arc::new(policy)));
+        let hands = CommandToolExecutor::for_persona(executor, persona);
+
+        let (is_error, content) = dispatch(&hands, "test/echo", json!({ "path": "deploy.md" })).await;
+
+        assert!(is_error, "a verb her gate refuses is an error result: {content}");
+        assert!(content.contains("forbidden"), "she is told the gate refused it: {content}");
+        assert!(content.starts_with("refused test/echo("), "one refusal line, no result of the module's: {content}");
+        let asked = match asked.lock() {
+            Ok(seen) => seen,
+            Err(poisoned) => panic!("the gate's record: {poisoned}"),
+        };
+        assert_eq!(*asked, [true], "the gate was asked once, about her");
     }
 
     // what this catches: a reported note (a thought cut at the output limit) routed as a command

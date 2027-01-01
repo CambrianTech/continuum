@@ -11,6 +11,7 @@ pub(super) fn register_persona_registry_modules(
     pressure_monitor: &Arc<crate::system_resources::MemoryPressureMonitor>,
     daemon_socket: std::path::PathBuf,
     discovered_default_room: Option<airc_core::RoomId>,
+    node: crate::code::ports::NodeIdentity,
 ) -> Arc<crate::persona::instance_manager::PersonaInstanceManagerModule> {
     // Grid capacity gossip (#56 step 4): this node offers its live capacity to
     // the grid on the module tick and hears every peer's offers (its own echo
@@ -45,7 +46,6 @@ pub(super) fn register_persona_registry_modules(
     // host-independent bodies — the detached eval's `eval:progress` scoreboard —
     // can emit events widgets/observers subscribe to (#123/#141).
     crate::runtime::MessageBus::set_global(runtime.bus_arc());
-    crate::resources::ResourceDaemon::set_global(resource_daemon.clone());
     // Native airc kanban tools — personas claim/create/release cards on the
     // shared board as THEIR OWN airc key, delegating to airc's work API. Shares
     // the SAME registry (cheap Clone over an inner Arc) so a work command can
@@ -119,6 +119,7 @@ pub(super) fn register_persona_registry_modules(
                 as Arc<dyn crate::cognition::dream_consolidation::PersonaReflectionSource>,
             Arc::new(hosts),
             crate::inference::in_process_engine::node_engine().map(|engine| engine.became_ready()),
+            node,
         ),
     );
     // Install the flywheel handle: `cognition/dream-now` drives THIS region

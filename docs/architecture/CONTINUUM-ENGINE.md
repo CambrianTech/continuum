@@ -477,6 +477,13 @@ architecture: every rule below follows from where a change lands.
    The head is held as the TEXT that was sent, not as the choices it was rendered from: a build that rewords a tool
    or adds a parameter sends the old text until the head's next epoch, and the change is one appended block
    (`SentHead`, 2026-12-17: one optional parameter had made five minds re-read 1.05M tokens).
+   It is held PER STREAM, with the view it heads (`ActivityHeads` in her working memory, `prompt::Heads` in the
+   faculty, card 0ca40589): each activity of a mind is its own engine stream, whose saved state begins with the head
+   text that stream was last sent. One head kept for the whole mind made a head turned in one activity the head of
+   every activity, and a stream laid under the earlier text re-read whole (the M5, 2026-12-28 on 55f52d15ce: one
+   stream held 501,246 tokens, shared 2,252 and rewrote 498,994, about 23 minutes of the Core, while 20 other
+   streams reused what they held). Each act says how its head came to be sent (`head` on `delib.prompt.seams`:
+   Kept, Began, Adopted), so an engine divergence at the head joins to its cause per stream.
 2. **Never re-place what exists.** An item already sent stays where it was sent. Moving
    it, reordering it, or re-rendering it in new words re-sends everything behind it.
 3. **Page by position.** The head is one copy shared by every mind; the middle is cold
@@ -526,6 +533,15 @@ is a context `Source`. The contract:
   arrive mid-epoch; a later start restores them only for a rise to summary or whole.
   A fold, like a pointer, must name how one of its items reopens (her acts:
   `tool/output` with `act`). `fold` has no default: a source states its decision.
+- **A level her cache decision lowered never rises in place** (`view/lowered.rs`). The
+  priced decision lowers an item because holding it costs her more than reading it
+  again; that level is a ceiling for every start after it, a restored view included.
+  A start with room would otherwise render the item whole where it stood, and
+  everything behind it is read again (IntelMac, 2026-12-27: lowered 12:26Z, raised
+  13:18Z by a `sized` turnover, 57 items, 24.8k tokens, 28 minutes, lowered again
+  17:52Z). The item rises only when she reopens it, and then it arrives whole at her
+  tail. An item a start collapsed only for want of room is not under this ceiling: a
+  start with room still gives it back.
 - **Admission instead of turnovers.** An arrival that does not fit is admitted at the
   level the room allows (`View::readmit`), so overflow does not cost a re-prefill.
 - **Collapse only at a start, oldest first.** Between starts the view only appends.
@@ -636,6 +652,72 @@ window a step while a start shrinks it; residency keeps warm the KV of a context
   21:16:57Z, view 155,173 of 181,901 granted, one act's append measured at 96,862 chars, re-prefilled 54,701 tokens to
   restore 1,195 chars.
 
+#### Her work in hand: what no decision lowers
+
+**Built.** Her work in hand is data her sources mark on their items (`Item::in_hand`), read off state her memory
+already keeps (`working_memory/in_hand.rs`, `InHand`): the read of each file she is editing where her hands stand, and
+her own note on what each edit did. A start keeps those whole beside her newest (`view/allot.rs`), and the cache
+decision never collapses them (`cases::start`, `protected`). It is never a separate allowance: each is charged to its
+source's grant like any item.
+
+**Why a view well under its window is still collapsed.** Holding has a price per act (above), so the decision cuts
+when the cut has paid, wherever the wall is. The M5, 2026-12-28, 5e8913d956, all three collapses of 10:51-12:03Z
+(`delib.view.cache`):
+
+| When | Held of allowed (tokens) | Freed | Re-prefilled | Price per held token an act | Predicted to pay after | Held as laid |
+|---|---|---|---|---|---|---|
+| 11:07:42Z | 58,081 of 59,120 | 37,591 | 14,956 | 0.00719 | 55 acts | 112 acts |
+| 11:18:31Z | 476,052 of 481,628 | 352,080 | 59,454 | 0.00507 | 33 acts | 84 acts |
+| 11:35:19Z | 416,146 of 843,311 | 375,211 | 26,329 | 0.01004 | 7 acts | 144 acts |
+
+The third is the case in question: 49 pct of what she was allowed, and by the decision's own prices the cut had paid
+twenty times over. That is the rule working as designed. Two limits on what the table shows: "pays after" is the
+decision's estimate (re-prefilled / (freed x price)), counted over acts already taken, and the price is in tokens only.
+What a cut really saved is known from the acts after it, and what it cost her includes the acts she spends finding
+again what it lowered; neither is measured here (the validator below counts the second). What the rule does not yet
+know is one kind of work in hand.
+
+**Proposed (2026-12-28, with Cormac and Codex): the newest note on a card she holds is in hand.** A mind who holds a
+card writes notes on it as she goes (`work/note`): where she is, what she ruled out, what is next. That note is her own
+statement of her work in progress, and nothing else in her view says it; lowered to a summary, she reads the card again
+and starts the step over (the same loss as the "item 4 is done" note of 2026-11-14 that `InHand::notes` was built for,
+on a card instead of a file).
+
+- **The fact and its owner.** `InHand` gains her held notes: for each card she holds now, the newest note of hers that
+  LANDED on it during her present tenure of the card. One item per held card, so the protected set grows with the cards
+  she holds and never with her acts.
+- **A note is one that landed, in the board's order.** An act that is a note on a card records its typed subject when
+  it completes: the card, the claim it was made under, and the identity and place the board gave the committed note
+  (from the command's result, never from what was asked). A refused `work/note` is an act with the same subject and no
+  committed note, and it never displaces the note that landed. "Newest" is the board's order of committed notes, so two
+  completions that return out of order, or one that returns after she claimed the card again, resolve the same way on
+  every node. Her act log today holds only the call as text (`operation`); a subject parsed back out of it would be a
+  second owner of the fact.
+- **Keyed by her tenure of the card, never by one claim id** (Cormac, 2026-12-28). A claim lapses under a mind who is
+  still working (a turn longer than its lease) and she claims again: a new claim id, the same work. Her tenure of a
+  card is her unbroken holding of it: it continues across a lapse and her own reclaim, and it ends when she releases
+  the card, when the card ends, or when anyone else held it in between. Keyed by the claim id alone, her note would
+  become collapsible exactly after her longest acts.
+- **Both ways.** Protection is read each act from her claims and the card's own history, so it ends by itself: a newer
+  landed note in the same tenure takes its place, and a tenure that ended protects nothing. From her next decision the
+  old note is priced like any item.
+- **What yields when there is no room.** A priced cut never lowers a held note. An overflow start can have no choice:
+  several held notes and her newest may exceed what her window leaves. Then the oldest held note goes first, to its
+  summary and handle, and her newest never does (codec invariant 2).
+- **Nothing is added about her.** The note is the item she already holds, kept at its whole; no line restates it and
+  nothing re-sends it (THE-WHOLE-MIND §7, "Nothing is added about her").
+- **Measured where it can fail.** Every collapse reports held notes lowered by cause (`delib.view.cache`): priced,
+  which is 0 always and a defect otherwise, with the card and claim named; and no room, which is reported with the
+  same names. A held card whose notes cannot be told (acts recorded before the subject existed, a card row that could
+  not be read) is reported as unobservable, never counted into the 0.
+- **Validator first** (`continuum-context` replay, seconds). Whole: a held card's note behind large results under a
+  priced cut; a lapse and her own reclaim; two held cards, one note each. Collapsible: an older note once a newer one
+  landed; after a release and reclaim; after another holder in between. Order and landing: a refused note leaves the
+  landed one protected; a completion arriving after her reclaim; two completions out of order. No room: an overflow
+  start lowers the oldest held note first and reports it. And the cost the price does not see: reads of the same card
+  in the acts after a collapse, before and after the rule, so the gain is seen and not assumed (first recorded case
+  to replay: the M5, 2026-12-28 09:26:37Z, named by Cormac).
+
 #### The object map of a mind's context (2026-12-05)
 
 `continuum-context` holds about 130 public types in 40 files. Charted by purpose and data, they fall into eight
@@ -717,7 +799,8 @@ never collapses on its own. **Built** (`continuum-context/src/nav.rs`;
 
 **Proposed.** A frame, a chat image or an audio segment is an item with levels by token
 budget (a glance, grounding at 1,024+ image tokens for UI work, full, an unchanged frame
-as its content hash alone), chosen per mind and task by the same allocation as text.
+as its content hash alone), chosen per mind and task by the same allocation as text. The levels, identity
+and form of a picture in a live call are in [SAGE-MEDIA](SAGE-MEDIA.md#a-picture-in-her-view).
 
 ### The codec invariants
 
@@ -1629,6 +1712,107 @@ class (`SlotClass::decode_rank`: foreground for turn, fork and sidecar; backgrou
 probe), and a returned permit goes to a waiting foreground claim first. It converges onto the step loop and is
 deleted with the HTTP lanes.
 
+### Agreement on a persona's working set
+
+**Design contract.** SAGE decides what can fit and where. The persona decides
+whether she can undertake the activity with what fits. A request for less
+memory goes down the component tree. Acknowledgements come back up. The same
+contract applies when capacity returns.
+
+For example, Kimi is discussing a diagram while a lesson runs. She can accept
+a smaller peripheral view if she can still inspect the diagram, hear the
+speaker and use the tool she needs. If that tool depends on a detail the
+smaller view lost, the combination fails even when both parts fit separately.
+She can ask for a crop, defer the inspection, or propose another way to work.
+
+1. The existing placer publishes a proposed change against the persona,
+   activity, stream, current generation and proposal revision. Each component
+   declares the capabilities it needs from its children. Children respond
+   concurrently through their existing workers. A response names the same
+   revision, the capabilities offered, resource cost and dependencies.
+   Unknown cost stays unknown. The placer supplies a decision deadline from
+   the waiting work's service needs, including time to switch or park. Every
+   child inherits this bound. A retry cannot extend it or hold resources
+   for a reply.
+2. Each parent checks the combined offer against its own needs. It can accept,
+   offer a smaller or larger form, or explain what prevents it from proceeding.
+   Optional capabilities may go idle by explicit agreement. A changed offer
+   invalidates the affected approvals. An old reply cannot complete a new proposal.
+3. Only the persona can accept the complete offer. SAGE checks placement
+   and peak transition cost, counting shared blocks once. The existing
+   completion owner publishes the new generation at a safe boundary after
+   its resources are ready. Partial preparation never changes the active
+   view. Supersession, cancellation or failure releases staged references.
+   If the previous generation cannot continue, preserve it and pause the
+   affected work. Other activities keep running.
+
+**Negotiating a tighter fit.** A parent asks for a resource target and names
+the capabilities and quality thresholds the activity must retain. Each
+consumer owns its reduction method and its test for fitness. It can change
+its own representation, divide the request among its children, or do both.
+It checks the combined result before answering. A forecast helps choose
+what to try. Only the consumer can attest that the result works.
+
+Suppose the view must use half the memory and the speaker's diagram must
+remain legible. The camera component can ask its children for a smaller
+background and a full-detail crop. It checks the crop against the required
+region and detail, and reports the actual cost including shared surfaces.
+Halving both dimensions of every image would meet the byte target while
+possibly losing the detail that made the view useful.
+
+If the offer still costs too much, the parent can ask again with a tighter
+target, or ask another child to contribute more of the saving. A consumer
+at its limit returns its least costly verified option and the constraint
+that prevents further reduction. A consumer without evidence reports what
+is still unknown. Neither answer counts as agreement. Reuse valid offers
+from unchanged children. Retry only when a target, offer or relevant fact
+changes. If no feasible combination remains, return that result up the tree
+and let the persona decide whether to change the activity. A resource
+request alone cannot lower her quality requirements.
+
+The persona's component checks the declared thresholds on its worker, with
+no generation needed. Only a change to the activity itself may call for
+deliberation. The existing scheduler owns the deadline event. At that event
+an unanswered child keeps its current form if its prior acceptance still
+applies. Charge its full current cost. Otherwise the combination fails.
+Close the revision, discard late offers and release unused preparations.
+
+Under critical pressure the placer skips negotiation. Use a still valid,
+previously accepted combination immediately, or park a whole recoverable
+mind at the next safe boundary. Preserve active readers and uncommitted
+learning. Count only memory actually released. If no safe action fits,
+return a typed refusal to the waiting owner. The driver revisits parked
+demand on the placer's room callback (RoomChanged) or a changed request
+(NeedsChanged). Compare the current revision before parking so a change
+that arrived while deciding cannot be lost. The existing lane resumes
+the activity after the accepted state has been restored.
+
+The genome budgets active adapters as retrieval budgets active context.
+The persona retains her learned state across changes in residency. Her
+genome component identifies the required basis and can propose fewer
+specialists. A missing selection, an unreadable adapter and a deliberately
+reduced set are distinct outcomes. A gene awaiting a required exam
+still belongs to the persona. It contributes neither capability nor savings
+from reducing the active set until eligible. A cold autonomous turn needs a decision
+even when nobody has spoken. A warm turn may reuse a compatible decision.
+An empty cache cannot authorize removing a required gene.
+
+Keep the fast path local. Reuse an accepted composition while its inputs
+remain valid. No per-token vote, global barrier or new reservation. Record
+the frame, revision, applied forms and observed cost through existing events.
+Use those outcomes to improve the next proposal.
+
+**Validation.** Exercise reduction and expansion during a call with learning
+active. Delay one child, reorder replies, invalidate a dependency after
+approval and fail a transfer. Prove that no turn sees mixed revisions, the
+other resident continues to progress and the same learned identity survives
+restart. Compare the selected and actually applied genome on a cold wake,
+a warm continuation and a change of activity. Withhold one child reply
+entirely while another resident waits. Verify service within the declared
+bound when a feasible move exists, or a timely explicit refusal otherwise.
+Inject critical pressure mid-sentence, measure the audible gap and prove
+resumption even when the room change races the decision.
+
 ## 8. Engine configuration
 
 Configuration was decided in five places, with defaults between them: that is how the GPU matrix units stayed off,
@@ -1694,8 +1878,8 @@ Each concern is measured once, where it happens, and published as a typed snapsh
 - **`EngineSnapshot`** (`Record`): busy permille and the longest idle gap over a window; a step's span is the engine
   thread's time on it, including the wait for the device.
 - **Turn rows** (`Record`): per turn, tokens, prefill reused and fresh, waits and the end.
-- **`inference.turn.wrote_nothing`:** a turn that wrote no text, with its token count, end, matched stop, reasoning
-  and written lengths, and the raw tail.
+- **`inference.turn.wrote_nothing`:** a turn that wrote no text, with its token count, end, which of its stops matched,
+  whether it named an offered tool, and its reasoning and written lengths. Never what was written.
 - **The lane's history and records:** every decision with the revisions it read and the outcome that followed.
 
 **Simulation first.** Every change is iterated on its simulator before a live node: the capacity dyno

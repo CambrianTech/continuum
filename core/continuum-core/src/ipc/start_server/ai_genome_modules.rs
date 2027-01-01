@@ -7,7 +7,7 @@ pub(super) fn register_ai_provider_and_genome_modules(
     gpu_manager: &Arc<GpuMemoryManager>,
     serving_daemon: &Arc<crate::modules::serving_daemon::ServingDaemonModule>,
     resource_daemon: &Arc<crate::resources::ResourceDaemon>,
-    airc_interceptor_cell: &Arc<tokio::sync::OnceCell<Arc<airc_lib::Airc>>>,
+    node: crate::code::ports::NodeIdentity,
     model_catalog: &Arc<crate::model_registry::live::ModelCatalog>,
     trainer_tx: tokio::sync::oneshot::Sender<crate::modules::training_trigger::trainer::Trainer>,
 ) {
@@ -38,16 +38,13 @@ pub(super) fn register_ai_provider_and_genome_modules(
 
         // Port leases for citizen services (card 0c42c0bf): a dev server or database a citizen
         // runs gets a port clear of every other citizen's and of Continuum's own.
-        let ports_node = airc_interceptor_cell.clone();
-        runtime.register(Arc::new(crate::modules::ports::PortsModule::new(Arc::new(
-            move || ports_node.get().map(|core| core.peer_id()),
-        ))));
+        runtime.register(Arc::new(crate::modules::ports::PortsModule::new(node)));
 
         // The gene EXAMINER: every trial that opens is sat on the continual-learning
         // acceptance test (unseen related tasks, unrelated retention, with vs without the gene
         // on her live lane) and its verdict promotes or retires the gene; the first pass of
         // each core process is the retention re-run after a restart.
-        runtime.register(Arc::new(crate::modules::gene_examiner::GeneExaminerModule));
+        runtime.register(Arc::new(crate::modules::gene_examiner::GeneExaminerModule::default()));
 
         // GenomeFitnessSentinel: the self-evolving genome's fitness daemon. On a slow
         // (5-min) Background tick it measures each resident layer's value-density

@@ -14,7 +14,7 @@ use llama::{LoraAdapter, SeqGenesRefusal};
 use super::{refused, Genes, Stream, UnifiedTier};
 
 /// Whether two gene sets are the same adapters at the same scales.
-fn same_genes(a: &Genes, b: &Genes) -> bool {
+pub(super) fn same_genes(a: &Genes, b: &Genes) -> bool {
     Arc::ptr_eq(a, b) || (a.len() == b.len() && a.iter().zip(b.iter()).all(|((x, sx), (y, sy))| Arc::ptr_eq(x, y) && sx == sy))
 }
 
@@ -49,7 +49,7 @@ impl UnifiedTier<'_, '_> {
     }
 
     /// What `stream` wears, as the tier named it; `None` for a stream outside the context.
-    fn worn(&mut self, stream: Stream) -> Option<&mut Option<Genes>> {
+    pub(super) fn worn(&mut self, stream: Stream) -> Option<&mut Option<Genes>> {
         usize::try_from(stream.seq()).ok().and_then(|at| self.stream_genes.get_mut(at))
     }
 }

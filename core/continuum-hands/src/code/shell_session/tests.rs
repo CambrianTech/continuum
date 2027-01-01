@@ -318,8 +318,8 @@
             };
             let identity = crate::system_resources::process_tree::ProcessIdentity {
                 pid: grandchild,
-                start_time: match crate::inference::engine_residency::probe_process(grandchild) {
-                    crate::inference::engine_residency::ProcessProbe::Present(start) => start,
+                start_time: match continuum_host::process_life::probe_process(grandchild) {
+                    continuum_host::process_life::ProcessProbe::Present(start) => start,
                     other => panic!("the grandchild is running before the kill: {other:?}"),
                 },
             };
@@ -532,5 +532,25 @@
         assert_eq!(out.exit_code, Some(0), "stderr: {:?}", out.stderr);
         let who = out.stdout.unwrap();
         assert_eq!(who.trim().lines().last().expect("git log printed a line"), format!("{0}|{1}|{0}|{1}", her.name(), her.email()));
+    }
+
+    // what this catches (Codex on #6759): two owners of a workspace's open hands. The session alone opens and
+    // releases them (its Drop); a second release anywhere would give back a tree another session on the same root
+    // still holds. Two sessions on one root, one build: the first drop keeps the tree, the last returns it.
+    #[test]
+    fn a_workspaces_build_tree_is_held_until_its_last_session_drops() {
+        use crate::system_resources::disk_reporters::{admit_fixture_writer, fixture_tree_held, TreeHeld};
+        let (dir, rt) = setup_workspace();
+        let target = tempfile::tempdir().unwrap();
+        let tree = target.path().canonicalize().unwrap();
+        let first = ShellSession::new("a", "p1", dir.path()).unwrap();
+        let second = ShellSession::new("b", "p1", dir.path()).unwrap();
+        rt.block_on(admit_fixture_writer(&tree)).built_for(first.workspace_root());
+        let one_workspace = Some(TreeHeld { commands: 0, workspaces: 1 });
+        assert_eq!(fixture_tree_held(&tree), one_workspace, "her build's tree is her workspace's once the command ended");
+        drop(first);
+        assert_eq!(fixture_tree_held(&tree), one_workspace, "other hands on the same root keep it");
+        drop(second);
+        assert_eq!(fixture_tree_held(&tree), None, "the last session's drop returns it, and nothing else did");
     }
 

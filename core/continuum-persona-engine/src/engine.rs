@@ -43,7 +43,7 @@ pub use batch::BatchError;
 
 use crate::persona::{MindId, PersonaId};
 use crate::pipeline::{HandoffRefusal, Identified, Refused, RetireRefusal, Roles, StageRefusal};
-use crate::residency::{Completion, Direction, Execute, Learns, Native, TierRefusal};
+use crate::residency::{Completion, Direction, Execute, Learns, Native, Perceive, TierRefusal, Unit};
 use crate::persona::Carries;
 
 /// Why a mind was not staged. Either way she is handed back.
@@ -195,16 +195,33 @@ where
     /// Submit one step of the active mind's decode. Refused while her previous step is still on the
     /// device: one decode is in flight at a time.
     pub fn submit(&mut self, work: T::Work) -> Result<(), DecodeError> {
+        self.submit_unit(|tier, mind| Ok((tier.submit(mind, work)?, ())))
+    }
+
+    /// Advance the active mind's perceptual input by one native unit. The
+    /// caller cannot supply a different sequence or borrow the tier mutably.
+    pub fn perceive(&mut self, input: T::Input) -> Result<T::Progress, T::Failure>
+    where
+        T: Perceive,
+        T::Failure: From<DecodeError>,
+    {
+        self.submit_unit(|tier, mind| tier.perceive(mind, input))
+    }
+
+    fn submit_unit<R, E: From<DecodeError>>(
+        &mut self,
+        submit: impl FnOnce(&mut T, MindId) -> Result<(T::Done, R), E>,
+    ) -> Result<R, E> {
         let mind = self.active_mind()?;
         if !self.decode_landed() {
-            return Err(DecodeError::InFlight { active: mind.persona });
+            return Err(DecodeError::InFlight { active: mind.persona }.into());
         }
-        // her step's time starts before the tier is asked: a tier whose submit runs part of the step itself (the graph
-        // built and encoded on the CPU) is serving her while it does
+        // Start before submit. Building and encoding the graph on the CPU is service to this mind too.
         let began = std::time::Instant::now();
-        self.decoding = Some(self.tier.submit(mind, work)?);
+        let (done, progress) = submit(&mut self.tier, mind)?;
+        self.decoding = Some(done);
         self.submitted = Some(began);
-        Ok(())
+        Ok(progress)
     }
 
     /// Checkpoint the active mind where she stands (CONTINUUM-ENGINE 4.15); her last position it
@@ -294,6 +311,17 @@ where
         self.served();
         self.decoding = None;
         Ok(self.tier.rewind_from(mind, from, src)?)
+    }
+
+    /// The active mind's `work` decoded on `branch`, bound beside her and holding nothing, from her state at `head`, a
+    /// point she took and still holds ([`Execute::submit_branched`]): her own sequence is not written, and the branch
+    /// holds nothing again when this returns. Both sequences' work lands first.
+    pub fn submit_branched(&mut self, branch: PersonaId, head: Option<&T::Checkpoint>, work: T::Work) -> Result<(), DecodeError> {
+        let (on, her) = (self.bound_mind(branch)?, self.active_mind()?);
+        self.tier.settle()?;
+        self.served();
+        self.decoding = None;
+        Ok(self.tier.submit_branched(crate::residency::Branch { donor: her, branch: on, head }, work)?)
     }
 
     /// Empty `persona`'s sequence, bound here: she holds nothing, and her next step starts at 0.
@@ -406,10 +434,10 @@ where
     U: Identified + Carries<T::Blocks>,
     T: Learns,
 {
-    /// Attach `shadow` alone for `mind`: hold it until [`Self::detach_shadow`] confirms it off.
-    pub fn attach_shadow(&mut self, mind: MindId, shadow: &T::Shadow) -> Result<(), TierRefusal> {
+    /// Attach `shadow` over the served mixture for `mind`: hold it until [`Self::detach_shadow`] confirms it off.
+    pub fn attach_shadow(&mut self, mind: MindId, shadow: &T::Shadow, mixture: &T::Mixture) -> Result<(), TierRefusal> {
         self.decoding = None;
-        self.tier.attach(mind, shadow)
+        self.tier.attach(mind, shadow, mixture)
     }
 
     /// Take every adapter off the context; until this succeeds, an attached shadow is referenced.
@@ -418,18 +446,11 @@ where
         self.tier.detach(mind)
     }
 
-    /// What an attached `shadow`'s optimizer and a lesson of up to `rows` would hold, for `mind`:
-    /// `(optimizer, workspace)`. Waits for a submitted step to land first.
-    pub fn measure_shadow(&mut self, mind: MindId, shadow: &T::Shadow, rows: crate::residency::LessonRows) -> Result<(Vec<T::Row>, Vec<T::Row>), TierRefusal> {
+    /// What an attached `shadow` would hold learning a lesson of up to `rows` in tiles of at most `tile`, for `mind`
+    /// (`Learns::measure`). Waits for a submitted step to land first.
+    pub fn measure_shadow(&mut self, mind: MindId, shadow: &T::Shadow, rows: crate::residency::LessonRows, tile: std::num::NonZeroU32) -> Result<crate::residency::Price<T::Row>, TierRefusal> {
         self.decoding = None;
-        self.tier.measure(mind, shadow, rows)
-    }
-
-    /// What one in-place step of an attached `shadow` would hold, for `mind`: `(optimizer, workspace)`. Waits for a
-    /// submitted step to land first.
-    pub fn measure_in_place(&mut self, mind: MindId, shadow: &T::Shadow, rows: crate::residency::LessonRows) -> Result<(Vec<T::Row>, Vec<T::Row>), TierRefusal> {
-        self.decoding = None;
-        self.tier.measure_in_place(mind, shadow, rows)
+        self.tier.measure(mind, shadow, rows, tile)
     }
 
     /// Save `shadow` as a generation in `into`, bound to `binding`: the optimizer steps it holds.
@@ -459,9 +480,9 @@ where
         self.tier.release(mind, shadow)
     }
 
-    /// The active mind learns `reply` into `shadow`, asking `go_on` between chunks. Waits for her
-    /// submitted step to land first, so the reply begins from what she decoded.
-    pub fn learn_active(&mut self, shadow: &T::Shadow, reply: &T::Reply, admission: T::Admission, go_on: &mut dyn FnMut() -> bool) -> Result<T::Learned, (DecodeError, T::Admission)> {
+    /// The active mind begins learning `reply` into `shadow`. Waits for her submitted step to land first, so the
+    /// reply begins from what she decoded. The reply is then open: [`Self::learn_unit`] works it a unit at a time.
+    pub fn learn_begin(&mut self, shadow: &T::Shadow, reply: &T::Reply, admission: T::Admission) -> Result<(), (DecodeError, T::Admission)> {
         // A reply learns only on a bound mind's stream: the tier refuses one naming a mind not bound.
         if let Err(none) = self.active_mind() {
             return Err((none, admission));
@@ -471,11 +492,37 @@ where
         }
         self.served();
         self.decoding = None;
+        self.tier.learn_begin(shadow, reply, admission).map_err(|(refused, admission)| (refused.into(), admission))
+    }
+
+    /// One unit of the active mind's open reply, and the Core time it took.
+    pub fn learn_unit(&mut self) -> Result<(Unit<T::Learned>, std::time::Duration), DecodeError> {
+        let mind = self.active_mind()?;
+        self.tier.settle()?;
+        self.served();
+        self.decoding = None;
         // a reply learned on the Core is her service as a decode is: without it a learning mind never paid her tenure
         let began = std::time::Instant::now();
-        let learned = self.tier.learn(shadow, reply, admission, go_on);
-        self.roles.serve(began.elapsed());
-        learned.map_err(|(refused, admission)| (refused.into(), admission))
+        let unit = self.tier.learn_unit(mind);
+        let took = began.elapsed();
+        self.roles.serve(took);
+        Ok((unit?, took))
+    }
+
+    /// The most rows the open reply's next training unit trains, and each after it until told again. False when nothing of
+    /// it is left to train.
+    pub fn learn_widest(&mut self, rows: std::num::NonZeroU32) -> bool {
+        self.tier.learn_widest(rows)
+    }
+
+    /// End the open reply now, wherever its mind is (`Learns::learn_cancel`).
+    pub fn learn_cancel(&mut self) -> Option<T::Learned> {
+        self.tier.learn_cancel()
+    }
+
+    /// The mind whose reply is open on the tier, if one is.
+    pub fn learning(&self) -> Option<MindId> {
+        self.tier.learning()
     }
 }
 

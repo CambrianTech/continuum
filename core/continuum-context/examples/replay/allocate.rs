@@ -159,7 +159,7 @@ fn claims(act: &Act, reply_need: u32, price: ContextPrice) -> ActClaims {
         view.push(ViewClaim { claim, consumer, arrived: 0 });
     }
     let want = request["maxTokens"].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(reply_need); // unwrap_or: a request with no cap wants its need
-    ActClaims {
+    ActClaims { reads: None,
         framing: Head::free(Leveled::one(Rungs::whole(tok(system.chars().count())))),
         required,
         newest,
@@ -297,7 +297,7 @@ pub fn main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 Priced::Held { held, .. } | Priced::Trial { held, .. } => (0, f64::from(held) / f64::from(act.window.max(1))), // a trial holds a window too
                 Priced::WindowBinds => (1, 1.0),
                 Priced::OutsideMeasured { .. } => (2, 1.0),
-                Priced::Unmeasured => (3, 1.0),
+                Priced::Unmeasured | Priced::Sent => (3, 1.0), // a replayed act is priced as a new one: none is Sent
             };
             c.decided[slot] += 1;
             c.held.push(held);

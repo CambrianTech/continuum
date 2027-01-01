@@ -1,29 +1,44 @@
-//! The boards a caller reads, for the hands' merge gate: every room her airc identity is subscribed
-//! to, through her board index. The hands cannot hold her identity (it lives here, in the roster),
-//! so boot binds this reader into the code module's state, and `code/github/pr-merge` asks it for
-//! the cards that may link a pull request before it merges one (card 5a94e88e).
+//! The caller's airc identity, lent to the hands' merge gate: the boards she reads (every room her identity is
+//! subscribed to, through her board index, each with its room) and the board's own merge record, asked as her. The
+//! hands cannot hold her identity (it lives here, in the roster), so boot binds this into the code module's state.
+//! What a merge means for a card is the board's (`airc_lib::Airc::record_approved_merge`); nothing here judges it.
 
 use std::sync::Arc;
 
-use airc_work::BoardSnapshot;
-use continuum_hands::commands::code::github::card_verdict::{BoardsUnread, CardBoards};
+use airc_lib::{Airc, ApprovedMerge, MergeRecorded};
+use continuum_hands::commands::code::github::card_verdict::{BoardsUnread, CardBoards, MergeUnrecorded, ScopedBoard};
 use continuum_hands::commands::code::github::pr_merge::CodeGithubPrMerge;
 
 use crate::persona::operator_peer::persona_runtime;
-use crate::persona::work_board::her_boards::boards;
+use crate::persona::work_board::her_boards::{boards, wrote_card};
 use crate::persona::PersonaAircRuntimeRegistry;
 use crate::sdk_codegen::{ActionCommand, Ctx};
 
-/// The caller's boards, read as her: a resident as herself, an agent session as its self-peer, a
-/// caller-less session as the operator (the one resolver, `operator_peer::acting_runtime`).
+/// The caller as her airc identity: a resident as herself, an agent session as its self-peer, a caller-less session
+/// as the operator (the one resolver, `operator_peer::acting_runtime`).
 pub struct CallerCardBoards;
+
+/// The airc identity the caller acts as.
+fn caller(ctx: &Ctx) -> Result<Arc<Airc>, BoardsUnread> {
+    let registry = PersonaAircRuntimeRegistry::try_global().ok_or(BoardsUnread::NoRoster)?;
+    let runtime = persona_runtime(&registry, ctx, CodeGithubPrMerge::NAME).map_err(BoardsUnread::NoIdentity)?;
+    Ok(Arc::clone(runtime.airc()))
+}
 
 #[async_trait::async_trait]
 impl CardBoards for CallerCardBoards {
-    async fn boards(&self, ctx: &Ctx) -> Result<Vec<Arc<BoardSnapshot>>, BoardsUnread> {
-        let registry = PersonaAircRuntimeRegistry::try_global().ok_or(BoardsUnread::NoRoster)?;
-        let runtime = persona_runtime(&registry, ctx, CodeGithubPrMerge::NAME).map_err(BoardsUnread::NoIdentity)?;
-        // the merge gate reads cards, not where they are: the room is dropped here, its one reader
-        boards(runtime.airc()).await.map(|scoped| scoped.into_iter().map(|scoped| scoped.board).collect()).map_err(BoardsUnread::Board)
+    async fn boards(&self, ctx: &Ctx) -> Result<Vec<ScopedBoard>, BoardsUnread> {
+        let airc = caller(ctx)?;
+        let read = boards(&airc).await.map_err(BoardsUnread::Board)?;
+        Ok(read.into_iter().map(|scoped| ScopedBoard { room: scoped.room, board: scoped.board }).collect())
+    }
+
+    async fn record_merged(&self, ctx: &Ctx, merge: &ApprovedMerge) -> Result<MergeRecorded, MergeUnrecorded> {
+        let airc = caller(ctx)?;
+        let recorded = airc.record_approved_merge(merge).await?;
+        if matches!(recorded, MergeRecorded::Published { .. }) {
+            wrote_card(&airc, merge.card_id).await; // her board index shows her write before its event arrives
+        }
+        Ok(recorded)
     }
 }

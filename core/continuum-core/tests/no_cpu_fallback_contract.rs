@@ -27,7 +27,7 @@
 
 const LLAMACPP_BACKEND_SOURCE: &str = include_str!("../../continuum-engine/src/inference/backends/llamacpp/validate_embedding_model.rs");
 
-const ORT_PROVIDERS_SOURCE: &str = include_str!("../../continuum-engine/src/inference/ort_providers.rs");
+const ORT_PROVIDERS_SOURCE: &str = include_str!("../../continuum-live/src/inference/ort_providers.rs");
 
 const LLAMACPP_ADAPTER_SOURCE: &str = include_str!("../../continuum-engine/src/inference/llamacpp_adapter.rs");
 
@@ -42,11 +42,11 @@ const LLAMACPP_ADAPTER_SOURCE: &str = include_str!("../../continuum-engine/src/i
 
 const ORPHEUS_TTS_SOURCE: &str = include_str!("../../continuum-live/src/live/audio/tts/orpheus.rs");
 
-const RESIDENCY_GATE_SOURCE: &str = include_str!("../../continuum-engine/src/inference_capability/residency.rs");
+const RESIDENCY_GATE_SOURCE: &str = include_str!("../../continuum-capability/src/residency.rs");
 
-const ENFORCEMENT_SOURCE: &str = include_str!("../../continuum-engine/src/inference_capability/enforcement.rs");
+const ENFORCEMENT_SOURCE: &str = include_str!("../../continuum-capability/src/enforcement.rs");
 
-const HW_PROBE_SOURCE: &str = include_str!("../../continuum-engine/src/inference_capability/hw_probe.rs");
+const HW_PROBE_SOURCE: &str = include_str!("../../continuum-capability/src/hw_probe.rs");
 
 // Cross-node (offload) GPU-first guardrail — the 9th path. "GPU-first
 // ALWAYS" promoted from per-node to ACROSS-node: a weak node offloading a
@@ -55,9 +55,9 @@ const HW_PROBE_SOURCE: &str = include_str!("../../continuum-engine/src/inference
 // degrade a remote peer to CPU. These constants pin the eligibility
 // predicate so a future PR can't drop it (or route heavy offload through
 // the GPU-agnostic `find_capable`) without breaking this gate.
-const CAPABILITY_TYPES_SOURCE: &str = include_str!("../../continuum-engine/src/inference_capability/types.rs");
+const CAPABILITY_TYPES_SOURCE: &str = include_str!("../../continuum-capability/src/types.rs");
 
-const CAPABILITY_REGISTRY_SOURCE: &str = include_str!("../../continuum-engine/src/inference_capability/registry.rs");
+const CAPABILITY_REGISTRY_SOURCE: &str = include_str!("../../continuum-capability/src/registry.rs");
 
 #[test]
 fn llamacpp_default_config_requires_full_gpu_offload() {

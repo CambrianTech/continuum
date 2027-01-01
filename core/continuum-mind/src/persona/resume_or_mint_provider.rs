@@ -172,6 +172,28 @@ impl ResumeOrMintProvider {
         }
     }
 
+    /// Queue backed-off seats for the next draw BY IDENTITY (card 55b808b7, review e3307845). Each
+    /// (persona id, name) arrives from the supervisor's expired-deadline set; her home is on disk —
+    /// a mind born after boot was never in the `resumed` scan, so she queues by her id and not by a
+    /// name this node might not know. A seat already queued (by wake or an earlier deadline) is not
+    /// queued twice: one seat, one place in the draw order.
+    pub fn admit_backed_off(&mut self, identities: Vec<(Uuid, String)>) {
+        for (persona_id, name) in identities {
+            if self.returning.iter().any(|r| r.persona_id == persona_id) {
+                continue; // already queued ahead of the cursor
+            }
+            let intent = match self.resumed.iter().find(|i| i.persona_id == persona_id) {
+                Some(known) => known.clone(),
+                None => PersonaIdentityIntent {
+                    persona_id,
+                    agent_name: name,
+                    source: PersonaIdentitySource::ResumedFromDisk, // her home is on disk; the id says who she is even if this node never scanned her at boot
+                },
+            };
+            self.returning.push_back(intent);
+        }
+    }
+
     /// Move rotated-out residents to the BACK of the draw order (card ef25bf6c). A drawn
     /// identity sits before the cursor; taking her out of that stretch and appending her
     /// keeps the list its size, puts every mind still waiting ahead of her, and brings
@@ -340,7 +362,7 @@ async fn scan_personas_dir(
                 source,
             })?
     {
-        if !entry.file_type().await.map(|t| t.is_dir()).unwrap_or(false) {
+        if !entry.file_type().await.map(|t| t.is_dir()).unwrap_or(false) { // unwrap_or: an entry whose type cannot be read skips exactly like a non-directory — the scan never resumes or mints from an unknown home, and the warn below names it for the operator.
             // Each direct child of personas/ should be a persona
             // directory; non-dir entries (stray file, .DS_Store, etc.)
             // are operator artifacts, silently ignored.
@@ -416,6 +438,27 @@ mod tests {
         };
         assert_eq!(again.len(), 3);
         assert_eq!(&again[..2], &first[..2], "resumed identities come back in order");
+    }
+
+    // what this catches (card 55b808b7, review e3307845): a backed-off mind born AFTER boot — never
+    // in the resumed scan — is queued by her ID and drawn again; a name alone would make admit's
+    // lookup drop her as "not hers to draw". A duplicate admission does not double-queue.
+    #[tokio::test]
+    async fn a_backed_off_stranger_queues_by_identity() {
+        let mut p = ResumeOrMintProvider {
+            resumed: vec![mint_fresh_intent()],
+            resumed_cursor: 0,
+            min_personas: 1,
+            minted_count: 0,
+            grid_view: None,
+            deferral_said: false,
+            returning: Default::default(),
+        };
+        let stranger = uuid::Uuid::new_v4();
+        p.admit_backed_off(vec![(stranger, "Newcomer".to_string()), (stranger, "Newcomer".to_string())]);
+        let drawn = p.next_persona().await.expect("draw").expect("the queued seat comes back");
+        assert_eq!(drawn.persona_id, stranger, "she is queued by her id, not dropped for being unscanned");
+        assert_eq!(drawn.agent_name, "Newcomer", "and by the name the supervisor knows");
     }
 
     // what this catches: a woken seat that never comes back until a restart (card

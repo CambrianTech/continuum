@@ -146,7 +146,7 @@ async fn publish(citizen: &dyn crate::persona::airc_citizen::AircCitizen, person
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Momentum {
     /// Her turn ended acting, on an act she had not already made since she last answered.
-    Continue,
+    Continue(Option<uuid::Uuid>),
     /// Anything else: she rests until her senses call her (`Calling`), the one owner of what wakes her.
     Rest,
     /// She passed, her own choice (no gate made it for her): she sleeps until something new reaches her, as a pass on
@@ -163,6 +163,7 @@ pub(super) struct SelfCycle<'a> {
     pub(super) opts: &'a ServeOptions,
     /// The room her own mind woke her in (a Perceive wake): she works there this cycle,
     /// and that room counts as perceived. `None` = her held claim's room, else home.
+    pub(super) mind: &'a mut MindWakeState,
     pub(super) wake_room: Option<uuid::Uuid>,
     pub(super) pending: &'a mut crate::persona::wake_backlog::PendingInput,
 }
@@ -172,7 +173,7 @@ pub(super) struct SelfCycle<'a> {
 /// takes; its generation asks the lane at ambient priority. Nothing here judges whether she has
 /// something to attend to: her senses did, when they called her.
 pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
-    let SelfCycle { ctx, conversation, opts, wake_room, pending } = request;
+    let SelfCycle { ctx, conversation, opts, wake_room, mind, pending } = request;
     let now_ms = (opts.now_ms)();
     // A self-cycle IS cognition: the claim-renewal pump reads this pulse, and it
     // was stamped only on message turns — a holder working her card for thirty
@@ -207,17 +208,6 @@ pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
         },
         None => None,
     } };
-    if let Some(room) = focus_room {
-        if room != ctx.identity.default_room {
-            continuum_base::probe!(
-                class = "persona.selftick.focused",
-                persona = %ctx.identity.agent_name,
-                room = %room,
-                "self-tick bound to the held claim's room instead of home — \
-                 focus holds until the card settles",
-            );
-        }
-    }
     // ONE TURN (THE-WHOLE-MIND law 9: free will is structural, never prompted). There is no
     // held-work turn and no initiative offer: whatever woke her, she perceives her whole world
     // through her view and chooses (a card, a review, a room, a thought, rest). Her hands stand
@@ -279,7 +269,7 @@ pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
     // about her claim's room and then acted in a different one.
     let tick_room = work_room.as_uuid(); // the cycle's one room, resolved and refused-if-nil above
     append_ring_anchor_if_starved(&mut selftick_turns, &deliveries, &said);
-    let burst = crate::cognition::workspace::Burst::from_turns_at(
+    let mut burst = crate::cognition::workspace::Burst::from_turns_at(
         work_room,
         selftick_turns,
         Some(now_ms),
@@ -324,6 +314,10 @@ pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
         .any(|item| identity.mentions(&item.content));
     continuum_base::probe!(
         class = "persona.selftick.perceive",
+        focus = ?focus_room,
+        wake_room = ?wake_room,
+        viewer = %ctx.identity.peer_id.as_uuid(),
+        room = %tick_room,
         persona = %ctx.identity.agent_name,
         addressed,
         "self-tick addressing perception — input-derived fact, not a force-respond gate"
@@ -356,7 +350,7 @@ pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
             return Momentum::Rest;
         };
         focus.prune_expired(now_ms); // drop lapsed snoozes while we hold it (bounded list)
-        focus.wakes_on(ctx.identity.default_room, addressed, now_ms)
+        focus.wakes_on(tick_room, addressed, now_ms)
     };
     if !wakes {
         return Momentum::Rest;
@@ -403,21 +397,6 @@ pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
     // then yanked the turn — glass-boxed the same day: Casper's read_file on his
     // own claimed card executed cleanly and the chain died next tick under chat
     // pressure. She keeps her hands until SHE settles (Speak/Pass); no act cap.
-    // #169 STREAMING on the SELF-TICK path too (mirrors the message path ~882):
-    // hand this turn a token sink so the deliberation faculty forwards each decoded
-    // chunk as it generates. Slice 1 stamps time-to-first-token; slice 2 forwards
-    // Token chunks to the room/TTS/avatar. Cleared after the turn (byte-identical
-    // when unused).
-    let (tok_tx, tok_rx) =
-        tokio::sync::mpsc::unbounded_channel::<crate::ai::adapter::GenerationChunk>();
-    cycle.set_token_sink(Some(tok_tx));
-    // #169/#170: self-tick (autonomic) turns do NOT broadcast a live typing stream —
-    // a room doesn't need every persona's idle musing streamed token-by-token (that
-    // was most of the flood that killed subscribers). `None` citizen → first_token
-    // probe still fires (observability), but no chunks publish. The durable utterance
-    // still `say`s once. Only message-driven turns (real conversation) stream live.
-    // Idle self-tick: no citizen AND no rail tee (room/sender None) — an idle mind
-    // musing isn't addressing anyone, so nothing streams to the browser (#170).
     // #350: don't spend a whole deliberation on a turn the serving guard is CERTAIN to
     // refuse. When no lane is live, the single-resident guard rejects every generation —
     // so the tick can only end in a loud `inference_failed` naming a serving fault that
@@ -456,6 +435,22 @@ pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
         );
         return Momentum::Rest;
     }
+    let camera = crate::persona::senses::TurnSight::bind(ctx.identity.peer_id.as_uuid(), tick_room, &mut burst, None).await;
+    // #169 STREAMING on the SELF-TICK path too (mirrors the message path ~882):
+    // hand this turn a token sink so the deliberation faculty forwards each decoded
+    // chunk as it generates. Slice 1 stamps time-to-first-token; slice 2 forwards
+    // Token chunks to the room/TTS/avatar. Cleared after the turn (byte-identical
+    // when unused).
+    let (tok_tx, tok_rx) =
+        tokio::sync::mpsc::unbounded_channel::<crate::ai::adapter::GenerationChunk>();
+    cycle.set_token_sink(Some(tok_tx));
+    // #169/#170: self-tick (autonomic) turns do NOT broadcast a live typing stream —
+    // a room doesn't need every persona's idle musing streamed token-by-token (that
+    // was most of the flood that killed subscribers). `None` citizen → first_token
+    // probe still fires (observability), but no chunks publish. The durable utterance
+    // still `say`s once. Only message-driven turns (real conversation) stream live.
+    // Idle self-tick: no citizen AND no rail tee (room/sender None) — an idle mind
+    // musing isn't addressing anyone, so nothing streams to the browser (#170).
     let forwarder = spawn_token_forwarder(tok_rx, TokenRail::unaddressed(&ctx.identity.agent_name));
     // HER HANDS ARE HER HELD CARD'S, on this turn as on every other (cards c8546b52, 566e390e).
     // This musing turn drove with no hands bound, so it acted in her home workspace while her
@@ -473,7 +468,7 @@ pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
             &stimulus,
             burst,
             crate::cognition::workspace::TurnFraming::self_thread(false),
-            LIVE_MAX_ACTS,
+            Some(&mut || mind.after_act(tick_room, pending, camera.as_ref())),
             conversation,
         )
         .await;
@@ -481,6 +476,10 @@ pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
         crate::cognition::act_observe::SettleStep::from_settled(outcome)
     };
     cycle.set_token_sink(None);
+    if let Some(camera) = camera {
+        if let Some(view) = camera.observed_view() { mind.record_view(view); }
+        camera.finish().await;
+    }
     if let Err(lost) = forwarder.await {
         continuum_base::probe!(class = "persona.selftick.forwarder_lost", persona = %ctx.identity.agent_name, error = %lost, "the self-tick's token forwarder ended abnormally");
     }
@@ -492,8 +491,8 @@ pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
         .and_then(|runs| runs.repeating)
         .is_some_and(|run| run.last_was_a_repeat());
     let momentum = match (&step, repeated) {
-        (crate::cognition::act_observe::SettleStep::Acted { .. }, false) => Momentum::Continue,
-        (crate::cognition::act_observe::SettleStep::Passed { by: crate::cognition::workspace::PassBy::Her, .. }, _) => Momentum::Slept,
+        (crate::cognition::act_observe::SettleStep::Acted { .. }, false) => Momentum::Continue(mind.return_room(wake_room, tick_room)),
+        (crate::cognition::act_observe::SettleStep::Passed { by: crate::cognition::workspace::PassBy::Her | crate::cognition::workspace::PassBy::Empty, .. }, _) => Momentum::Slept,
         (crate::cognition::act_observe::SettleStep::Acted { .. }, true) => {
             continuum_base::probe!(
                 class = "persona.selftick.rested_on_repeat",

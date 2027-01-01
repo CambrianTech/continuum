@@ -163,8 +163,7 @@ impl Stage for Emit {
                     return; // stopped: tokens the engine decoded before it saw the flag are not shown
                 }
                 if let Some(cycle) = open.repeats.push(token) {
-                    let first = open.repeats.first_shown(cycle);
-                    repeating(&self.model, open, cycle, first);
+                    repeating(open, cycle);
                 }
                 // only an answer with a text stop renders its bytes, into its own buffer
                 if !open.stops.texts.is_empty() {
@@ -196,16 +195,9 @@ impl Stage for Emit {
     }
 }
 
-/// A repeat in her answer doubled: its numbers, and at its period's first report the cycle's text,
-/// so the loop can be read and replayed.
-fn repeating(model: &Model, open: &Open, cycle: Cycle, first: bool) {
-    let text = match first {
-        true => match model.pieces_text(&open.repeats.last(cycle.period)) {
-            Ok(pieces) => pieces.text,
-            Err(refused) => format!("<not rendered: {refused}>"),
-        },
-        false => String::new(),
-    };
+/// A repeat in her answer doubled: its numbers only. What repeats is her words, in any room of hers, so the probe
+/// never carries it (card dad81e4e: 22 of the M5's 102 worded rows were in mind rooms, 2026-12-29).
+fn repeating(open: &Open, cycle: Cycle) {
     continuum_base::probe!(
         class = "persona.engine.answer_repeats",
         persona = %open.persona,
@@ -213,7 +205,6 @@ fn repeating(model: &Model, open: &Open, cycle: Cycle, first: bool) {
         copies = cycle.copies(),
         run = cycle.run,
         generated = open.repeats.seen() as u64,
-        cycle = %text,
         "her answer repeats itself: the latest run of tokens each equal to the one a period before"
     );
 }

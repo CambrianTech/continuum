@@ -82,7 +82,8 @@ impl PerceptionRegistry {
 
     /// Drop a persona's buffer when it despawns (frees the held frames). Idempotent.
     pub fn remove(&self, persona_id: &Uuid) {
-        self.buffers.lock().remove(persona_id);
+        let removed = self.buffers.lock().remove(persona_id);
+        if let Some(buffer) = removed { buffer.withdraw(); }
     }
 
     /// Hand `viewer` the planes of `frame`: a clone of the hold its perception buffer has, to keep until the
@@ -91,11 +92,15 @@ impl PerceptionRegistry {
     /// who has since left is refused the pixels however it came by the id. Takes two short locks and reads
     /// no file or socket.
     pub fn acquire(&self, viewer: Uuid, room: Uuid, view: &super::Observation) -> Result<super::frame_block::Lease, Refused> {
+        self.acquire_at(viewer, room, view, super::CameraMoment::Exact).map(|(lease, _)| lease)
+    }
+
+    pub(super) fn acquire_at(&self, viewer: Uuid, room: Uuid, view: &super::Observation, moment: super::CameraMoment) -> Result<(super::frame_block::Lease, continuum_frame_block::delivery::Delivery), Refused> {
         let buffer = self.get(&viewer).ok_or(Refused::NoSuchViewer)?;
         if view.source().room != room {
             return Err(Refused::WrongRoom);
         }
-        let lease = buffer.head_planes(view).ok_or(Refused::NotHeld)?;
+        let lease = buffer.head_planes(view, moment).ok_or(Refused::NotHeld)?;
         if !in_audience(view.source().call, viewer).ok_or(Refused::NoAudience)? {
             return Err(Refused::NotInAudience);
         }
@@ -145,12 +150,13 @@ pub enum Refused {
 }
 
 /// Whether a viewer is in a call's video audience now. Installed once by the owner of the calls.
-type Audience = Box<dyn Fn(Uuid, Uuid) -> bool + Send + Sync>;
+use super::openings::Attendance;
+type Audience = Box<dyn Fn(Uuid, Uuid) -> Option<Attendance> + Send + Sync>;
 static AUDIENCE: OnceLock<Audience> = OnceLock::new();
 
-/// Install the check [`PerceptionRegistry::acquire`] makes at acquisition: `(call, viewer)` is in the call's
+/// Return the owning room for (publication activity, viewer) while the viewer is in the
 /// video audience at this moment. Returns whether this was the first install; a second is not taken.
-pub fn install_audience(check: impl Fn(Uuid, Uuid) -> bool + Send + Sync + 'static) -> bool {
+pub fn install_audience(check: impl Fn(Uuid, Uuid) -> Option<Attendance> + Send + Sync + 'static) -> bool {
     AUDIENCE.set(Box::new(check)).is_ok()
 }
 
@@ -158,7 +164,13 @@ pub fn install_audience(check: impl Fn(Uuid, Uuid) -> bool + Send + Sync + 'stat
 /// check every reader of a call's pixels makes at the moment it reads (full frames here, recent luma in
 /// `luma_ring`).
 pub(crate) fn in_audience(call: Uuid, viewer: Uuid) -> Option<bool> {
-    AUDIENCE.get().map(|audience| audience(call, viewer))
+    AUDIENCE.get().map(|audience| audience(call, viewer).is_some())
+}
+
+/// Resolve permission and the activity room together. A call id is a transport
+/// address, never a substitute for the room her choice belongs to.
+pub(super) fn attendance(call: Uuid, viewer: Uuid) -> Option<Attendance> {
+    AUDIENCE.get()?(call, viewer)
 }
 
 /// Process-global perception registry. Same `OnceLock` shape as
@@ -169,6 +181,33 @@ pub fn registry() -> Arc<PerceptionRegistry> {
     GLOBAL
         .get_or_init(|| Arc::new(PerceptionRegistry::new()))
         .clone()
+}
+
+/// A test node has one audience too. Fresh activity ids isolate parallel subscriptions.
+#[cfg(any(test, feature = "test-fixtures"))]
+pub(crate) mod audience {
+    use super::{install_audience, Attendance, Uuid};
+    use parking_lot::RwLock;
+    use std::{collections::HashMap, sync::LazyLock};
+
+    static PRESENT: LazyLock<RwLock<HashMap<(Uuid, Uuid), Attendance>>> = LazyLock::new(|| {
+        assert!(install_audience(|activity, viewer| PRESENT.read().get(&(activity, viewer)).copied()));
+        RwLock::default()
+    });
+
+    #[cfg(test)]
+    pub(crate) fn enters(activity: Uuid, viewer: Uuid) {
+        PRESENT.write().insert((activity, viewer), Attendance::native(activity));
+    }
+
+    pub(crate) fn enters_call(call: Uuid, viewer: Uuid, room: Uuid) {
+        PRESENT.write().insert((call, viewer), Attendance::joined(room));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn leaves(activity: Uuid, viewer: Uuid) {
+        PRESENT.write().remove(&(activity, viewer));
+    }
 }
 
 #[cfg(test)]
@@ -223,12 +262,12 @@ mod tests {
 
     // what this catches: a frame id used as permission. A viewer is handed the planes of the newest frame in
     // its own buffer only while it is in that frame's call NOW: one who has left, one with no buffer, and an
-    // id that was superseded are each refused by name. (The one test that installs the process's audience.)
+    // id that was superseded are each refused by name.
     #[test]
     fn a_viewer_is_handed_planes_only_while_it_is_in_the_frames_call() {
         use crate::media::{frame_block, LookScope, MediaFrame, VideoSource};
         let (present, left, call) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(7));
-        assert!(install_audience(move |of_call, viewer| of_call == call && viewer == present));
+        audience::enters(call, present);
         let reg = PerceptionRegistry::new();
         let size = std::num::NonZeroU32::new(8).zip(std::num::NonZeroU32::new(6)).unwrap();
         let mut camera = frame_block::camera(continuum_frame::SourceId(1), size, 3).unwrap();
@@ -245,11 +284,25 @@ mod tests {
         let room = source().room;
         let select = |viewer| reg.handle(viewer).observations(room, &LookScope::Track(source())).pop().unwrap();
         let view = select(present);
+        // A valid audience on another activity is insufficient. These checks
+        // run before opening or waiting on the camera's optional Y channel.
+        use super::super::rings::RingRefused;
+        assert!(matches!(view.watch_luma(present, Uuid::new_v4()), Err(RingRefused::WrongRoom)));
+        assert!(matches!(view.watch_luma(left, room), Err(RingRefused::NotInAudience)));
+        assert!(matches!(view.watch_luma(present, room), Err(RingRefused::NoRing)));
         assert!(reg.handle(present).observations(Uuid::nil(), &LookScope::Everyone).is_empty());
         assert_eq!(reg.acquire(present, room, &view).map(|lease| lease.frame().desc.id), Ok(id));
         assert_eq!(reg.acquire(present, Uuid::nil(), &view).err(), Some(Refused::WrongRoom));
         assert_eq!(reg.acquire(left, room, &select(left)).err(), Some(Refused::NotInAudience));
         assert_eq!(reg.acquire(Uuid::from_u128(3), room, &view).err(), Some(Refused::NoSuchViewer));
+
+        let latest = |v: &crate::media::Observation| reg.acquire_at(present, room, v, crate::media::CameraMoment::Latest);
+        let (_, permit) = latest(&view).unwrap();
+        let newer = seed(present, 4);
+        assert!(permit.current());
+        assert_eq!(reg.acquire(present, room, &view).err(), Some(Refused::NotHeld));
+        assert_eq!(latest(&view).unwrap().0.frame().desc.id, newer);
+        assert_eq!(reg.acquire_at(left, room, &select(left), crate::media::CameraMoment::Latest).err(), Some(Refused::NotInAudience));
 
         // A replacement bridge can reuse all three wire ids. The request
         // must never silently receive the replacement's different pixels.
@@ -263,10 +316,17 @@ mod tests {
         // Do not rely on a close event to clear the previous cache entry.
         reg.handle(present).seed_frame_for_test(source(), frame);
         assert_eq!(reg.acquire(present, room, &view).err(), Some(Refused::NotHeld));
+        assert_eq!(latest(&view).err(), Some(Refused::NotHeld));
+        assert!(!permit.current());
         let next = select(present);
-        let held = reg.acquire(present, room, &next).unwrap();
-        seed(present, 3);
+        let (held, new_permit) = latest(&next).unwrap();
+        assert!(new_permit.current());
+        seed(present, 5);
         assert_eq!(reg.acquire(present, room, &next).err(), Some(Refused::NotHeld));
+        let keep_buffer = reg.handle(present);
+        reg.remove(&present);
+        assert!(!new_permit.current());
+        assert!(keep_buffer.is_empty());
         assert_eq!(held.plane(0).unwrap()[0], 235);
     }
 }

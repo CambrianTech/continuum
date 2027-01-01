@@ -26,6 +26,8 @@ pub struct CheckpointSummary {
     pub next_action_seq: u64,
     pub entries: usize,
     pub result_receipts: usize,
+    /// Entries this build cannot read: adopted with the rest, as they were written.
+    pub unread: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -192,6 +194,7 @@ fn summary(bytes: &[u8]) -> Result<CheckpointSummary, AdoptionError> {
         next_action_seq: wm.next_action_seq,
         entries: wm.entries.len(),
         result_receipts: wm.recent_results.len(),
+        unread: wm.unread.len(),
     })
 }
 

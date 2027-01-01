@@ -26,9 +26,10 @@ use std::time::Instant;
 use llama::Model;
 
 use continuum_context::block::MemoryBlock;
+pub use continuum_types::ai::refusals::ContinuationLost;
 use std::sync::Arc;
 
-use crate::ai::inference_error::InferenceError;
+use continuum_types::ai::inference_error::InferenceError;
 use crate::inference::backends::llamacpp::TurnBlocks;
 
 /// A form of `what` that could not be read, as the request it refused: no place for it is the board's
@@ -41,7 +42,6 @@ fn form_refused(what: &str, refused: &continuum_context::block::FormRefused) -> 
         }
     }
 }
-use crate::ai::RequestId;
 
 /// What her stream held after her last act, kept to encode only what follows it.
 #[derive(Debug)]
@@ -53,27 +53,6 @@ enum Held {
     /// rendering, so no whole render is matched against them. Held for its lifetime, never read: owning the pieces is
     /// what keeps them alive.
     Spliced { _alive: Vec<Arc<MemoryBlock>> },
-}
-
-/// Why an act asked to follow a generation of hers cannot: it is refused, never prefilled whole in its place;
-/// her caller renders her whole prompt once (a start).
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum ContinuationLost {
-    #[error("no act of hers is held on this stream")]
-    NothingHeld,
-    #[error("her stream's last answered generation is {held:?}, not {asked:?}")]
-    OtherGeneration { held: RequestId, asked: RequestId },
-    /// No mind of hers is on this engine, bound or parked.
-    #[error("no mind of hers is on this engine")]
-    NotResident,
-    /// The engine holds her stream only through `shared` of the `seam` tokens the act appends after (a rewind,
-    /// a restore or a genes change between her acts).
-    #[error("the engine holds her stream through {shared} tokens, not the {seam} this act appends after")]
-    StreamMoved { shared: usize, seam: usize },
-    /// The tail does not open at the end of her turn: its first token is not the template's end-of-turn, so the
-    /// seam would hold her turn's end twice or never.
-    #[error("the tail does not open with her turn's end")]
-    SeamUnmarked,
 }
 
 /// Each stream's held state, one entry a stream, replaced at every act: bounded by the streams this engine
@@ -150,7 +129,7 @@ impl HeldViews {
                 PromptPart::Span(span) => {
                     // her ids as the engine decoded them: a held span's block, or a saved span's ids as they are
                     spanned += match span.resident() {
-                        crate::ai::generated_span::Resident::Held(block) => {
+                        continuum_types::ai::generated_span::Resident::Held(block) => {
                             let read = block.tokens(frame, |ids| {
                                 tokens.extend_from_slice(ids);
                                 ids.len()
@@ -158,7 +137,7 @@ impl HeldViews {
                             pieces.push(std::sync::Arc::clone(block));
                             read.map_err(|refused| form_refused("her generated span", &refused))?
                         }
-                        crate::ai::generated_span::Resident::Saved(ids) => {
+                        continuum_types::ai::generated_span::Resident::Saved(ids) => {
                             tokens.extend_from_slice(ids);
                             ids.len()
                         }
@@ -203,7 +182,7 @@ fn settled_seam(model: &Model, tokens: &[i32], prompt: &str, front: &str) -> Opt
 #[derive(Debug, Clone, PartialEq)]
 pub enum PromptPart {
     Text(String),
-    Span(crate::ai::generated_span::GeneratedSpan),
+    Span(continuum_types::ai::generated_span::GeneratedSpan),
     /// Her settled front ends here (`Seams::settled`): a position between pieces, never text.
     Settled,
 }

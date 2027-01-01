@@ -1,6 +1,7 @@
 {
   "name": "@continuum/perception",
   "version": "0.1.0",
+  "license": "MIT OR Apache-2.0",
   "private": true,
   "description": "Perception Surface (#187) — universal eyes/ears/hands for what personas create or observe. The Surface contract (Percept/Probe/Actuator + diff) and DomSurface, the web surface via Playwright (screenshot + DOM/a11y tree + click/type/hot-swap). Reuses any installed Chromium-family browser. See docs/architecture/PERCEPTION-SURFACE.md.",
   "type": "module",

@@ -262,7 +262,7 @@ fn try_new_from_succeeds_with_at_least_one_resolved_path() {
 #[tokio::test]
 #[ignore]
 async fn owned_gene_page_in_changes_output() {
-    use crate::ai::types::ActiveAdapterRequest;
+    use continuum_types::ai::types::ActiveAdapterRequest;
 
     let home = std::env::var("HOME").expect("HOME");
     let env_or = |k: &str, d: String| std::env::var(k).unwrap_or(d);
@@ -326,7 +326,7 @@ async fn owned_gene_page_in_changes_output() {
             .with_context_length(2048);
 
     let out_base = adapter
-        .generate_text(make_req(None), crate::ai::adapter::Dispatched::fixture())
+        .generate_text(make_req(None), continuum_types::ai::adapter::Dispatched::fixture())
         .await
         .expect("base generation failed")
         .text;
@@ -336,7 +336,7 @@ async fn owned_gene_page_in_changes_output() {
             path: gene,
             domain: "code".into(),
             scale: 1.0,
-        }])), crate::ai::adapter::Dispatched::fixture())
+        }])), continuum_types::ai::adapter::Dispatched::fixture())
         .await
         .expect("gene generation failed")
         .text;
@@ -356,8 +356,28 @@ async fn owned_gene_page_in_changes_output() {
 async fn embedding_only_adapter_refuses_generation_before_model_loading() {
     let adapter = LlamaCppAdapter::with_model_id(
         PathBuf::from("/nonexistent/embedding-only.gguf"), "embedding-only".into());
-    let result = adapter.generate_text(TextGenerationRequest::mint(Vec::new()), crate::ai::adapter::Dispatched::fixture()).await;
+    let result = adapter.generate_text(TextGenerationRequest::mint(Vec::new()), continuum_types::ai::adapter::Dispatched::fixture()).await;
     assert_eq!(result.expect_err("unsupported operation"),
         "embedding-only adapter does not support text generation");
     assert!(adapter.backend.read().is_none());
+}
+
+#[tokio::test]
+async fn a_local_launch_keeps_vision_when_the_catalog_names_another_provider() {
+    let registry = crate::model_registry::init_global().expect("the bundled model registry");
+    let mut launch = lcd_compat_launch();
+    launch.model_id = "ggml-org/Qwen3.8-27B-GGUF".into();
+    let model = registry.model(&launch.model_id).expect("the served model");
+    assert_ne!(model.provider, LLAMACPP_PROVIDER_ID);
+    let adapter = LlamaCppAdapter::for_launch(&launch);
+    let info = adapter.model_metadata(&launch.model_id.to_lowercase()).expect("the launched model");
+    assert!(info.has(Capability::Vision));
+    assert_eq!(info.provider, LLAMACPP_PROVIDER_ID);
+    assert_eq!(info.id, launch.model_id);
+    let listed = adapter.get_available_models().await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, info.id);
+    assert!(listed[0].has(Capability::Vision));
+    let other = registry.models_for_provider(LLAMACPP_PROVIDER_ID).next().expect("another model");
+    assert!(adapter.model_metadata(&other.id).is_none());
 }

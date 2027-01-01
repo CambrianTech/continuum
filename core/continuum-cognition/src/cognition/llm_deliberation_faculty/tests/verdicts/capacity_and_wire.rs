@@ -528,7 +528,7 @@ async fn tool_use_response_becomes_an_act_verdict() {
     memory.set_scope(Some("task-b".into()));
     assert!(faculty.messages_unfitted(&ws, None).action_statement.is_none(), "another task cannot inherit it");
     memory.set_scope(Some("task-a".into()));
-    memory.record_settlement("finished", Some(room));
+    memory.answers("finished", Some(room));
     assert!(faculty.messages_unfitted(&ws, None).action_statement.is_none(), "settlement ends this decision");
 }
 
@@ -617,7 +617,7 @@ async fn a_refused_tail_rebuilds_her_request_without_it_once() {
         let rebuilt = &seen[1];
         assert!(rebuilt.tail_tools.is_none(), "the rebuilt request carries no tail");
         let offered: Vec<&str> = rebuilt.tools.as_deref().into_iter().flatten().map(|tool| tool.name.as_str()).collect();
-        let activity = faculty.tool_surface().select(&ws.room_affordances, &ws.held.move_commands());
+        let activity = faculty.tool_surface().select(&ws.room_affordances, &ws.moves());
         let expected: Vec<&str> = activity.specs.iter().flat_map(|specs| specs.iter()).map(|tool| tool.name.as_str()).collect();
         assert!(!offered.is_empty() && offered == expected, "she is offered exactly her activity's surface: {offered:?}");
         if refusals == 1 {

@@ -109,14 +109,9 @@ extern "C" int continuum_adapter_file_finite(const char *path, continuum_thrown 
 // What learning a reply of `reply` rows ending a lesson of `lesson` rows, in tiles of `tile` rows, would hold
 // (llama_opt_learn_cost), as rows, allocating nothing on the device: its optimizer's state, the walk's host memory, and
 // per buffer the shared compute its largest tile needs in all and what the buffer already holds.
-extern "C" int continuum_opt_learn_cost(llama_context *ctx, llama_opt_params params, uint32_t tile, uint32_t reply, uint32_t lesson,
+extern "C" int continuum_opt_learn_cost(llama_context *ctx, llama_opt_params params, llama_seq_id seq, uint32_t tile, uint32_t reply, uint32_t lesson,
         const continuum_rows_sink *sink, continuum_thrown *thrown) noexcept {
-    return continuum_guarded(*thrown, [&] { return llama_opt_learn_cost(ctx, params, tile, reply, lesson, optimizer_row, const_cast<continuum_rows_sink *>(sink)); });
-}
-
-extern "C" int continuum_opt_in_place_cost(llama_context *ctx, llama_opt_params params, uint32_t rows, uint32_t context,
-        const continuum_rows_sink *sink, continuum_thrown *thrown) noexcept {
-    return continuum_guarded(*thrown, [&] { return llama_opt_in_place_cost(ctx, params, rows, context, optimizer_row, const_cast<continuum_rows_sink *>(sink)); });
+    return continuum_guarded(*thrown, [&] { return llama_opt_learn_cost(ctx, params, seq, tile, reply, lesson, optimizer_row, const_cast<continuum_rows_sink *>(sink)); });
 }
 
 // Write `shadow`'s optimizer state to `path`, bound to `binding` (the generation's identity the caller

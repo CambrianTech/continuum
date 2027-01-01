@@ -1,5 +1,33 @@
 use super::*;
 
+// Resolve once before composing genes, tools and the stream. A live call
+// need not wait for a lookup of the board that owns her checkout.
+async fn subject_room(
+    observation: Option<uuid::Uuid>,
+    work: impl std::future::Future<Output = uuid::Uuid>,
+) -> uuid::Uuid {
+    match observation {
+        Some(room) => room,
+        None => work.await,
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn selected_call_precedes_a_held_card_without_reading_its_board() {
+    let call = uuid::Uuid::new_v4();
+    let board = uuid::Uuid::new_v4();
+    let read = std::cell::Cell::new(false);
+    let work = || async {
+        read.set(true);
+        board
+    };
+    assert_eq!(subject_room(Some(call), work()).await, call);
+    assert!(!read.get());
+    assert_eq!(subject_room(None, work()).await, board);
+    assert!(read.get());
+}
+
 impl WorkspaceCycle {
 
     /// The full cognitive tick. [`TurnFraming`] is set on the [`Workspace`]: its attention is
@@ -26,13 +54,16 @@ impl WorkspaceCycle {
         // it never touches the conversation turns.
         // S1: what the ROOM's recipe lets her do, read before the burst is consumed.
         let activity_room_id = match self.acting() {
-            Some(body) => crate::cognition::admission_clock::stage("board_walk.activity_room", super::super::persona_workspace::activity_room_for(
-                body.persona_id, burst.hands, burst.room.as_uuid(),
-            )).await,
+            Some(body) => subject_room(
+                burst.observing_in(body.persona_id),
+                crate::cognition::admission_clock::stage("board_walk.activity_room", super::super::persona_workspace::activity_room_for(
+                    body.persona_id, burst.hands, burst.room.as_uuid(),
+                )),
+            ).await,
             None => burst.room.as_uuid(),
         };
         // Her genes, if her turn site asked: composed against what the blocks of this activity's stream hold.
-        self.compose_genes(activity_room_id).await;
+        self.compose_genes(activity_room_id, &burst.said).await;
         let room_affordances = self.room_affordances_for(activity_room_id);
         // Her held work, read once for the tick: her surface and her view both follow it
         // (STATE-DRIVEN-SURFACE.md). No body or a failed read carries none.
@@ -40,11 +71,18 @@ impl WorkspaceCycle {
             Some(body) => crate::cognition::admission_clock::stage("board_walk.held_work", crate::cognition::extensions::held_work(body.persona_id)).await,
             None => None,
         };
+        // What is before her eyes in the activity's room: the look is in her hands while a camera is.
+        let eyes = self.acting().and_then(|body| Some((body.persona_id, crate::media::perception_registry().get(&body.persona_id)?)));
+        let in_view = match eyes {
+            Some((her, buffer)) if buffer.shows(her, activity_room_id) => InView::Camera,
+            Some(_) | None => InView::Nothing,
+        };
         let mut ws = Workspace::from_burst(burst)
             .with_cycle(cycle)
             .with_attention(framing.attention)
             .workspace_deliverable(framing.workspace_deliverable)
             .room_affordances(room_affordances)
+            .in_view(in_view)
             .held_work(held.unwrap_or_default()) // unwrap_or_default: no read this tick carries no held work, never a fabricated board
             // #169: hand this turn the live streaming sink if the caller set one
             // (service_loop, just before a streamed Speak); `None` otherwise.

@@ -159,6 +159,9 @@ impl Default for ContextParams {
 
 /// An inference context for a model. Single-threaded.
 pub struct Context<'m> {
+    /// A submitted image keeps its charge until this context settles or is
+    /// destroyed. A cancelled walk cannot free the device's live input.
+    pub(crate) visual_rows: Option<crate::mtmd::Rows>,
     pub(super) ptr: NonNull<sys::llama_context>,
     pub(super) _model: PhantomData<&'m Model>,
     /// The model this context was created from: what its optimizer trains against (`learn.rs`),
@@ -183,11 +186,17 @@ impl<'m> Context<'m> {
         self.ptr.as_ptr()
     }
 
+    /// The same context for a question that changes nothing in it.
+    pub(crate) fn as_const_ptr(&self) -> *const sys::llama_context {
+        self.ptr.as_ptr().cast_const()
+    }
+
     /// Wait until every computation submitted to this context has finished on the device.
     /// `llama_decode` may return while the device still runs the graph; libllama synchronizes on
     /// result retrieval, and this is the explicit form.
     pub fn synchronize(&mut self) {
         unsafe { sys::llama_synchronize(self.ptr.as_ptr()) }
+        crate::mtmd::retire(self.ptr, &mut self.visual_rows);
     }
 
     /// How many times this context has reused a built compute graph instead of rebuilding it
@@ -196,6 +205,19 @@ impl<'m> Context<'m> {
     pub fn graphs_reused(&self) -> u64 {
         // SAFETY: `self.ptr` is a live context; the call only reads its counters.
         u64::try_from(unsafe { sys::llama_perf_context(self.ptr.as_ptr()) }.n_reused).unwrap_or(0) // unwrap_or: libllama's counter starts at 0 and only counts up; a negative reads as none reused
+    }
+
+    /// How many graphs this context has submitted to the device: each reads the model's weights once, so a step for
+    /// several minds costs one where one compute serves them all.
+    pub fn graphs_submitted(&self) -> u64 {
+        // SAFETY: `self.ptr` is a live context; the call only reads its counter.
+        unsafe { sys::llama_get_graphs_submitted(self.ptr.as_ptr()) }
+    }
+
+    /// What the step view did: steps read through it, slots pointed, and waits for the device before pointing.
+    pub fn step_view_stats(&self) -> sys::llama_step_view_stats {
+        // SAFETY: `self.ptr` is a live context; the call only reads its counters.
+        unsafe { sys::llama_get_step_view_stats(self.ptr.as_ptr()) }
     }
 
     /// Context window size.
@@ -249,12 +271,7 @@ impl<'m> Context<'m> {
     /// <-1 — fatal
     /// A refusal is typed ([`DecodeRefusal`](super::DecodeRefusal)): every code is named.
     pub fn decode(&mut self, batch: &Batch) -> Result<(), super::DecodeRefusal> {
-        let rc = unsafe { crate::decode_boundary::decode(self.ptr.as_ptr(), batch.inner) }.map_err(super::DecodeRefusal::Threw)?;
-        if rc == 0 {
-            Ok(())
-        } else {
-            Err(super::DecodeRefusal::from_code(rc))
-        }
+        unsafe { crate::decode_boundary::decode(self.ptr.as_ptr(), batch.inner) }
     }
 
     /// Compute a pooled, L2-normalized embedding for `tokens`. Requires the
@@ -354,11 +371,12 @@ impl<'m> Context<'m> {
         self.set_loras(&[])
     }
 
-    /// Number of threads used for single-token generation.
-    pub fn set_n_threads(&mut self, n_threads: i32, n_threads_batch: i32) {
-        unsafe {
-            sys::llama_set_n_threads(self.ptr.as_ptr(), n_threads, n_threads_batch);
-        }
+    /// How many CPU threads a step computes on, whether it writes one token or reads many. Unsaid, the library takes 4
+    /// (`GGML_DEFAULT_N_THREADS`), whatever the machine has.
+    pub fn set_n_threads(&mut self, threads: std::num::NonZeroU16) {
+        let threads = i32::from(threads.get());
+        // SAFETY: a live context; the setting is read at its next step.
+        unsafe { sys::llama_set_n_threads(self.ptr.as_ptr(), threads, threads) }
     }
 
     pub(super) fn model_ptr(&self) -> *const sys::llama_model {

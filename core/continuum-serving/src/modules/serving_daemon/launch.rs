@@ -3,7 +3,7 @@
 use super::*;
 use crate::inference::planning::window_allocator::Measure;
 use crate::inference::planning::MIN_SERVE_CTX;
-use crate::inference::llama_server::StreamLayout;
+use crate::inference::engine_control::StreamLayout;
 
 /// Owned inputs that passed the reconcile decision guards. The operation remains held
 /// through launch and is moved into the same asynchronous lifecycle task.
@@ -27,6 +27,16 @@ pub(super) struct EnginePool {
     pub(super) fit: host_fit::PoolFit,
 }
 
+/// What a launch asks the one pool to be sized for: the plan's window and lanes, the prompt cache the host keeps
+/// beside it, and where the lane's layers go.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PoolAsk {
+    pub(super) served_ctx: u32,
+    pub(super) lanes: u32,
+    pub(super) host_cache_bytes: u64,
+    pub(super) placement: crate::inference::engine_control::LanePlacement,
+}
+
 impl EnginePool {
     pub(super) fn tokens(self) -> u64 {
         u64::from(self.per_sequence) * u64::from(self.sequences)
@@ -47,7 +57,8 @@ impl ServingDaemonModule {
     /// and never a cold boot's first-tick fallback plan, which planning no longer publishes. That
     /// demand is then fitted to the host's own reading (`host_fit`): the pool is what the host holds
     /// beside `host_cache_bytes` of prompt cache, never more than the demand.
-    pub(super) fn engine_pool(&self, model: &crate::model_registry::types::Model, served_ctx: u32, lanes: u32, host_cache_bytes: u64) -> EnginePool {
+    pub(super) fn engine_pool(&self, model: &crate::model_registry::types::Model, asked: PoolAsk) -> EnginePool {
+        let PoolAsk { served_ctx, lanes, host_cache_bytes, placement } = asked;
         let leased_in = LAST_LEASED_IN_PEAK.load(Ordering::Relaxed);
         let roster = self.seated().saturating_add(1).saturating_add(leased_in).max(lanes).max(1);
         let layout = self.server.stream_layout();
@@ -64,16 +75,36 @@ impl ServingDaemonModule {
             Some(OwnCredit::Included { .. }) => governed_vram_ceiling(&self.resource_daemon),
             Some(OwnCredit::ToApply) | None => boot_device_room(&self.resource_daemon),
         };
+        // The physical board can still be empty on boot. Keep the plan's allowance
+        // for the desktop, other consumers and workspaces when fitting the KV pool.
+        let device = match (planned, layout, serving_pool_kind(), self.system.gpu_memory_mode()) {
+            (Some(plan), StreamLayout::PersonaScheduler, ResourceKind::Vram,
+                Some(crate::gpu::monitor::MemoryMode::Discrete)) =>
+                plan.launch_device_room(device, (self.inherited_lane)().is_some()),
+            _ => device,
+        };
         let rooms = host_fit::Rooms { host: self.host_room(released), device };
         // The Core holds a whole window per mind it binds at once, as many as fit (`WholeWindows::that_fit`);
         // a roster's other layouts hold a sequence per mind.
-        // what the Core's own engines measured its streams to cost, at the geometry this launch serves: the model's own
-        // window, as the Core is always launched (`in_process_engine::launch_for`)
-        // keyed by the model file the engine was launched on (`gguf_local_path`, its `SchedulerConfig::model`): the one
-        // name both the engine and this launch hold
-        let cost = model.gguf_local_path.as_ref().and_then(|gguf| {
-            crate::inference::stream_cost::measured(&gguf.display().to_string(), crate::inference::stream_cost::Geometry { n_ubatch: crate::inference::in_process_engine::micro_batch(model), window: model.context_window })
-        });
+        // The backend decides whether the window is address space or an allocation,
+        // including on the first launch before this geometry has any measurements.
+        use crate::inference::weight_residency::KvHolding;
+        let holding = match layout {
+            StreamLayout::PersonaScheduler => KvHolding::before_load(placement),
+            StreamLayout::Roster => KvHolding::Shared,
+        };
+        let window = host_fit::WholeWindows::verified_window(footprint.as_ref(), model.context_window);
+        let cost = match holding {
+            KvHolding::Shared => None,
+            KvHolding::PerMind => model.gguf_local_path.as_ref().and_then(|gguf| {
+                let geometry = crate::inference::stream_cost::Geometry {
+                    n_ubatch: crate::inference::in_process_engine::micro_batch(model),
+                    window: layout.window(u64::from(window), 1, window),
+                };
+                crate::inference::stream_cost::measured(&gguf.display().to_string(), geometry)
+                    .filter(|cost| cost.holding == holding)
+            }),
+        };
         let whole = match layout {
             StreamLayout::PersonaScheduler => host_fit::WholeWindows::that_fit(footprint.as_ref(), model.context_window, rooms, host_cache_bytes, roster, cost.as_ref()),
             StreamLayout::Roster => host_fit::WholeWindows { streams: layout.sequences(roster), window: model.context_window },
@@ -81,7 +112,7 @@ impl ServingDaemonModule {
         let sequences = whole.streams;
         // what decided how many minds one step may carry: the price of one more against the room it had to fit
         continuum_base::probe!(class = "serving.core.streams", model = %model.id, roster = roster as u64, streams = sequences as u64,
-            measured = ?cost.as_ref().map(|cost| &cost.fixed), next_costs = ?cost.as_ref().and_then(|cost| cost.bytes_for(sequences.saturating_add(1))),
+            holding = ?holding, measured = ?cost.as_ref().map(|cost| &cost.fixed), next_costs = ?cost.as_ref().and_then(|cost| cost.bytes_for(sequences.saturating_add(1))),
             weights = ?footprint.as_ref().map(|footprint| footprint.weights_bytes), host = ?rooms.host, device = ?rooms.device, host_cache_bytes = host_cache_bytes,
             "the minds the Core binds at once, and what one more would have needed");
         // The size is the seated minds' need with the grants' growth margin; the plan's pool only
@@ -93,7 +124,7 @@ impl ServingDaemonModule {
                 None => launch_pool(footprint.as_ref(), usable, served_ctx, lanes, sequences, model.context_window, seated),
             },
         };
-        let per_mind = matches!(layout, StreamLayout::PersonaScheduler) && cost.as_ref().is_some_and(|cost| cost.holding == crate::inference::weight_residency::KvHolding::PerMind);
+        let per_mind = holding == KvHolding::PerMind;
         let fit = match per_mind {
             true => host_fit::PoolFit::PerMind { demand },
             false => host_fit::pool_fit(demand, footprint.as_ref(), rooms, host_cache_bytes, sequences, whole.window),
@@ -231,7 +262,8 @@ impl ServingDaemonModule {
         // separates "a bit small" from "structurally cannot cache anything".
         let one_conversation_mib = prompt_cache.one_conversation_mib;
         let host_prompt_cache_mib = prompt_cache.mib;
-        let engine_pool = self.engine_pool(&model, served_ctx, lanes, u64::from(host_prompt_cache_mib) << 20);
+        let placement = crate::inference::llama_server::main_lane_placement();
+        let engine_pool = self.engine_pool(&model, PoolAsk { served_ctx, lanes, host_cache_bytes: u64::from(host_prompt_cache_mib) << 20, placement });
         let EnginePool { per_sequence, sequences, fit } = engine_pool;
         if let host_fit::PoolFit::Bounded { by, .. } = fit {
             let (demand, fitted) = fit.demand_and_fit();
@@ -275,7 +307,7 @@ impl ServingDaemonModule {
             adapters: desired_adapters,
             // The living persona lane: GPU-resident for throughput (every
             // offloadable layer). [[LanePlacement]].
-            placement: crate::inference::llama_server::main_lane_placement(),
+            placement,
             expert_placement,
             resident_override,
             // The MAIN persona lane — the withhold rule's actual subject.
@@ -310,6 +342,7 @@ impl ServingDaemonModule {
         // lane forever, #175). Read+clear here so exactly one reconcile acts on it.
         let force_relaunch = self.force_relaunch.clone();
         let server = self.server.clone();
+        let process = self.process.clone();
         let served_pool = Arc::clone(&self.served_pool);
         let served_per_mind = Arc::clone(&self.served_per_mind);
         let served_sequence = Arc::clone(&self.served_sequence);
@@ -383,7 +416,7 @@ impl ServingDaemonModule {
             };
             operation.step(ReconcileStep::Ensure);
             let outcome = ensure_model_serving_if_current(
-                server.as_ref(),
+                crate::inference::llama_server::Serving { control: server.as_ref(), process: process.as_deref() },
                 &target,
                 force_probe.pending,
                 crate::inference::llama_server::Reconciling { current: &admit, operation: &operation },
@@ -480,7 +513,7 @@ impl ServingDaemonModule {
                         u64::from(pool),
                         crate::inference::proven_pool::PoolContract::running(),
                     );
-                    match server.pool_launch().map(|launch| launch.kv_shared()) {
+                    match process.as_ref().and_then(|process| process.pool_launch()).map(|launch| launch.kv_shared()) {
                         Some(true) => sequence_share(pool, served_lanes, target.model.context_window),
                         _ => (served_window, served_lanes),
                     }
@@ -502,8 +535,9 @@ impl ServingDaemonModule {
             // a lane this core did not spawn (ADOPTED; every deploy leaves the lane up for
             // the next core, so this is the common case, not the rare one) — read off the
             // engine's own argv. 0 only when neither can say (the measurement then withholds).
-            let launched_cache_mib = server
-                .launched_prompt_cache_mib()
+            let launched_cache_mib = process
+                .as_ref()
+                .and_then(|process| process.launched_prompt_cache_mib())
                 .or_else(adopted_prompt_cache_mib)
                 .unwrap_or(0); // unwrap_or: neither the launch nor the adopted argv names it; the measurement withholds
             // THE GRANT THE ENGINE HOLDS vs THE ONE TODAY'S DECISION WANTS (2026-09-21).
@@ -600,7 +634,11 @@ impl ServingDaemonModule {
             // because their mind's model doesn't see. Every gap publishes no
             // endpoint WITH the reason probed loud, so the observe path fails
             // honestly instead of POSTing pixels a text-only lane would drop.
+            // The native scheduler consumes leased frames directly. Never infer an HTTP
+            // endpoint from its worker, or launch a second model to answer a local capability query.
+            let native = matches!(server.stream_layout(), StreamLayout::PersonaScheduler);
             let vision = match &outcome {
+                _ if native => None,
                 EnsureOutcome::AlreadyServing | EnsureOutcome::Spawned { .. } if current() => {
                     let declares_vision =
                         target.model.has(crate::model_registry::Capability::Vision);
@@ -640,7 +678,7 @@ impl ServingDaemonModule {
                     // its projector: /props said vision=true, readiness said no). The
                     // grow-check in `ensure` already trusts /props for an adopted lane;
                     // readiness now reads the same truth.
-                    let main_lane_wears = server.mmproj_on_lane().unwrap_or_else(|| { // unwrap_or_else: unknown reads the readiness truth below
+                    let main_lane_wears = process.as_ref().and_then(|process| process.mmproj_on_lane()).unwrap_or_else(|| { // unwrap_or_else: unknown reads the readiness truth below
                         props.as_ref().is_some_and(|m| m.vision) // an adopted lane's fact is what it reports
                     });
                     let main_sees = match crate::inference::llama_server::vision_lane_ready(
@@ -777,7 +815,7 @@ impl ServingDaemonModule {
                 }
                 _ => None, // Failed or superseded intent cannot begin sidecar lifecycle work.
             };
-            let snapshot = snapshot_from_outcome(
+            let mut snapshot = snapshot_from_outcome(
                 &outcome,
                 &desired,
                 &desired_adapter_paths,
@@ -786,6 +824,14 @@ impl ServingDaemonModule {
                 launched_cache_mib,
                 vision,
             );
+            if native && snapshot.ready && current() {
+                snapshot.native_projection_incarnation = server.native_projection().map(|id| id.get());
+                continuum_base::probe!(
+                    class = "serving.vision.native", model = desired.as_str(),
+                    incarnation = ?snapshot.native_projection_incarnation,
+                    "resident projection worker on the serving engine"
+                );
+            }
             continuum_base::probe!(
                 target: "continuum_core::modules::serving_daemon", class = "serving.reconcile",
                 desired = desired.as_str(),
@@ -809,7 +855,7 @@ impl ServingDaemonModule {
                 }
             }
             let capture = if current() {
-                verified_capture(server.as_ref(), &snapshot, revision)
+                verified_capture(server.as_ref(), process.as_deref(), &snapshot, revision)
             } else {
                 None
             };
@@ -922,5 +968,16 @@ impl ServingDaemonModule {
                 Measure::Unmeasured | Measure::Wished { .. } | Measure::Declared { .. } => None,
             })
             .collect()
+    }
+}
+
+impl PlannedBudget {
+    /// A cold plan has no incumbent to credit. The two limits describe the same
+    /// bytes, so intersect them once. An inherited lane may still hold its weights.
+    pub(super) fn launch_device_room(self, board: Option<u64>, inherited: bool) -> Option<u64> {
+        match self.credit {
+            OwnCredit::ToApply if !inherited => Some(board.map_or(self.usable_bytes, |bytes| bytes.min(self.usable_bytes))),
+            _ => board,
+        }
     }
 }

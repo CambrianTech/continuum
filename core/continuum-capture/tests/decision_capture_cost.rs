@@ -20,22 +20,15 @@ use continuum_sage::decide::{Decided, Decider, Measured};
 const DECISIONS: usize = 20_000;
 
 fn mind(n: u128) -> Mind<PersonaId> {
-    Mind {
-        mind: PersonaId(uuid::Uuid::from_u128(n)),
-        urgency: Urgency::Urgent,
-        waited: Duration::from_millis(100 * n as u64),
-        deadline: Some(Urgency::act_bound()),
-        phase: Phase::Decode,
-        kv_bytes: Measured::Value(400_000_000),
-        cold_bytes: Measured::Value(0),
-        remaining: Measured::Value(300),
-        step: Measured::Value(Duration::from_millis(25)),
-        switch_in: Measured::Value(Duration::from_millis(3)),
-        on_core: Measured::Unmeasured,
-        overhead: Measured::Unmeasured,
-        prefix_hit: Measured::Value(0.9),
-        unserved: Measured::Value(3),
-    }
+    use continuum_sage::decide::cases::lane_history::{LaneHistory, Views};
+    let history = LaneHistory::new(Views::default());
+    let mut mind = history.mind(lane::Seen {
+        mind: PersonaId(uuid::Uuid::from_u128(n)), urgency: Urgency::Urgent,
+        waited: Duration::from_millis(100 * n as u64), deadline: Some(Urgency::act_bound()),
+        phase: Phase::Decode, held: Duration::ZERO,
+    }, continuum_sage::decide::Fraction::HALF);
+    mind.request = Some(lane::Request(n.to_le_bytes()));
+    mind
 }
 
 /// Per-decision time of the lane's decider (decide, then its outcome) over `DECISIONS`, each followed by `step` of the
@@ -47,9 +40,14 @@ fn run(capture: Option<continuum_sage::decide::capture::Sink<Lane<PersonaId>>>, 
         None => Decider::new(policy, lane::DECISIONS),
     };
     let situation = Situation { running: Some(mind(0)), ready: (1..4).map(mind).collect(), batch_width: 1, batch_tokens: 2_048, background_owed: false };
-    let outcome = Outcome { tokens: Measured::Value(1), engine: Duration::from_millis(25), worst_wait: Duration::from_millis(400), worst_deadline: Urgency::act_bound(), switching: Duration::ZERO, served: Measured::Value(0.01) };
+    let member = lane::Member {
+        stream: mind(0).mind, request: lane::Request([0; 16]), at: 37, phase: lane::StepPhase::Decode,
+        applied: 1, emitted: 1, bound: false, end: lane::StepEnd::Continues,
+    };
+    let outcome = Outcome { members: vec![member], tokens: Measured::Value(1), engine: Duration::from_millis(25), waited: lane::Waited::Bounded { wait: Duration::from_millis(400), bound: Urgency::act_bound() }, switching: Duration::ZERO, served: Measured::Value(0.01) };
     let mut times = Vec::with_capacity(DECISIONS);
     for _ in 0..DECISIONS {
+        let outcome = outcome.clone();
         let started = Instant::now();
         if let Decided::Act(id, _) = decider.decide(&situation, &[]) {
             let _closed = decider.outcome(id, outcome);
@@ -76,7 +74,7 @@ fn what_capturing_the_lanes_decisions_costs_the_driver_thread() {
     report("refused", &run(Some(Arc::new(DecisionFrames::new(Delivery::Node, LANE_OWNER, WINDOW)) as continuum_sage::decide::capture::Sink<Lane<PersonaId>>), Duration::ZERO));
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("bench: runtime"); // expect: a runtime builds
     let dir = tempfile::tempdir().expect("bench: dir"); // expect: a temp dir
-    runtime.block_on(async { start_node(continuum_capture::capture_writer::Classes { prompts: TrackedDir::new("decision-cost-prompts", dir.path().join("prompts")).writer(), decisions: TrackedDir::new("decision-cost", dir.path().join("decisions")).writer() }) });
+    runtime.block_on(async { start_node(continuum_capture::capture_writer::Classes { external: TrackedDir::new("decision-cost-external", dir.path().join("external")).writer(), prompts: TrackedDir::new("decision-cost-prompts", dir.path().join("prompts")).writer(), decisions: TrackedDir::new("decision-cost", dir.path().join("decisions")).writer() }) });
     let _held = runtime.enter();
     // a writer keeping up: a decision every 200 us of the driver's own work (a decode step is ~25 ms: denser than the lane)
     report("paced", &run(Some(Arc::new(DecisionFrames::new(Delivery::Node, LANE_OWNER, WINDOW)) as continuum_sage::decide::capture::Sink<Lane<PersonaId>>), Duration::from_micros(200)));

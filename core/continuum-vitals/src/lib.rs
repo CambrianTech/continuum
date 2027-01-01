@@ -15,3 +15,4 @@ pub mod activity_gate;
 pub mod directed_pending;
 pub mod mind_events;
 pub mod pass_intent;
+pub mod rotation;

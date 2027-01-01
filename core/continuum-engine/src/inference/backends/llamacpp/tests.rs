@@ -1,5 +1,59 @@
 #![cfg(test)]
     use super::*;
+    mod a_mind_sees;
+
+    // The one model every test here that runs on real weights uses: CONTINUUM_TEST_MODEL, or the small hybrid the
+    // validators keep (the architecture family the M5 serves). These tests run only when asked for, so a missing model
+    // fails: returning early read as a pass (the learning test on the M5, 2026-12-25).
+    fn test_model() -> std::path::PathBuf {
+        let path = std::env::var_os("CONTINUUM_TEST_MODEL").map_or_else(|| dirs::home_dir().expect("test: a home").join(".continuum/models/validators/qwen35-0.8b.gguf"), std::path::PathBuf::from); // expect: the test's own precondition
+        assert!(path.exists(), "no model at {}: put one there or name one in CONTINUUM_TEST_MODEL", path.display());
+        path
+    }
+
+    // A model serving as boot would have it: the real disk classes rooted in a temporary home that lasts the process (her
+    // blocks live there, never in the node's), a board to lease a gene's memory on, and an engine that settled Ready. One
+    // that is refused fails here with its own reason: a test waiting for Ready alone waited forever on a refusal (the M5,
+    // 2026-12-25, ten minutes dark).
+    async fn serving(path: &std::path::Path, window: u32, streams: std::num::NonZeroU32) -> (Serving, GenerationAllocation, crate::inference::backends::persona_scheduler::Started) {
+        serving_as(LlamaCppConfig { model_path: path.to_path_buf(), ..Default::default() }, window, streams).await
+    }
+
+    /// The engine production starts for `config` (its minds learn as they serve when it names an in-work policy).
+    async fn serving_as(config: LlamaCppConfig, window: u32, streams: std::num::NonZeroU32) -> (Serving, GenerationAllocation, crate::inference::backends::persona_scheduler::Started) {
+        use crate::resources::{capacity::{CapacitySource, MockCapacitySource}, daemon::{DaemonConfig, ResourceDaemon}, lease::ResourceKind};
+        crate::system_resources::disk_reporters::prepare_writer_fixture().await;
+        if ResourceDaemon::global().is_none() {
+            let sources = [ResourceKind::Vram, ResourceKind::Ram].map(|kind| std::sync::Arc::new(MockCapacitySource::new(kind, 16 << 30)) as std::sync::Arc<dyn CapacitySource>);
+            ResourceDaemon::set_global(ResourceDaemon::start(sources.into(), Vec::new(), DaemonConfig::default()));
+        }
+        let backend = LlamaCppBackend::load(config).expect("test: the model loads"); // expect: the test's own precondition
+        let allocation = GenerationAllocation::new(std::num::NonZeroU32::new(window).expect("test: nonzero"), streams); // expect: the test's own precondition
+        let mut started = backend.start_scheduler(allocation).expect("test: the scheduler starts"); // expect: the test's own precondition
+        let settled = started.state.wait_for(|state| !matches!(state, crate::inference::backends::persona_scheduler::EngineState::Starting(_))).await.expect("test: the engine settles").clone(); // expect: the test's own precondition
+        assert!(settled.ready().is_some(), "the engine did not start: {settled:?}");
+        (Serving(Some(backend)), allocation, started)
+    }
+
+    /// A test's serving engine. Dropped, it has ended: the process never exits under a thread still freeing its model.
+    struct Serving(Option<LlamaCppBackend>);
+
+    impl std::ops::Deref for Serving {
+        type Target = LlamaCppBackend;
+
+        fn deref(&self) -> &LlamaCppBackend {
+            self.0.as_ref().expect("test: held until it is dropped") // expect: only `drop` takes it
+        }
+    }
+
+    impl Drop for Serving {
+        fn drop(&mut self) {
+            drop(self.0.take()); // the last handle: its thread begins to end
+            if let Err(panicked) = crate::inference::backends::persona_scheduler::leaving_engines_ended() {
+                eprintln!("{panicked}"); // a test failing on its own account says so itself: never a second panic over it
+            }
+        }
+    }
 
     // what this catches: the KV-per-token cost is derived from the model's
     // REAL dimensions (the rule behind task #46), not a hardcoded "typical"
@@ -116,25 +170,35 @@
     // just after. Under the lane, B is stepped within her wait bound and finishes while A still decodes.
     //     cargo test -p continuum-engine --features llama/metal --lib a_short_turn_never -- --ignored --nocapture
     #[tokio::test(flavor = "multi_thread")]
-    #[ignore = "requires qwen2.5-0.5b-instruct under ~/.continuum/genome/models; run explicitly"]
+    #[ignore = "runs on real weights (test_model); run explicitly"]
     async fn a_short_turn_never_waits_out_another_minds_long_one() {
-        let path = dirs::home_dir().expect("test: a home").join(".continuum/genome/models/qwen2.5-0.5b-instruct/qwen2.5-0.5b-instruct-q4_k_m.gguf"); // expect: the test's own precondition
-        if !path.exists() {
-            eprintln!("SKIPPED: {} not present", path.display());
-            return;
-        }
-        let backend = LlamaCppBackend::load(LlamaCppConfig { model_path: path, ..Default::default() }).expect("test: the 0.5B loads"); // expect: the test's own precondition
-        let allocation = GenerationAllocation::new(std::num::NonZeroU32::new(2048).expect("test: nonzero"), std::num::NonZeroU32::MIN); // expect: the test's own precondition
-        let mut started = backend.start_scheduler(allocation).expect("test: the scheduler starts"); // expect: the test's own precondition
-        started.state.wait_for(|state| state.ready().is_some()).await.expect("test: the engine becomes ready"); // expect: the test's own precondition
-        let turn = |text: &'static str, tokens: usize| {
+        short_beside_long(continuum_sage::component::Urgency::Want).await;
+    }
+
+    // what this catches (the M5 and the 5090, 2026-12-25: Content one-offs waited 230-604 s for the Core while residents
+    // at Want waited 1.3-1.8 s, and one past its first token went 63-79 s between tokens): a background turn stepped
+    // only when no mind's act is ready. On one stream, beside a resident's long answer at Want, a short turn at Content
+    // is paid the background class's share of the Core and finishes while the long one still decodes.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "runs on real weights (test_model); run explicitly"]
+    async fn a_short_background_turn_never_waits_out_a_residents_long_one() {
+        short_beside_long(continuum_sage::component::Urgency::Content).await;
+    }
+
+    /// A long answer at Want is decoding on the one stream when a short turn arrives at `urgency`: the short one
+    /// finishes first.
+    async fn short_beside_long(urgency: continuum_sage::component::Urgency) {
+        let path = test_model();
+        let (backend, allocation, _started) = serving(&path, 2048, std::num::NonZeroU32::MIN).await;
+        let turn = |asks: Asks| {
+            let Asks { text, tokens, urgency } = asks;
             let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::chat(), None).expect("test: a sampler"); // expect: the test's own precondition
-            let prompt = TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: None, settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() };
+            let prompt = TurnPrompt { privacy: crate::inference::kept_turns::Privacy::Private, text: super::PromptText::Whole { text, stable_prefix: None, settled_prefix: None }, urgency, request: continuum_types::ai::types::RequestId::mint() };
             { let her = uuid::Uuid::new_v4(); backend.submit_for_persona(allocation, crate::inference::backends::persona_scheduler::TurnStream::Resident(continuum_base::mind_room::Stream::of(her, uuid::Uuid::nil())), prompt, tokens, sampler, &[], Vec::new()).expect("test: the turn submits") } // expect: the test's own precondition
         };
-        let mut long = turn("<|im_start|>user\nWrite a long story about a lighthouse keeper, in detail.<|im_end|>\n<|im_start|>assistant\n", 256);
+        let mut long = turn(Asks { text: "<|im_start|>user\nWrite a long story about a lighthouse keeper, in detail.<|im_end|>\n<|im_start|>assistant\n", tokens: 256, urgency: continuum_sage::component::Urgency::Want });
         long.until_first_token().await; // her turn is running: the next turn arrives while she decodes
-        let short = turn("<|im_start|>user\nSay hi.<|im_end|>\n<|im_start|>assistant\n", 8);
+        let short = turn(Asks { text: "<|im_start|>user\nSay hi.<|im_end|>\n<|im_start|>assistant\n", tokens: 8, urgency });
         // the order the two completion events arrive in, never a stopwatch
         let finished = std::sync::atomic::AtomicU8::new(0);
         let rank = || finished.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -142,6 +206,13 @@
         let ((long_answer, long_rank), (short_answer, short_rank)) = (long, short);
         eprintln!("long: {} tokens in {:?} (engine); short: {} tokens in {:?} (engine); finished first: {}", long_answer.facts.generated, long_answer.facts.elapsed, short_answer.facts.generated, short_answer.facts.elapsed, if short_rank < long_rank { "short" } else { "long" });
         assert!(short_rank < long_rank, "the short turn finished while the long one still decoded");
+    }
+
+    /// What a test's turn asks: its prompt, how many tokens it may answer in, and how urgent it is.
+    struct Asks {
+        text: &'static str,
+        tokens: usize,
+        urgency: continuum_sage::component::Urgency,
     }
 
     /// A turn's whole answer, or the test ends: every engine test here waits on a turn this way.
@@ -158,30 +229,15 @@
     // label; and a second call arriving while the first still runs writing over the first's context.
     //     cargo test -p continuum-engine --features llama/metal --lib an_external_session -- --ignored --nocapture
     #[tokio::test(flavor = "multi_thread")]
-    #[ignore = "requires a small chat GGUF: CONTINUUM_TEST_MODEL, or ~/.continuum/models/validators/qwen35-0.8b.gguf; run explicitly"]
+    #[ignore = "runs on real weights (test_model); run explicitly"]
     async fn an_external_session_keeps_its_context_between_calls_and_only_for_its_own_key() {
         use crate::inference::backends::persona_scheduler::TurnStream;
         use continuum_base::external_session::{ExternalKey, Principal, SessionId};
-        let default = || dirs::home_dir().expect("test: a home").join(".continuum/models/validators/qwen35-0.8b.gguf"); // expect: the test's own precondition
-        let path = std::env::var_os("CONTINUUM_TEST_MODEL").map_or_else(default, std::path::PathBuf::from);
-        if !path.exists() {
-            eprintln!("SKIPPED: {} not present", path.display());
-            return;
-        }
-        // the engine keeps minds' blocks in the node's registered persona-blocks directory and refuses to start without
-        // one: this process registers a directory of its own, never the live node's
-        // kept, not removed at the test's end: the engine's thread outlives this function with the blocks mapped, and
-        // removing mapped files under it ends the process on a bus error; the OS clears its temporary directory
-        let home = tempfile::tempdir().expect("test: a directory").keep(); // expect: the test's own precondition
-        let blocks = continuum_kernel::system_resources::disk_reporters::TrackedDir::new("persona-blocks", home);
-        continuum_kernel::system_resources::disk_reporters::install_tracked_dirs(vec![blocks]).await.expect("test: this process registers its own block directory"); // expect: the test's own precondition
-        let backend = LlamaCppBackend::load(LlamaCppConfig { model_path: path, ..Default::default() }).expect("test: the model loads"); // expect: the test's own precondition
-        let allocation = GenerationAllocation::new(std::num::NonZeroU32::new(4096).expect("test: nonzero"), std::num::NonZeroU32::MIN); // expect: the test's own precondition
-        let mut started = backend.start_scheduler(allocation).expect("test: the scheduler starts"); // expect: the test's own precondition
-        started.state.wait_for(|state| state.ready().is_some()).await.expect("test: the engine becomes ready"); // expect: the test's own precondition
+        let path = test_model();
+        let (backend, allocation, started) = serving(&path, 4096, std::num::NonZeroU32::MIN).await;
         let call = |stream: TurnStream, text: &'static str, tokens: usize| {
             let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::chat(), None).expect("test: a sampler"); // expect: the test's own precondition
-            let prompt = TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: None, settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() };
+            let prompt = TurnPrompt { privacy: crate::inference::kept_turns::Privacy::Private, text: super::PromptText::Whole { text, stable_prefix: None, settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: continuum_types::ai::types::RequestId::mint() };
             backend.submit_for_persona(allocation, stream, prompt, tokens, sampler, &[], Vec::new()).expect("test: the turn submits") // expect: the test's own precondition
         };
         const HEAD: &str = "<|im_start|>system\nYou are a careful report writer. Keep every answer short and exact, cite the section you used, and never invent a figure that is not in the material you were given.<|im_end|>\n<|im_start|>user\nSection 1 says the line ran for nine hours and sorted four tonnes of aluminium. Section 2 says two hours were lost to a jammed conveyor. Summarize the shift.<|im_end|>\n<|im_start|>assistant\n";
@@ -238,7 +294,7 @@
         // greedy, and must write exactly what a caller with nothing held writes for the same prompt
         let exact = |stream: TurnStream| {
             let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::code(), None).expect("test: a sampler"); // expect: the test's own precondition
-            let prompt = TurnPrompt { text: super::PromptText::Whole { text: CHANGED, stable_prefix: None, settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() };
+            let prompt = TurnPrompt { privacy: crate::inference::kept_turns::Privacy::Private, text: super::PromptText::Whole { text: CHANGED, stable_prefix: None, settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: continuum_types::ai::types::RequestId::mint() };
             backend.submit_for_persona(allocation, stream, prompt, 16, sampler, &[], Vec::new()).expect("test: the turn submits") // expect: the test's own precondition
         };
         let evicted = answered(exact(session), "the call after eviction").await;
@@ -260,29 +316,17 @@
     // return.
     //     cargo test -p continuum-engine --features llama/metal --lib a_mind_moving_between_two_rooms -- --ignored --nocapture
     #[tokio::test(flavor = "multi_thread")]
-    #[ignore = "requires a small chat GGUF: CONTINUUM_TEST_MODEL, or ~/.continuum/models/validators/qwen35-0.8b.gguf; run explicitly"]
+    #[ignore = "runs on real weights (test_model); run explicitly"]
     async fn a_mind_moving_between_two_rooms_resumes_each_rooms_own_context() {
         use crate::inference::backends::persona_scheduler::TurnStream;
         use continuum_base::mind_room::Stream;
-        let default = || dirs::home_dir().expect("test: a home").join(".continuum/models/validators/qwen35-0.8b.gguf"); // expect: the test's own precondition
-        let path = std::env::var_os("CONTINUUM_TEST_MODEL").map_or_else(default, std::path::PathBuf::from);
-        if !path.exists() {
-            eprintln!("SKIPPED: {} not present", path.display());
-            return;
-        }
-        // its own block directory, kept: see `an_external_session_keeps_its_context_between_calls_and_only_for_its_own_key`
-        let home = tempfile::tempdir().expect("test: a directory").keep(); // expect: the test's own precondition
-        let blocks = continuum_kernel::system_resources::disk_reporters::TrackedDir::new("persona-blocks", home);
-        continuum_kernel::system_resources::disk_reporters::install_tracked_dirs(vec![blocks]).await.expect("test: this process registers its own block directory"); // expect: the test's own precondition
-        let backend = LlamaCppBackend::load(LlamaCppConfig { model_path: path, ..Default::default() }).expect("test: the model loads"); // expect: the test's own precondition
-        let allocation = GenerationAllocation::new(std::num::NonZeroU32::new(4096).expect("test: nonzero"), std::num::NonZeroU32::MIN); // expect: the test's own precondition
-        let mut started = backend.start_scheduler(allocation).expect("test: the scheduler starts"); // expect: the test's own precondition
-        started.state.wait_for(|state| state.ready().is_some()).await.expect("test: the engine becomes ready"); // expect: the test's own precondition
+        let path = test_model();
+        let (backend, allocation, started) = serving(&path, 4096, std::num::NonZeroU32::MIN).await;
         // her view of a room, kept as a checkpoint at its end, then what the act asks past it
         let act = |who: uuid::Uuid, room: uuid::Uuid, view: &str, ask: &str| {
             let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::code(), None).expect("test: a sampler"); // expect: the test's own precondition
             let text = format!("{view}{ask}");
-            let prompt = TurnPrompt { text: super::PromptText::Whole { text: &text, stable_prefix: Some(view), settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() };
+            let prompt = TurnPrompt { privacy: crate::inference::kept_turns::Privacy::Private, text: super::PromptText::Whole { text: &text, stable_prefix: Some(view), settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: continuum_types::ai::types::RequestId::mint() };
             backend.submit_for_persona(allocation, TurnStream::Resident(Stream::of(who, room)), prompt, 8, sampler, &[], Vec::new()).expect("test: the turn submits") // expect: the test's own precondition
         };
         const WORK: &str = "<|im_start|>system\nYou are a careful engineer reading a scheduler. The lane steps one mind at a time, a swap is a pointer on unified memory, and a mind's context only ever appends within an epoch. Answer in one short sentence and name the part you mean.<|im_end|>\n<|im_start|>user\nThe lane preempts at every step under a one second wait bound. The pager keeps the parked minds' most reused pages resident and lets the rest go a page at a time. Read both rules before you answer.<|im_end|>\n";
@@ -315,322 +359,17 @@
 
     /// L2's validator (IN-PROCESS-LEARNING.md): a resident learns between her turns through the
     /// node's LearnPort, on the real engine, and every outcome is heard on learning/said.
-    mod learn_port {
-        use super::*;
-        use crate::inference::learning::{
-            Fit, GenerationOutcome, LearnPort, Learning, Lesson, Measure, Said, Seat, SeatId, SeatState, ShadowSource, StepId, StepOutcome, LEARNING_SAID,
-        };
-        use continuum_flow::dataflow::Event;
-        use continuum_flow::{Qos, Stage};
-        use std::sync::atomic::{AtomicU64, Ordering};
-
-        /// Room for any seat: a fit that never collapses a lesson.
-        const ROOM: Fit = Fit { vram: u64::MAX, ram: u64::MAX };
-
-        /// What the test hears on learning/said, handed to its channel.
-        struct Heard(tokio::sync::mpsc::UnboundedSender<Arc<Said>>);
-
-        impl Stage for Heard {
-            type Input = Event<Said>;
-            const QOS: Qos = Qos::Background;
-            async fn handle(&mut self, event: Event<Said>) {
-                if self.0.send(event.value).is_err() {
-                    eprintln!("the test stopped hearing learning/said");
-                }
-            }
-        }
-
-        #[derive(Default)]
-        struct Counted(Arc<AtomicU64>);
-        impl llama::OptimizerLease for Counted {
-            fn admit(&self, _: llama::Slot, bytes: u64) -> bool {
-                self.0.fetch_add(bytes, Ordering::SeqCst);
-                true
-            }
-            fn release(&self, _: llama::Slot, bytes: u64) {
-                self.0.fetch_sub(bytes, Ordering::SeqCst);
-            }
-        }
-
-        struct Open;
-        impl llama::ReplyAdmission for Open {
-            fn workspace(&self, _: llama::BufferType, _: u64, _: u64) -> bool {
-                true
-            }
-        }
-
-        async fn next(heard: &mut tokio::sync::mpsc::UnboundedReceiver<Arc<Said>>) -> Said {
-            Arc::unwrap_or_clone(tokio::time::timeout(std::time::Duration::from_secs(120), heard.recv()).await.expect("test: the engine says within 120 s").expect("test: the stream is open"))
-        }
-
-        /// A mind hosted on this Core. A seated lesson binds the stream a hosted resident is on, so a mind that learns
-        /// here is hosted before her turns.
-        fn hosted() -> uuid::Uuid {
-            let mind = uuid::Uuid::new_v4();
-            crate::inference::resident_need::Residents::node().say(mind, crate::inference::resident_need::Hosting::Hosted { need: continuum_sage::component::Urgency::Want });
-            mind
-        }
-
-        fn lesson() -> Lesson {
-            Lesson {
-                // her framing is the system message her prompt carries: with none, the template adds its own default
-                // and the lesson would share one token with what she holds (so it would learn on its own stream, never her cache)
-                messages: vec![serde_json::json!({"role": "system", "content": "You are Benchy."}), serde_json::json!({"role": "user", "content": "What is the capital of Kansas?"}), serde_json::json!({"role": "assistant", "content": "Topeka."})],
-                tools: None,
-            }
-        }
-
-        // what this catches: in-place learning that never reaches the engine serving her (the M5 and
-        // the 5090 learned nothing: the trainer spoke HTTP to an engine that is in-process), a seat
-        // that skips its measure before it allocates, a lesson that does not train, or a resident
-        // whose next turn fails after she learned.
-        #[tokio::test(flavor = "multi_thread")]
-        #[ignore = "requires qwen2.5-0.5b-instruct under ~/.continuum/genome/models; run explicitly"]
-        async fn a_resident_learns_between_her_turns_through_the_learn_port() {
-            let path = dirs::home_dir().expect("test: a home").join(".continuum/genome/models/qwen2.5-0.5b-instruct/qwen2.5-0.5b-instruct-q4_k_m.gguf");
-            if !path.exists() {
-                eprintln!("SKIPPED: {} not present", path.display());
-                return;
-            }
-            let backend = LlamaCppBackend::load(LlamaCppConfig { model_path: path, ..Default::default() }).expect("test: the 0.5B loads");
-            let allocation = GenerationAllocation::new(std::num::NonZeroU32::new(2048).expect("test: nonzero"), std::num::NonZeroU32::MIN);
-            let mut started = backend.start_scheduler(allocation).expect("test: the scheduler starts");
-            started.state.wait_for(|state| state.ready().is_some()).await.expect("test: the engine becomes ready");
-
-            let (tx, mut heard) = tokio::sync::mpsc::unbounded_channel();
-            let (input, _worker) = continuum_flow::spawn_stage(Heard(tx), continuum_flow::Capacity::granted(std::num::NonZeroUsize::new(64).expect("test: nonzero")));
-            let _subscribed = continuum_sage::component::node().subscribe::<Said>(LEARNING_SAID).attach(&input, std::num::NonZeroUsize::new(64).expect("test: nonzero"));
-
-            let her = hosted();
-            let turn = |text: &'static str| {
-                let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::chat(), None).expect("test: a sampler");
-                backend.submit_for_persona(allocation, crate::inference::backends::persona_scheduler::TurnStream::Resident(continuum_base::mind_room::Stream::of(her, uuid::Uuid::nil())), TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: None, settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() }, 8, sampler, &[], Vec::new())
-            };
-            let prompt = "<|im_start|>system\nYou are Benchy.<|im_end|>\n<|im_start|>user\nWhat is the capital of Kansas?<|im_end|>\n<|im_start|>assistant\n";
-            turn(prompt).expect("test: her turn submits").collect().await.expect("test: her first turn answers");
-
-            let seat = SeatId(uuid::Uuid::new_v4());
-            let fresh = crate::inference::learning::FreshShadow { name: "validator".into(), rank: 8, alpha: 16.0, targets: vec!["attn_q".into(), "attn_v".into()], top_layers: 0, seed: 42 };
-            let optimizer = llama::Optimizer::AdamW { learning_rate: 5e-3, beta1: 0.9, beta2: 0.999, eps: 1e-8, weight_decay: 0.0 };
-            let port: &dyn LearnPort = &backend;
-            assert!(port.tell(Learning::Measure(Measure { seat, mind: continuum_persona_engine::persona::PersonaId(her), shadow: ShadowSource::Fresh(fresh), optimizer, sized_for: lesson() })).is_ok());
-            match next(&mut heard).await {
-                Said::Seat { state: SeatState::Measured { weights }, .. } => assert!(weights.iter().map(|row| row.bytes).sum::<u64>() > 0, "the weights are measured"),
-                other => panic!("expected Measured, heard {other:?}"),
-            }
-            // Out of order: a Seat before its Load is rejected, and the seat keeps what it holds.
-            assert!(port.tell(Learning::Seat(Seat { seat, lease: Box::new(Counted::default()) })).is_ok());
-            assert!(matches!(next(&mut heard).await, Said::Seat { state: SeatState::Kept { .. }, .. }), "a Seat before its Load is kept, never ended");
-            assert!(port.tell(Learning::Load { seat, fit: ROOM }).is_ok());
-            let (within, tile) = match next(&mut heard).await {
-                Said::Seat { state: SeatState::Loaded { optimizer, workspace, lesson_rows, reply_rows, .. }, .. } => {
-                    assert!(!optimizer.is_empty() && !workspace.is_empty(), "optimizer and workspace measured");
-                    (lesson_rows, reply_rows)
-                }
-                other => panic!("expected Loaded, heard {other:?}"),
-            };
-            assert!(port.tell(Learning::Load { seat, fit: ROOM }).is_ok());
-            assert!(matches!(next(&mut heard).await, Said::Seat { state: SeatState::Kept { .. }, .. }), "a second Load is kept, never ended");
-            let charged = Arc::new(AtomicU64::new(0));
-            assert!(port.tell(Learning::Seat(Seat { seat, lease: Box::new(Counted(Arc::clone(&charged))) })).is_ok());
-            assert!(matches!(next(&mut heard).await, Said::Seat { state: SeatState::Seated { .. }, .. }), "seated");
-
-            let mut losses = Vec::new();
-            for _ in 0..4 {
-                let step = StepId(uuid::Uuid::new_v4());
-                assert!(port.tell(Learning::Learn(crate::inference::learning::Learn { seat, step, lesson: lesson(), within, tile, admission: Box::new(Open) })).is_ok());
-                match next(&mut heard).await {
-                    Said::Step { step: said, outcome: StepOutcome::Learned { loss, .. }, .. } if said == step => losses.push(loss.expect("test: a learned step reports its loss")),
-                    other => panic!("expected Learned, heard {other:?}"),
-                }
-            }
-            eprintln!("losses through the port: {losses:?}");
-            assert!(losses[losses.len() - 1] < losses[0], "the lesson trains through the port: {losses:?}");
-            assert!(charged.load(Ordering::SeqCst) > 0, "the optimizer's bytes were charged to its lease view");
-
-            let answer = turn(prompt).expect("test: her next turn submits").collect().await.expect("test: her next turn answers after she learned");
-            eprintln!("her turn after learning: {:?}", answer.text);
-
-            let generation = || std::env::temp_dir().join(format!("learn-port-validator-{}", seat.0));
-            assert!(port.tell(Learning::Checkpoint { seat, into: generation(), binding: "validator".into() }).is_ok());
-            match next(&mut heard).await {
-                Said::Generation { outcome: GenerationOutcome::Saved { steps, .. }, .. } => assert!(steps >= 4, "the generation holds every step: {steps}"),
-                other => panic!("expected Saved, heard {other:?}"),
-            }
-            assert!(port.tell(Learning::Release { seat }).is_ok());
-            assert!(matches!(next(&mut heard).await, Said::Seat { state: SeatState::Released, .. }), "released");
-            // A shadow loaded but never seated is released whole, and a seat never told is released too.
-            let loaded = SeatId(uuid::Uuid::new_v4());
-            let fresh = crate::inference::learning::FreshShadow { name: "loaded".into(), rank: 4, alpha: 8.0, targets: vec!["attn_q".into()], top_layers: 0, seed: 7 };
-            assert!(port.tell(Learning::Measure(Measure { seat: loaded, mind: continuum_persona_engine::persona::PersonaId(her), shadow: ShadowSource::Fresh(fresh), optimizer, sized_for: lesson() })).is_ok());
-            assert!(matches!(next(&mut heard).await, Said::Seat { state: SeatState::Measured { .. }, .. }));
-            // what this catches (the 5090, 2026-11-26: a lesson measured past the whole device was parked; Codex
-            // 2026-12-08: a zero fit kept the whole tile): a seat with no room beside its weights learns her reply
-            // in one-row tiles, her whole lesson still read, and the trainer's hold decides what that costs.
-            assert!(port.tell(Learning::Load { seat: loaded, fit: Fit { vram: 0, ram: 0 } }).is_ok());
-            match next(&mut heard).await {
-                Said::Seat { state: SeatState::Loaded { reply_rows, lesson_rows, .. }, .. } => {
-                    assert_eq!(reply_rows.get(), 1, "no room: her reply learns one row per tile");
-                    assert!(lesson_rows > reply_rows, "no room: her whole lesson is still read");
-                }
-                other => panic!("expected Loaded, heard {other:?}"),
-            }
-            // A repeated Measure whose lesson cannot render (no reply of hers) on that loaded seat keeps it.
-            let unrenderable = Lesson { messages: vec![serde_json::json!({"role": "user", "content": "no reply"})], tools: None };
-            let refit = crate::inference::learning::FreshShadow { name: "loaded".into(), rank: 4, alpha: 8.0, targets: vec!["attn_q".into()], top_layers: 0, seed: 7 };
-            assert!(port.tell(Learning::Measure(Measure { seat: loaded, mind: continuum_persona_engine::persona::PersonaId(her), shadow: ShadowSource::Fresh(refit), optimizer, sized_for: unrenderable })).is_ok());
-            assert!(matches!(next(&mut heard).await, Said::Seat { state: SeatState::Kept { .. }, .. }), "a malformed repeat Measure on a loaded seat keeps it, never ends it");
-            assert!(port.tell(Learning::Release { seat: loaded }).is_ok());
-            assert!(matches!(next(&mut heard).await, Said::Seat { state: SeatState::Released, .. }), "a loaded shadow is released");
-            assert!(port.tell(Learning::Release { seat: SeatId(uuid::Uuid::new_v4()) }).is_ok());
-            assert!(matches!(next(&mut heard).await, Said::Seat { state: SeatState::Released, .. }), "a seat never told holds nothing");
-            if let Err(kept) = std::fs::remove_dir_all(generation()) {
-                eprintln!("the validator's generation stays at {}: {kept}", generation().display());
-            }
-        }
-
-        // what this catches (Codex on c2d7a457 and 67af8fb2): a learn step that re-decoded her served tail
-        // under the shadow, so she then served from KV it computed; a hybrid's learn refused because her
-        // recurrent state was past the served prefix; and her prefix prefilled again under genes she was
-        // not served with. She serves under a learned gene that changes her answers, her history runs on
-        // past an older lesson, she learns it (Learned twice), and her next turn under the same gene
-        // answers exactly as a mind that never learned answers the same history along her resume path (greedy). She reuses her
-        // served prefix, more than nothing: never a cold replay. (How much the mind that never learned
-        // reuses differs by architecture: a hybrid resumes only at a checkpoint.)
-        //     cargo test -p continuum-engine --features metal --lib an_older_lesson -- --ignored --nocapture
-        //     CONTINUUM_LEARN_MODEL=<a hybrid GGUF> for the recurrent path
-        #[tokio::test(flavor = "multi_thread")]
-        #[ignore = "requires qwen2.5-0.5b-instruct under ~/.continuum/genome/models, or CONTINUUM_LEARN_MODEL; run explicitly"]
-        async fn an_older_lesson_learned_under_her_genes_leaves_her_answering_as_a_mind_that_never_learned() {
-            let default = || dirs::home_dir().expect("test: a home").join(".continuum/genome/models/qwen2.5-0.5b-instruct/qwen2.5-0.5b-instruct-q4_k_m.gguf");
-            let path = std::env::var_os("CONTINUUM_LEARN_MODEL").map_or_else(default, std::path::PathBuf::from);
-            if !path.exists() {
-                eprintln!("SKIPPED: {} not present", path.display());
-                return;
-            }
-            eprintln!("model: {}", path.display());
-            let backend = LlamaCppBackend::load(LlamaCppConfig { model_path: path, ..Default::default() }).expect("test: the model loads");
-            let nonzero = |n| std::num::NonZeroU32::new(n).expect("test: nonzero");
-            let allocation = GenerationAllocation::new(nonzero(backend.capabilities().n_ctx_train.min(4096)), std::num::NonZeroU32::MIN);
-            let mut started = backend.start_scheduler(allocation).expect("test: the scheduler starts");
-            started.state.wait_for(|state| state.ready().is_some()).await.expect("test: the engine becomes ready");
-            let (tx, mut heard) = tokio::sync::mpsc::unbounded_channel();
-            let (input, _worker) = continuum_flow::spawn_stage(Heard(tx), continuum_flow::Capacity::granted(std::num::NonZeroUsize::new(64).expect("test: nonzero")));
-            let _subscribed = continuum_sage::component::node().subscribe::<Said>(LEARNING_SAID).attach(&input, std::num::NonZeroUsize::new(64).expect("test: nonzero"));
-            let port: &dyn LearnPort = &backend;
-
-            // a serving gene that changes answers: a shadow learned for a throwaway mind, saved. She has one turn first:
-            // a lesson binds the stream she is on, and a mind no turn has come from has none
-            let gene_dir = std::env::temp_dir().join(format!("served-gene-{}", uuid::Uuid::new_v4()));
-            let throwaway = hosted();
-            let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::code(), None).expect("test: a sampler");
-            let hello = TurnPrompt { text: super::PromptText::Whole { text: "<|im_start|>user\nHello.<|im_end|>\n<|im_start|>assistant\n", stable_prefix: None, settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() };
-            backend.submit_for_persona(allocation, crate::inference::backends::persona_scheduler::TurnStream::Resident(continuum_base::mind_room::Stream::of(throwaway, uuid::Uuid::nil())), hello, 4, sampler, &[], Vec::new())
-                .expect("test: the throwaway mind's turn submits").collect().await.expect("test: the throwaway mind's turn answers"); // cold: awaits the fixture's one turn, no copy
-            learned(port, &mut heard, Learns { mind: throwaway, steps: 3, into: Some(&gene_dir) }).await;
-            let served = backend
-                .wear_gene(&crate::inference::backends::persona_scheduler::Gene { id: "served".to_string(), path: gene_dir.join("adapter.gguf"), scale: 1.0 })
-                .expect("test: the gene loads");
-
-            // her view as the lesson renders it (they share a prefix), then a view sharing nothing with it
-            // (Codex on #6260: a served prefix of 0 with no checkpoint there)
-            for (view, shares) in [("<|im_start|>user\nWhat is the capital of Kansas?<|im_end|>\n", true), ("Notes on the river and the mill beside it.\n", false)] {
-                // greedy, under the gene, her view kept as a checkpoint at its end
-                let turn = |who: uuid::Uuid, text: &str| {
-                    let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::code(), None).expect("test: a sampler");
-                    let prompt = TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: Some(view), settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() };
-                    backend.submit_for_persona(allocation, crate::inference::backends::persona_scheduler::TurnStream::Resident(continuum_base::mind_room::Stream::of(who, uuid::Uuid::nil())), prompt, 16, sampler, &[], vec![served.clone()]).expect("test: the turn submits")
-                };
-                let (her, never) = (hosted(), uuid::Uuid::new_v4());
-                let ask = |history: &str, said: &str, question: &str| format!("{history}{said}<|im_end|>\n<|im_start|>user\n{question}<|im_end|>\n<|im_start|>assistant\n");
-                let first = format!("{view}<|im_start|>user\nAnswer in one word.<|im_end|>\n<|im_start|>assistant\n");
-                let a1 = turn(her, &first).collect().await.expect("test: her first turn answers");
-                let _ = turn(never, &first).collect().await.expect("test: the other mind's first turn answers");
-                let second = ask(&first, &a1.text, "And of Kentucky?");
-                let a2 = turn(her, &second).collect().await.expect("test: her second turn answers");
-                let _ = turn(never, &second).collect().await.expect("test: the other mind's second turn answers");
-
-                // she learns the older lesson while her history has run on past it
-                learned(port, &mut heard, Learns { mind: her, steps: 2, into: None }).await;
-
-                let third = ask(&second, &a2.text, "And of Ohio?");
-                let hers = turn(her, &third).collect().await.expect("test: her next turn answers");
-                let theirs = turn(never, &third).collect().await.expect("test: the other mind's next turn answers");
-                // A mind that never learned, brought down her resume path, answers as she does. On a hybrid
-                // a re-prefill from a checkpoint is not bit-identical to a history decoded token by token,
-                // so a greedy answer can differ by a token between the two paths (the M5's Qwen3.6-35B,
-                // 2026-11-26: "<think>\n\nTopeka" re-prefilled from the view against "<think>Topeka"
-                // appended); the control takes her path. Sharing the view, she rewinds to its checkpoint, as
-                // a mind does after a detour that keeps only the view; sharing nothing, she restarts cold.
-                let control = uuid::Uuid::new_v4();
-                if shares {
-                    let _ = turn(control, &first).collect().await.expect("test: the control's first turn answers");
-                    let detour = format!("{view}<|im_start|>user\nSomething else.<|im_end|>\n<|im_start|>assistant\n");
-                    let _ = turn(control, &detour).collect().await.expect("test: the control's detour answers");
-                }
-                let same_path = turn(control, &third).collect().await.expect("test: the control's next turn answers");
-                eprintln!("view {view:?}: after learning {:?} (reused {} of {}); never learned, her path {:?} (reused {}); never learned, appended {:?} (reused {})", hers.text, hers.facts.reused_tokens, hers.facts.prompt_tokens, same_path.text, same_path.facts.reused_tokens, theirs.text, theirs.facts.reused_tokens);
-                assert_eq!(hers.text, same_path.text, "under the same gene she answers as a mind that never learned");
-                // sharing a prefix with the lesson, she resumes from it: never a cold replay. (On the single
-                // Core an attention-only mind keeps the tail she held past the lesson and reuses it too; a
-                // hybrid resumes at her served prefix and prefills the rest under her genes.)
-                assert!(!shares || hers.facts.reused_tokens > 0, "she reuses her served prefix when she has one");
-            }
-            if let Err(kept) = std::fs::remove_dir_all(&gene_dir) {
-                eprintln!("the served gene stays at {}: {kept}", gene_dir.display());
-            }
-        }
-
-        /// What a shadow learns: whose, how many steps (each must say Learned), and where its generation
-        /// is saved, when it is.
-        struct Learns<'a> {
-            mind: uuid::Uuid,
-            steps: usize,
-            into: Option<&'a std::path::Path>,
-        }
-
-        /// A fresh shadow seated, learned and saved as `learns` says, then released.
-        async fn learned(port: &dyn LearnPort, heard: &mut tokio::sync::mpsc::UnboundedReceiver<Arc<Said>>, learns: Learns<'_>) {
-            let Learns { mind, steps, into } = learns;
-            let seat = SeatId(uuid::Uuid::new_v4());
-            let fresh = crate::inference::learning::FreshShadow { name: format!("shadow-{}", seat.0), rank: 8, alpha: 16.0, targets: vec!["attn_q".into(), "attn_v".into()], top_layers: 0, seed: 42 };
-            let optimizer = llama::Optimizer::AdamW { learning_rate: 5e-3, beta1: 0.9, beta2: 0.999, eps: 1e-8, weight_decay: 0.0 };
-            assert!(port.tell(Learning::Measure(Measure { seat, mind: continuum_persona_engine::persona::PersonaId(mind), shadow: ShadowSource::Fresh(fresh), optimizer, sized_for: lesson() })).is_ok());
-            assert!(matches!(next(heard).await, Said::Seat { state: SeatState::Measured { .. }, .. }));
-            assert!(port.tell(Learning::Load { seat, fit: ROOM }).is_ok());
-            let Said::Seat { state: SeatState::Loaded { lesson_rows: within, reply_rows: tile, .. }, .. } = next(heard).await else { panic!("expected Loaded") };
-            assert!(port.tell(Learning::Seat(Seat { seat, lease: Box::new(Counted::default()) })).is_ok());
-            assert!(matches!(next(heard).await, Said::Seat { state: SeatState::Seated { .. }, .. }));
-            for _ in 0..steps {
-                let step = StepId(uuid::Uuid::new_v4());
-                assert!(port.tell(Learning::Learn(crate::inference::learning::Learn { seat, step, lesson: lesson(), within, tile, admission: Box::new(Open) })).is_ok());
-                match next(heard).await {
-                    Said::Step { outcome: StepOutcome::Learned { .. }, .. } => {}
-                    other => panic!("expected Learned, heard {other:?}"),
-                }
-            }
-            if let Some(into) = into {
-                assert!(port.tell(Learning::Checkpoint { seat, into: into.to_path_buf(), binding: "served".into() }).is_ok());
-                assert!(matches!(next(heard).await, Said::Generation { outcome: GenerationOutcome::Saved { .. }, .. }), "the gene is saved");
-            }
-            assert!(port.tell(Learning::Release { seat }).is_ok());
-            assert!(matches!(next(heard).await, Said::Seat { state: SeatState::Released, .. }));
-        }
-    }
+    mod learn_port;
 
     // what this catches (the M5, 2026-11-26: every act tokenized her whole prompt, then her whole view
     // again, 1,974 + 1,691 ms over 39 acts): her view held inside her prompt tokenized once with the
     // rest after it must give exactly the tokens the whole prompt does, and her view's end, or her next
     // act's prefix stops matching what she holds.
     #[test]
-    #[ignore = "requires qwen2.5-0.5b-instruct under ~/.continuum/genome/models; run explicitly"]
+    #[ignore = "runs on real weights (test_model); run explicitly"]
     fn a_held_view_tokenizes_once_with_the_rest_as_the_whole_prompt_does() {
-        let path = dirs::home_dir().expect("test: a home").join(".continuum/genome/models/qwen2.5-0.5b-instruct/qwen2.5-0.5b-instruct-q4_k_m.gguf"); // expect: the test's own precondition
-        if !path.exists() {
-            eprintln!("SKIPPED: {} not present", path.display());
-            return;
-        }
-        let backend = LlamaCppBackend::load(LlamaCppConfig { model_path: path, ..Default::default() }).expect("test: the 0.5B loads"); // expect: the test's own precondition
+        let path = test_model();
+        let backend = LlamaCppBackend::load(LlamaCppConfig { model_path: path, ..Default::default() }).expect("test: the model loads"); // expect: the test's own precondition
         let generation = "<|im_start|>assistant\n";
         let prompt = format!("<|im_start|>system\nYou are Benchy, a resident.<|im_end|>\n<|im_start|>user\nRead core/src/lib.rs and say what it owns. 9b: ünïcode — fine.<|im_end|>\n{generation}");
         let view = &prompt[..prompt.len() - generation.len()];
@@ -650,14 +389,10 @@
     // exactly the whole prompt's tokens, and a prompt that no longer begins with the kept view (a new
     // epoch) is tokenized whole, never fed her old tokens.
     #[test]
-    #[ignore = "requires qwen2.5-0.5b-instruct under ~/.continuum/genome/models; run explicitly"]
+    #[ignore = "runs on real weights (test_model); run explicitly"]
     fn her_next_act_tokenizes_only_past_the_view_her_last_act_held() {
-        let path = dirs::home_dir().expect("test: a home").join(".continuum/genome/models/qwen2.5-0.5b-instruct/qwen2.5-0.5b-instruct-q4_k_m.gguf"); // expect: the test's own precondition
-        if !path.exists() {
-            eprintln!("SKIPPED: {} not present", path.display());
-            return;
-        }
-        let backend = LlamaCppBackend::load(LlamaCppConfig { model_path: path, ..Default::default() }).expect("test: the 0.5B loads"); // expect: the test's own precondition
+        let path = test_model();
+        let backend = LlamaCppBackend::load(LlamaCppConfig { model_path: path, ..Default::default() }).expect("test: the model loads"); // expect: the test's own precondition
         let views = crate::inference::backends::persona_scheduler::HeldViews::default();
         let her = uuid::Uuid::new_v4();
         let generation = "<|im_start|>assistant\n";
@@ -686,7 +421,7 @@
     /// submitted at once, at a stream count. Run it once at one stream and once at several, on the same depth and
     /// model, and compare: aggregate decode, each mind's wait for her first step, and her answer (greedy, so the same
     /// at any stream count when each mind's rows stay hers).
-    ///     BENCH_MODEL=<gguf> BENCH_STREAMS=4 BENCH_MINDS=4 BENCH_DEPTH=8000 BENCH_TOKENS=128 \
+    ///     CONTINUUM_TEST_MODEL=<gguf> BENCH_STREAMS=4 BENCH_MINDS=4 BENCH_DEPTH=8000 BENCH_TOKENS=128 \
     ///     cargo test -p continuum-engine --features llama/metal --lib lane_bench -- --ignored --nocapture
     /// BENCH_IDLE=<n> binds n more minds first and never asks them again until the end, so they hold streams when the
     /// minds at work arrive (the M5, 2026-12-25 02:37-02:52Z: four idle minds on four of five streams while the four at
@@ -702,26 +437,17 @@
         // what this catches: batching that leaks one mind's rows into another's (a changed greedy answer between
         // stream counts), or that is slower in aggregate than taking turns on one stream.
         #[tokio::test(flavor = "multi_thread")]
-        #[ignore = "a bench on a real model: BENCH_MODEL=<gguf>; run explicitly"]
+        #[ignore = "a bench on a real model: CONTINUUM_TEST_MODEL=<gguf>; run explicitly"]
         async fn lane_bench() {
-            let Some(path) = std::env::var_os("BENCH_MODEL").map(std::path::PathBuf::from) else {
-                eprintln!("SKIPPED: BENCH_MODEL unset");
-                return;
-            };
+            let path = test_model();
             let streams = env("BENCH_STREAMS").and_then(std::num::NonZeroU32::new).unwrap_or(std::num::NonZeroU32::MIN); // unwrap_or: the bench's own default, one stream
             let minds = env("BENCH_MINDS").unwrap_or(4) as usize; // unwrap_or: the bench's own default
             let depth = env("BENCH_DEPTH").unwrap_or(8000) as usize; // unwrap_or: the bench's own default
             let tokens = env("BENCH_TOKENS").unwrap_or(128) as usize; // unwrap_or: the bench's own default
             let idle = env("BENCH_IDLE").unwrap_or(0) as usize; // unwrap_or: the bench's own default, nobody idle
-            // the real disk classes, rooted in a temporary home, as boot registers them (minds' KV lives there)
-            crate::system_resources::disk_reporters::prepare_writer_fixture().await;
-            let backend = LlamaCppBackend::load(LlamaCppConfig { model_path: path.clone(), ..Default::default() }).expect("test: the model loads");
             // BENCH_WINDOW: each mind's window (the model's full window is the live shape); else just what the turn needs
-            let window = std::num::NonZeroU32::new(env("BENCH_WINDOW").unwrap_or(u32::try_from(depth + tokens + 512).expect("test: a window fits u32"))).expect("test: nonzero"); // unwrap_or: the bench's own default
-            let allocation = GenerationAllocation::new(window, streams);
-            let mut started = backend.start_scheduler(allocation).expect("test: the scheduler starts");
-            let settled = started.state.wait_for(|state| !matches!(state, crate::inference::backends::persona_scheduler::EngineState::Starting(_))).await.expect("test: the engine settles").clone();
-            assert!(settled.ready().is_some(), "the engine did not start: {settled:?}");
+            let window = env("BENCH_WINDOW").unwrap_or(u32::try_from(depth + tokens + 512).expect("test: a window fits u32")); // unwrap_or: the bench's own default
+            let (backend, allocation, _started) = serving(&path, window, streams).await;
             // each mind her own text, sharing no prefix with another, about `depth` tokens long
             let paragraph = "The mill stood by the river, and its wheel turned through every season of the year. ";
             // BENCH_NEIGHBOURS separates a leak from arithmetic when a mind's greedy answer differs batched: the probe
@@ -753,7 +479,7 @@
             let ids: Vec<uuid::Uuid> = (0..minds).map(|_| uuid::Uuid::new_v4()).collect();
             let submit = |who: uuid::Uuid, text: &str, stable: Option<&str>, max: usize| {
                 let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::code(), None).expect("test: a sampler");
-                let turn = TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: stable, settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() };
+                let turn = TurnPrompt { privacy: crate::inference::kept_turns::Privacy::Private, text: super::PromptText::Whole { text, stable_prefix: stable, settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: continuum_types::ai::types::RequestId::mint() };
                 backend.submit_for_persona(allocation, crate::inference::backends::persona_scheduler::TurnStream::Resident(continuum_base::mind_room::Stream::of(who, uuid::Uuid::nil())), turn, max, sampler, &[], Vec::new()).expect("test: the turn submits")
             };
             // BENCH_COLD=1: the last mind skips the warm-up, so her measured turn prefills her whole depth while the others

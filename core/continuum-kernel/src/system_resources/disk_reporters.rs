@@ -139,6 +139,9 @@ impl TrackedDir {
         let is_file_root = !self.companions.is_empty()
             || std::fs::symlink_metadata(&self.path).is_ok_and(|metadata| metadata.is_file());
         if is_file_root {
+            // Weighed whole every pass — a handful of stats — so its first enumeration is complete by definition
+            // (card a90fc524 Req 3): it never spends cold-start credits and never reports Partial.
+            self.tree.note_whole_walked();
             let walk = self.walk();
             return size_tree::Refresh { total: walk, walked: walk, nodes: 1, dirty: 1, claimed: Vec::new(), repositories: Vec::new() };
         }
@@ -158,7 +161,14 @@ impl TrackedDir {
             }
         }
         drop(feed);
-        let refresh = self.tree.refresh(claim);
+        // Cold start (card a90fc524 Req 2): until the first full enumeration completes, each pass carries a credit
+        // line and descents past it wait as dirty nodes for later passes; a completed tree walks exactly what the
+        // change feed marked, as before.
+        let budget = match self.tree.coverage() {
+            size_tree::Coverage::Complete => None,
+            _ => Some(COLD_START_CREDITS),
+        };
+        let refresh = self.tree.refresh(claim, budget);
         // a repository is versioned by git and its remote: kept out of backups and cloud sync whole (Joel 12-06: "I
         // personally remove ALL repos ... This eats up everyone's iCloud"); unpushed work is protected by pushing
         refresh.repositories.iter().filter(|root| !continuum_host::derived_dir::is_repository_excluded(root)).for_each(|root| {
@@ -254,6 +264,18 @@ impl TrackedDir {
             .store(now_ms.saturating_add(next_scan_delay(took).as_millis() as u64), Ordering::Relaxed);
     }
 
+    /// Whether this class's first full enumeration is done (card a90fc524 Req 3): the scanner writes a cold pass's
+    /// lower bound without claiming finality, and the reporter labels it partial instead of pending-or-final.
+    pub(crate) fn cold_complete(&self) -> bool {
+        matches!(self.tree.coverage(), size_tree::Coverage::Complete)
+    }
+
+    /// A budgeted cold-start pass's lower bound: visible to `bytes()` readers (relief sizing asks for remakable
+    /// bytes and reads this), never labeled final — `scanned` stays as it is until the first full walk lands.
+    pub(crate) fn set_bytes_lower_bound(&self, bytes: u64) {
+        self.bytes.store(bytes, Ordering::Relaxed);
+    }
+
     /// Is this dir due for a walk on the scanner's clock? Always true before the
     /// first walk.
     pub(crate) fn due(&self, now_ms: u64) -> bool {
@@ -288,7 +310,7 @@ mod class_writer;
 mod change_feed;
 mod size_tree;
 mod standard;
-pub use standard::{build_tree_roots, standard_tracked_dirs};
+pub use standard::{build_tree_roots, root_level_stray_files, standard_tracked_dirs, RootStrayFilesReporter, RootStrayScanError};
 mod relocate;
 pub use relocate::{moved_classes, relocate_class, relocate_classes, RelocateRefused, Relocated};
 pub use class_writer::ClassWriter;
@@ -299,9 +321,11 @@ pub type Kept = std::sync::Arc<dyn std::any::Any + Send + Sync>;
 
 pub use registry::{adopt_discovered_cargo_trees, admit_cargo_target, bind_cargo_owners, register_cargo_target, restore_cargo_roots};
 pub use registry::resolve_existing_storage_path;
+pub use registry::{cargo_workspace_opened, cargo_workspace_released, TreeHeld};
+pub(crate) use registry::evict_cargo_tree;
 pub(crate) use registry::citizen_has_cargo_owner;
 #[cfg(any(test, feature = "test-fixtures"))]
-pub use registry::prepare_writer_fixture;
+pub use registry::{admit_fixture_writer, fixture_tree_held, prepare_writer_fixture};
 use registry::TRACKED_DIRS;
 
 pub fn registry_installed() -> bool { TRACKED_DIRS.get().is_some() }
@@ -367,7 +391,15 @@ impl DiskReporter for TrackedDir {
             path: self.path.clone(),
             bytes: self.bytes.load(Ordering::Relaxed),
             detail: match (scanned, self.walk_cost()) {
-                (false, _) => "first scan pending".to_string(),
+                // A budgeted cold-start pass published its lower bound here (card a90fc524 Req 3): visible to
+                // relief sizing, labeled partial — never "pending" hiding a real number, never final-looking.
+                (false, _) => match self.tree.coverage() {
+                    size_tree::Coverage::Partial { swept_entries } => format!(
+                        "first measurement partial — bytes are a lower bound; {} entries walked so far toward the whole tree",
+                        swept_entries
+                    ),
+                    _ => "first scan pending".to_string(),
+                },
                 (true, None) => "cached recursive size (set directly, not walked)".to_string(),
                 (true, Some((entries, took))) => format!(
                     "cached recursive size (walk {:.1} s over {} entries; next walk no sooner than {} s after it)",
@@ -459,6 +491,14 @@ fn citizen_target(root: &std::path::Path) -> impl Fn(&std::path::Path) -> Option
 /// Disk-class sizes move on build/download timescales, not milliseconds.
 const SCAN_INTERVAL: Duration = Duration::from_secs(300);
 
+/// Credits one cold-start pass may spend before its further descents wait for later passes (card a90fc524 Req 2).
+/// A credit is roughly one `lstat`. At [`SCAN_INTERVAL`] cadence a million-entry tree completes its first full
+/// enumeration in ~10 passes under an hour, publishing a labeled lower bound from the first pass. The entries of a
+/// directory being counted are never skipped — the level finishes so no entry goes unmeasured between passes; only
+/// descents past the credit line wait, as dirty nodes of their own. A tree already `Coverage::Complete` spends none:
+/// steady-state passes walk exactly what the change feed marked, as before.
+const COLD_START_CREDITS: u64 = 100_000;
+
 /// A WALK'S COST PACES THE WALK (2026-09-19, the M5): `citizens` had grown to
 /// 2.44 M entries — 755 peer workspaces, 335 staged SWE checkouts, 95 GB — and
 /// the recursive `lstat` of it took 90.7 s wall / 49 s sys, every 300 s, on a
@@ -466,16 +506,17 @@ const SCAN_INTERVAL: Duration = Duration::from_secs(300);
 /// forever, growing with every checkout (Joel: "never look up again … eats
 /// CPU like mad"). The 9/4 fix (card 7c956bb4) only moved that walk off the
 /// boot path; nothing bounded it. The bound: a tree is re-walked no sooner
-/// than [`crate::runtime::daemon::DUTY_DIVISOR`] × the time its last walk took —
+/// than [`continuum_machine::duty_cycle::RESTS_PER_COST`] × the time its last walk took —
 /// a walk may cost at most 1/20 of one core on average — and never sooner than
-/// [`SCAN_INTERVAL`]. The measurement stays exact (no sampling, no partial trees);
-/// only its cadence follows its price. A 2 s cargo-target walk keeps the 5 min; the
+/// [`SCAN_INTERVAL`]. Every measurement is a whole walk — no sampling; until a class's first full enumeration
+/// completes its passes are budgeted and labeled partial (`size_tree::Coverage`, card a90fc524), after which only
+/// the cadence follows the walk's price. A 2 s cargo-target walk keeps the 5 min; the
 /// 90 s citizens walk moves to 30 min, and the report says so.
 ///
 /// PURE: how long after a walk that took `last_walk` the same tree is walked
-/// again — [`crate::runtime::daemon::paced_delay`] floored at [`SCAN_INTERVAL`].
+/// again — [`continuum_machine::duty_cycle::paced_delay`] floored at [`SCAN_INTERVAL`].
 pub fn next_scan_delay(last_walk: Duration) -> Duration {
-    crate::runtime::daemon::paced_delay(SCAN_INTERVAL, last_walk)
+    continuum_machine::duty_cycle::paced_delay(SCAN_INTERVAL, last_walk)
 }
 
 /// Refreshes every [`TrackedDir`]'s cached size on its own tick, off the
@@ -576,19 +617,28 @@ impl Daemon for DiskUsageScanner {
                         }
                     }
                     let walk = TreeWalk { bytes: refresh.total.bytes, entries: refresh.walked.entries };
-                    dir.record_walk(walk, took, self.started.elapsed().as_millis() as u64);
-                    continuum_base::probe!(
-                        class = "disk.scan.walk",
-                        class_name = dir.name,
-                        bytes = refresh.total.bytes,
-                        entries = refresh.walked.entries,
-                        entries_held = refresh.total.entries,
-                        nodes = refresh.nodes,
-                        dirty = refresh.dirty as u64,
-                        walk_ms = took.as_millis() as u64,
-                        next_walk_in_s = next_scan_delay(took).as_secs(),
-                        "one cache class measured: only the nodes the change feed marked were walked"
-                    );
+                    if dir.cold_complete() {
+                        dir.record_walk(walk, took, self.started.elapsed().as_millis() as u64);
+                        continuum_base::probe!(
+                            class = "disk.scan.walk",
+                            class_name = dir.name,
+                            bytes = refresh.total.bytes,
+                            entries = refresh.walked.entries,
+                            entries_held = refresh.total.entries,
+                            nodes = refresh.nodes,
+                            dirty = refresh.dirty as u64,
+                            walk_ms = took.as_millis() as u64,
+                            next_walk_in_s = next_scan_delay(took).as_secs(),
+                            "one cache class measured: only the nodes the change feed marked were walked"
+                        );
+                    } else {
+                        // A budgeted cold-start pass (card a90fc524 Req 2+3): the lower bound is visible now and
+                        // labeled partial by report(); `scanned` stays false and no walk cost paces the next tick —
+                        // the first full enumeration is unfinished, so the class remains due every tick until it lands.
+                        // No probe of its own: the log-statements ratchet spends one addition per deletion, and the
+                        // partial state already reads from report() and bytes().
+                        dir.set_bytes_lower_bound(walk.bytes);
+                    }
                 }
                 // A walk that panicked measured nothing: the last value stands, never
                 // a false zero, and it is retried on the next tick.

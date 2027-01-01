@@ -17,6 +17,7 @@ pub mod modules {
 pub mod commands {
     pub mod dataset;
     pub mod genome;
+    pub mod genome_exam_set;
     pub mod genome_recall;
     pub mod genome_share;
     pub mod training_trigger;

@@ -5,7 +5,14 @@ use super::*;
 /// A turn in flight: what she asked, its token ids, and how far it has come. The frame loop
 /// advances it a step at a time; between steps another mind may be bound, and her blocks hold
 /// exactly what her turn has computed so far.
+pub(super) enum Visual {
+    Ready(super::super::visual_input::VisualInput<llama::ProjectedVisual>),
+    Running(super::super::visual_turn::VisualTurn),
+}
+
 pub(super) struct Turn {
+    pub(super) visual: Option<Box<Visual>>,
+    pub(super) rows: usize,
     pub(super) req: TurnRequest,
     pub(super) id: PersonaId,
     pub(super) prompt: std::sync::Arc<[i32]>,
@@ -37,6 +44,15 @@ impl Turn {
         self.req.stream.resident().map(|stream| PersonaId(stream.owner()))
     }
 
+    /// Whose shadow the rows this turn lived teach as she works: its owner's, and nobody's for a one-off or for a
+    /// role's reading of another mind. A reading's rows are the source mind's private episodes: learned into the
+    /// role's one shadow they would be active while it reads the next mind (Cormac, 2026-12-29: one mind's episodes
+    /// are never in what another mind's dream starts from). What a role learns from its own work is decided where
+    /// its lessons are (ONE-RESIDENT-MODEL-PATIENT-DOCTOR-DREAM.md, section 12), never as a side effect of reading.
+    pub(super) fn learner(&self) -> Option<PersonaId> {
+        self.req.stream.resident().filter(|stream| stream.reads().is_none()).map(|stream| PersonaId(stream.owner()))
+    }
+
     /// How long her blocks stay: a resident's are parked between turns, a one-off's end with this turn.
     pub(super) fn tenure(&self) -> Tenure {
         self.req.stream.into()
@@ -57,6 +73,7 @@ pub(super) enum Phase {
 /// Where a turn's time went, for its one probe row.
 #[derive(Default)]
 pub(super) struct Spent {
+    pub(super) service: Option<continuum_sage::decide::cases::lane::Member<PersonaId>>,
     /// Her once-only transitions: first frame started, first native progress.
     pub(super) milestones: transition::Milestones,
     pub(super) reused: usize,

@@ -55,7 +55,6 @@ impl Driver<'_, '_> {
         if !self.is_bound(turn.id) {
             self.withdraw(turn.id); // her turn ended before her bind: nothing is held for her arrival
         }
-        crate::inference::llama_server::engine_ended(turn.req.request);
         // Her prefill watch ends with her turn (card 421fa7ee / #6580): every admitted turn leaves through here, so a
         // cancelled or replaced mid-prefill stops being named at once instead of until an unrelated timeout. This is the
         // one request-checked clear — a decode landing calls it too (driver/prefill_rate.rs), and for an answered turn
@@ -64,7 +63,8 @@ impl Driver<'_, '_> {
         let event = match ending {
             Ending::Answered { tokens_generated, end, held } => {
                 self.mark_answered(&turn);
-                self.record.send(record::Fact::Turn(Self::row(&turn, tokens_generated)));
+                self.record.send(record::Fact::Turn(self.row(&turn, tokens_generated)));
+                self.say_read_cost();
                 TokenEvent::Done(Self::facts(&turn, tokens_generated, end, held))
             }
             unanswered => {
@@ -73,7 +73,7 @@ impl Driver<'_, '_> {
                 self.transition(&turn, transition::At::Refused { since_admit_ms: record::whole_ms(turn.submitted.elapsed()), reason: reason.clone() }); // cold: a refused turn
                 match unanswered {
                     Ending::Refused(TurnError::ContinuationLost(lost)) => TokenEvent::ContinuationLost(lost),
-                    _ => TokenEvent::Error(reason),
+                    _ => TokenEvent::Error(reason.into()),
                 }
             }
         };

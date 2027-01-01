@@ -83,9 +83,15 @@ impl MappedRegion {
     /// left as it was, so the region returned has no other holder and no earlier byte. For a file only its maker
     /// knows the use of (which slots of a frame block a reader still holds is a table in the producer): a file an
     /// earlier maker left under the name may still be mapped by readers the new maker knows nothing of.
+    /// One that was made and then could not be mapped is removed: its caller was given nothing to remove it by.
     pub fn create_new(path: &Path, len: usize) -> io::Result<Self> {
         let len = sized(len)?;
-        Self::over(OpenOptions::new().read(true).write(true).create_new(true).open(path)?, len)
+        let made = OpenOptions::new().read(true).write(true).create_new(true).open(path)?;
+        let mapped = Self::over(made, len);
+        if mapped.is_err() {
+            std::fs::remove_file(path)?;
+        }
+        mapped
     }
 
     /// Map `len` bytes of the file another holder made at `path`. Nothing is created and nothing is extended: a
@@ -96,7 +102,18 @@ impl MappedRegion {
         if file.metadata()?.len() < len as u64 {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "the file is shorter than the region asked of it"));
         }
-        Self::over(file, len)
+        Self::map_existing(file, len)
+    }
+
+    /// Restore a whole persisted block. Validate the handle that will be mapped, even if a
+    /// takeover changed the path after inspecting the manifest. Never create or extend it.
+    pub fn open_exact(path: &Path, len: usize) -> io::Result<Self> {
+        let len = sized(len)?;
+        let file = OpenOptions::new().read(true).write(true).open(path)?;
+        if file.metadata()?.len() != len as u64 {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "persisted block length differs from its manifest"));
+        }
+        Self::map_existing(file, len)
     }
 
     /// Map `len` bytes of a new file in `dir` that has no name: the OS pages it to `dir`'s drive like any mapping,
@@ -111,6 +128,10 @@ impl MappedRegion {
         if file.metadata()?.len() < len as u64 {
             os::extend(&file, len as u64)?;
         }
+        Self::map_existing(file, len)
+    }
+
+    fn map_existing(file: File, len: usize) -> io::Result<Self> {
         let held = os::written(&file, len)?;
         let (map, base) = os::map(&file, len)?;
         Ok(Self { base, len, map, file, held: Mutex::new(held) })
@@ -258,6 +279,25 @@ mod tests {
         let none = dir.path().join("none");
         assert_eq!(MappedRegion::create_new(&none, 0).err().map(|error| error.kind()), Some(io::ErrorKind::InvalidInput));
         assert!(!none.exists(), "zero bytes made no file");
+        // no address space is this large, so the file is made and its mapping refused
+        assert!(MappedRegion::create_new(&none, 1 << 62).is_err());
+        assert!(!none.exists(), "a file that could not be mapped keeps no name");
+    }
+
+    #[test]
+    fn restore_cannot_create_extend_or_accept_a_different_size() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("kept");
+        let len = 65536;
+        assert!(matches!(MappedRegion::open_exact(&path, len), Err(e) if e.kind() == io::ErrorKind::NotFound));
+        assert!(!path.exists());
+        std::fs::write(&path, vec![0xA5; len])?;
+        for wrong in [len / 2, len * 2] {
+            assert!(matches!(MappedRegion::open_exact(&path, wrong), Err(e) if e.kind() == io::ErrorKind::InvalidData));
+            assert_eq!(std::fs::metadata(&path)?.len(), len as u64);
+        }
+        assert_eq!(MappedRegion::open_exact(&path, len)?.as_slice(), vec![0xA5; len]);
+        Ok(())
     }
 
     // what this catches (Codex, 2026-12-07, NTFS: an untouched 64 MiB region, named or scratch, had 64 MiB
@@ -347,5 +387,47 @@ mod tests {
                 assert!(std::fs::read(&from).expect("test: read").iter().all(|&b| b == 7), "and whole");
             }
         }
+    }
+
+    // what this catches (card 8c2a7f74): a file one process makes and holds that another cannot open and write, which is
+    // how the core is to make a camera's block, leased before it exists, for the bridge to fill. Each side has a handle
+    // and a view of its own, as two processes do. Either may let go first and the other's bytes stay.
+    #[test]
+    fn a_file_its_maker_holds_is_filled_by_another_holder_and_outlives_either() {
+        let dir = tempfile::tempdir().expect("test: a temp dir");
+        let path = dir.path().join("camera.frames");
+        let len = 256 * 1024;
+        let maker = MappedRegion::create_new(&path, len).expect("test: the maker's region");
+        let mut filler = MappedRegion::open(&path, len).expect("test: opened writable while its maker holds it");
+        filler.as_mut_slice()[len / 2..].fill(9);
+        assert!(maker.as_slice()[len / 2..].iter().all(|&b| b == 9), "the maker reads what the other wrote, with no flush between");
+        drop(filler);
+        assert!(maker.as_slice()[len / 2..].iter().all(|&b| b == 9), "the one that filled it is gone");
+        let mut again = MappedRegion::open(&path, len).expect("test: opened again");
+        drop(maker);
+        again.as_mut_slice()[..len / 2].fill(4);
+        assert!(again.as_slice()[..len / 2].iter().all(|&b| b == 4) && again.as_slice()[len / 2..].iter().all(|&b| b == 9), "its maker is gone");
+    }
+
+    // what this catches (card 8c2a7f74): a name removed while two holders map its file taking bytes from either, or left
+    // for good. The OS may take the name at once or refuse while a view is open: a maker asks, and asks again once the
+    // last view is gone, and by then no name and no byte of it is left on the drive.
+    #[test]
+    fn a_name_goes_at_once_or_once_nobody_maps_it() {
+        let dir = tempfile::tempdir().expect("test: a temp dir");
+        let path = dir.path().join("camera.frames");
+        let len = 256 * 1024;
+        let maker = MappedRegion::create_new(&path, len).expect("test: the maker's region");
+        let mut filler = MappedRegion::open(&path, len).expect("test: the other holder");
+        let gone = std::fs::remove_file(&path);
+        eprintln!("the name under two mappings: {gone:?}");
+        assert!(gone.is_ok() || cfg!(windows), "only Windows keeps a name for a mapping: {gone:?}");
+        filler.as_mut_slice().fill(5);
+        assert!(maker.as_slice().iter().all(|&b| b == 5), "both still share the file, named or not");
+        drop((filler, maker));
+        if gone.is_err() {
+            std::fs::remove_file(&path).expect("test: nobody maps it, so its name goes");
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).expect("test: the directory").count(), 0, "nothing is left to sweep");
     }
 }

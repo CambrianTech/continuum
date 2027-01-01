@@ -44,7 +44,7 @@ fn resolve_root(storage: Option<PathBuf>, continuum: &Path) -> Result<PathBuf, S
 /// when the measured allowance is exhausted. Other writers are not reserved out.
 pub struct WriteAdmission {
     path: PathBuf,
-    drive: crate::system_resources::drives::DriveInfo,
+    drive: continuum_machine::drives::DriveInfo,
     written: u64,
 }
 
@@ -59,8 +59,8 @@ impl WriteAdmission {
                 }
             }
             let physical = super::cargo::physical_root(&observed)?;
-            let drives = crate::system_resources::drives::detect_drives();
-            crate::system_resources::drives::drive_holding(&drives, &physical).cloned()
+            let drives = continuum_machine::drives::detect_drives();
+            continuum_machine::drives::drive_holding(&drives, &physical).cloned()
                 .ok_or_else(|| format!("artifact volume is unavailable for {}", physical.display()))
         }).await.map_err(|error| deferred(&path, 0, format!("artifact volume observation failed: {error}")))?;
         let drive = result.map_err(|reason| deferred(&path, 0, reason))?;
@@ -126,7 +126,7 @@ pub fn published_capacity(path: &Path, projected_bytes: u64) -> CapacityNow {
 
 /// PURE: a published volume sample judged for `projected_bytes` more.
 fn judge_published(
-    drive: Option<&crate::system_resources::drives::DriveInfo>,
+    drive: Option<&continuum_machine::drives::DriveInfo>,
     projected_bytes: u64,
 ) -> CapacityNow {
     match drive {
@@ -184,18 +184,18 @@ fn classify_write_failure(
 fn check_on_drives(
     path: &Path,
     projected_bytes: u64,
-    drives: &[crate::system_resources::drives::DriveInfo],
+    drives: &[continuum_machine::drives::DriveInfo],
 ) -> Result<(), String> {
-    let drive = crate::system_resources::drives::drive_holding(drives, path)
+    let drive = continuum_machine::drives::drive_holding(drives, path)
         .ok_or_else(|| format!("artifact volume is unavailable for {}", path.display()))?;
     check_volume(drive, projected_bytes)
 }
 
 fn check_volume(
-    drive: &crate::system_resources::drives::DriveInfo,
+    drive: &continuum_machine::drives::DriveInfo,
     projected_bytes: u64,
 ) -> Result<(), String> {
-    crate::paging::pool::ensure_projected_disk_capacity(
+    continuum_machine::paging::pool::ensure_projected_disk_capacity(
         "core-artifacts",
         drive.total_bytes.saturating_sub(drive.available_bytes),
         drive.total_bytes,
@@ -207,7 +207,7 @@ fn check_volume(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::system_resources::drives::{DriveInfo, DriveKind, DriveRole};
+    use continuum_machine::drives::{DriveInfo, DriveKind, DriveRole};
 
     // what this catches (Codex on #6366): a health read that sampled the disk itself, or judged a
     // published sample by a different rule than a write. The published sample is judged by

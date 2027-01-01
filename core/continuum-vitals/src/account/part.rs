@@ -9,20 +9,21 @@ use continuum_base::time::EpochMs;
 use continuum_engine::inference::engine_swap::{EngineSwap, ENGINE_SWAP};
 use continuum_engine::inference::engine_time::{EngineTime, ENGINE_TIME};
 use continuum_engine::inference::engine_turn::{
-    EngineBegan, EngineDiverged, EngineTurn, EngineUnanswered, Stamped, ENGINE_DIVERGED, ENGINE_TURN, ENGINE_TURN_BEGAN, ENGINE_TURN_UNANSWERED,
+    EngineBegan, EngineDiverged, EngineTurn, EngineUnanswered, MindReading, Stamped, ENGINE_DIVERGED, ENGINE_MIND_READING, ENGINE_TURN, ENGINE_TURN_BEGAN,
+    ENGINE_TURN_UNANSWERED,
 };
-use continuum_flow::dataflow::Event;
+use continuum_flow::dataflow::{Event, Publisher};
 use continuum_kernel::resources::Reading;
 use continuum_kernel::system_resources::memory_pressure::{HostFrame, HOST_MEMORY};
 use continuum_flow::Qos;
-use continuum_sage::component::{node, Component, Ctx, Wiring};
+use continuum_sage::component::{node, Component, Ctx, Key, Wiring};
 use parking_lot::RwLock;
 
 use continuum_engine::ai::RequestId;
 
 use super::held::Held;
 use super::kept::Kept;
-use super::{log, of, Loss, Ms, Record, Segment, Window, WindowAccount};
+use super::{log, of, reading, Loss, Ms, Record, Segment, Window, WindowAccount};
 
 /// How far back the store keeps records: two health hours, so a window and the baseline it is compared with are both
 /// held (the health line closes one hour; a comparison reads the hour before it).
@@ -50,8 +51,17 @@ impl Store {
     }
 
     /// Every record the account holds, oldest first: kept, then waiting for the log.
+    fn records(&self) -> impl Iterator<Item = &Record<RequestId>> {
+        self.kept.iter().chain(self.held.iter())
+    }
+
     fn all(&self) -> Vec<Record<RequestId>> {
-        self.kept.iter().chain(self.held.iter()).cloned().collect()
+        self.records().cloned().collect()
+    }
+
+    /// What `persona`'s own acts read over the horizon ending at `at`, the record said at `at` included.
+    fn reading(&self, persona: uuid::Uuid, at: Ms) -> Option<MindReading> {
+        Window::new(at.saturating_sub(HORIZON_MS), at.saturating_add(1)).map(|window| reading(self.records(), persona, window))
     }
 
     /// A record as it happened: offered to the account's log so a later process reads it back, and kept.
@@ -279,6 +289,26 @@ impl From<Event<Stamped<EngineSwap>>> for Heard {
 /// window displaced the fact before it read it) is a loss it records, never a silent gap.
 pub struct Account {
     heard: std::collections::HashMap<continuum_flow::dataflow::TopicName, (u64, Ms)>,
+    /// The one writer of each mind's reading on the node, claimed at her first counted act.
+    readings: std::collections::HashMap<uuid::Uuid, Publisher<MindReading>>,
+}
+
+impl Account {
+    /// Keep `reading` as its mind's value on the node: what her acts read, for whoever sizes work by it.
+    fn keep(&mut self, reading: MindReading, ctx: &Ctx<Self>) {
+        use std::collections::hash_map::Entry;
+        let publisher = match self.readings.entry(reading.persona) {
+            Entry::Occupied(held) => held.into_mut(),
+            Entry::Vacant(slot) => match node().publisher::<MindReading>(ENGINE_MIND_READING, Key::of(reading.persona)) {
+                Ok(publisher) => slot.insert(publisher),
+                Err(taken) => {
+                    continuum_base::probe!(class = "vitals.mind_reading.unsaid", topic = taken.0 .0, "another writer holds this mind's reading on the node's bus: her reading is not kept");
+                    return;
+                }
+            },
+        };
+        ctx.publish(publisher, reading);
+    }
 }
 
 /// How many revisions of a topic were skipped between the last one read and `through`; none for the first one read (what
@@ -296,19 +326,24 @@ impl Account {
     pub fn start(build: &str) -> Self {
         let now = EpochMs::now().millis();
         let mut store = store().write();
-        match continuum_capture::capture::decision_class() {
+        // either way the log was not loaded, and the error says which: its class did not resolve, or it did not read
+        let unloaded: Option<Box<dyn std::fmt::Display>> = match continuum_capture::capture::decision_class() {
             Ok(class) => match store.load(&class, now) {
-                Ok(0) => {}
+                Ok(0) => None,
                 Ok(unread) => {
                     continuum_base::probe!(class = "vitals.account.unread", unread, "account records in the log did not read: a window over them misses them");
                     store.held.hold(Record::Lost { since: now.saturating_sub(HORIZON_MS), at: now, loss: Loss::Unread(unread as u64) });
+                    None
                 }
-                Err(error) => continuum_base::probe!(class = "vitals.account.unloaded", error = %error, "the account's log did not read: windows before this process are not covered"),
+                Err(error) => Some(Box::new(error)),
             },
-            Err(error) => continuum_base::probe!(class = "vitals.account.unloaded", error = %error, "the decision class did not resolve: windows before this process are not covered"),
+            Err(error) => Some(Box::new(error)),
+        };
+        if let Some(error) = unloaded {
+            continuum_base::probe!(class = "vitals.account.unloaded", error = %error, "the account's log did not load: windows before this process are not covered");
         }
         store.begin(now, Segment { build: build.to_owned(), pid: std::process::id() });
-        Self { heard: std::collections::HashMap::new() }
+        Self { heard: std::collections::HashMap::new(), readings: std::collections::HashMap::new() }
     }
 }
 
@@ -330,12 +365,17 @@ impl Component for Account {
         wiring.hear_on::<Stamped<EngineUnanswered>>(&node, ENGINE_TURN_UNANSWERED, window);
     }
 
-    async fn handle(&mut self, heard: Heard, _ctx: &mut Ctx<Self>) {
+    async fn handle(&mut self, heard: Heard, ctx: &mut Ctx<Self>) {
         // every fact is dated by the moment its producer said it, never by when a backlog let it be heard
         let revision = heard.revision();
         let produced = heard.produced();
         let last = self.heard.insert(revision.topic, (revision.through, produced));
         let skipped = missed(last.map(|(through, _)| through), revision.through);
+        // an act of hers that finished changes what her acts read: her reading is said again once the turn is recorded
+        let act = match &heard {
+            Heard::Turn(event) if event.value.fact.served.measures_an_act() => Some((event.value.fact.served.persona, event.value.said_ms)),
+            _ => None,
+        };
         let mut store = store().write();
         if skipped > 0 {
             continuum_base::probe!(class = "vitals.account.dropped", topic = revision.topic.0, skipped, "the account's hearing window displaced facts before it read them");
@@ -377,6 +417,11 @@ impl Component for Account {
                 store.said(Record::Memory { at: event.value.said_ms, free: frame.free, ours });
             }
         }
+        let said = act.and_then(|(persona, at)| store.reading(persona, at));
+        drop(store);
+        if let Some(reading) = said {
+            self.keep(reading, ctx);
+        }
     }
 }
 
@@ -410,14 +455,16 @@ mod tests {
     async fn a_turn_said_on_the_node_is_one_completion_in_the_account() {
         let bus = Arc::new(Bus::new());
         let mut owner = Owner::with_bus(Arc::clone(&bus), OwnerId(Uuid::new_v4()), 0);
-        let _account = owner.start(Account { heard: std::collections::HashMap::new() });
+        let _account = owner.start(Account { heard: std::collections::HashMap::new(), readings: std::collections::HashMap::new() });
         let from = EpochMs::now().millis();
         let her = Uuid::new_v4();
         say_turn(EngineTurn {
+            unassigned_members: 0,
             request: continuum_engine::ai::RequestId::mint(),
             served: Served {
                 persona: her,
                 one_off: false,
+                model: "fixture".to_string(),
                 prompt_tokens: 27_364,
                 reused_tokens: 26_432,
                 shared_prefix_tokens: 26_432,
@@ -445,6 +492,9 @@ mod tests {
         let Some(window) = Window::new(from, now + 1) else { panic!("a window around the turn") };
         let account = store().write().window(window, now);
         assert_eq!((account.completions, account.residents, account.fresh_tokens, account.generated_tokens), (1, 1, 27_364 - 26_432, 321));
+        // her reading is kept on the node under her key, from the same record: one act, its fresh tokens
+        let kept = node().reader::<MindReading>(ENGINE_MIND_READING, Key::of(her)).latest().map(|snapshot| (snapshot.value.acts, snapshot.value.fresh_per_act()));
+        assert_eq!(kept, Some((1, Some(27_364 - 26_432))), "her reading reached the node's bus");
     }
 
     const HOUR: Ms = 3_600_000;

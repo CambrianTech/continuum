@@ -70,16 +70,30 @@ impl KeptShadows {
         Self { store: Store::at(dir.clone()), dir, served: ServedModel { model: model.to_owned() } } // cold: once, at start
     }
 
-    /// Her record's key: her id naming the model.
-    fn key(&self, persona: Uuid) -> Uuid {
+    // The old namespace has no lineage and may contain pre-correction optimizer
+    // state. Never let a successful commit sweep its files or overwrite its record.
+    fn before_lineage(&self, persona: Uuid) -> Uuid {
         Uuid::new_v5(&persona, self.served.model.as_bytes())
     }
 
+    fn key(&self, persona: Uuid) -> Uuid {
+        Uuid::new_v5(&self.before_lineage(persona), b"adapter.lineage")
+    }
+
     /// Her last commit's pair; `None` when her record names none (the store has probed what it found).
-    pub(super) fn last(&self, persona: Uuid) -> Option<PairPaths> {
-        match self.store.load(&self.key(persona), &self.served) {
-            Loaded::Matched(pair) => Some(PairPaths { weights: self.dir.join(&pair.0.adapter), moments: self.dir.join(&pair.0.optimizer) }),
-            _ => None, // every other verdict is the store's probe: she has no pair this build can read
+    pub(super) fn last(&self, persona: Uuid) -> Result<Option<PairPaths>, Loaded<std::convert::Infallible>> {
+        match self.store.load(&self.key(persona), &self.served).matched() {
+            Ok(pair) => Ok(Some(PairPaths { weights: self.dir.join(&pair.0.adapter), moments: self.dir.join(&pair.0.optimizer) })),
+            Err(Loaded::Absent) => {
+                let old = self.before_lineage(persona);
+                if let Ok(pair) = self.store.load(&old, &self.served).matched() {
+                    continuum_base::probe!(class = "learning.in_work.lineage_started", persona = %persona, previous = %old,
+                        weights = %self.dir.join(&pair.0.adapter).display(), moments = %self.dir.join(&pair.0.optimizer).display(),
+                        "pre-lineage generation preserved separately; new learning starts under a distinct key");
+                }
+                Ok(None)
+            }
+            Err(reason) => Err(reason),
         }
     }
 
@@ -145,8 +159,43 @@ mod tests {
     /// What a core started after this one reads as hers: weights, then moments.
     fn next_start(home: &Path, model: &str, persona: Uuid) -> Option<(Vec<u8>, Vec<u8>)> {
         continuum_saved_state::round_trip::restart(home);
-        let pair = KeptShadows::at(home, model).last(persona)?;
+        let pair = KeptShadows::at(home, model).last(persona).expect("test: readable record")?;
         Some((std::fs::read(pair.weights).ok()?, std::fs::read(pair.moments).ok()?))
+    }
+
+    #[test]
+    fn a_new_lineage_never_overwrites_the_pre_lineage_record_or_pair() {
+        let dir = tempfile::tempdir().expect("test: home");
+        let kept = KeptShadows::at(dir.path(), "m");
+        let old = kept.before_lineage(HER);
+        let pair = Pair { adapter: format!("{old}.before.iwa"), optimizer: format!("{old}.before.iwo") };
+        std::fs::create_dir_all(&kept.dir).expect("test: dir");
+        for name in [&pair.adapter, &pair.optimizer] {
+            std::fs::write(kept.dir.join(name), b"old").expect("test: previous file");
+        }
+        let saved = Positional(pair);
+        kept.store.save(&old, &kept.served, &saved).expect("test: previous record");
+        let Positional(pair) = saved;
+        assert!(kept.last(HER).expect("test: first start").is_none());
+        commit(&kept, dir.path(), HER, b"new").expect("test: commit");
+        assert_eq!(kept.store.load(&old, &kept.served).matched().expect("test: previous record").0, pair);
+        for name in [&pair.adapter, &pair.optimizer] {
+            assert_eq!(std::fs::read(kept.dir.join(name)).expect("test: previous file"), b"old");
+        }
+        assert_eq!(next_start(dir.path(), "m", HER).expect("test: new pair").0, b"new");
+    }
+
+    #[test]
+    fn unreadable_generation_is_never_a_first_start() {
+        let home = tempfile::tempdir().expect("test: temp dir");
+        let kept = KeptShadows::at(home.path(), "m");
+        commit(&kept, home.path(), HER, b"kept").expect("test: a saved pair");
+        let record = kept.store.path(&kept.key(HER)).expect("test: saved record");
+        std::fs::write(record, b"truncated").expect("test: damage the fixture record");
+        continuum_saved_state::round_trip::restart(home.path());
+        let restarted = KeptShadows::at(home.path(), "m");
+        assert!(matches!(restarted.last(HER), Err(Loaded::Corrupt { .. })));
+        assert_eq!(pair_files(home.path()), 2);
     }
 
     fn pair_files(home: &Path) -> usize {
@@ -161,7 +210,7 @@ mod tests {
     fn the_last_commit_is_hers_at_the_next_start_with_no_stop_and_no_saved_context() {
         let home = tempfile::tempdir().expect("test: a temp dir"); // expect: the test's own precondition
         let kept = KeptShadows::at(home.path(), "m");
-        assert!(kept.last(HER).is_none(), "nothing learned yet");
+        assert!(matches!(kept.last(HER), Ok(None)), "nothing learned yet");
         commit(&kept, home.path(), HER, b"one").expect("test: kept"); // expect: the test's own precondition
         commit(&kept, home.path(), HER, b"two").expect("test: kept"); // expect: the test's own precondition
         assert_eq!(next_start(home.path(), "m", HER).as_ref().map(|(weights, moments)| (weights.as_slice(), moments.as_slice())), Some((&b"two"[..], &b"two"[..])));

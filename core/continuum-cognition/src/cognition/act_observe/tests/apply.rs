@@ -253,6 +253,7 @@ impl ToolExecutor for FoldedRunningExecutor {
                     ),
                     dispatch_handle: Some(self.handle),
                     next_commands: Vec::new(),
+                    unmet: None,
                 })
                 .collect(),
         })
@@ -348,6 +349,8 @@ async fn a_folded_running_alias_still_registers_its_dispatch_handle() {
 /// carries them from a command's refusal.
 struct RefusingExecutor {
     next: Vec<String>,
+    /// The required field the refused call lacked, when that is why it was refused.
+    unmet: Option<crate::cognition::tool_head::Unmet>,
 }
 
 #[async_trait]
@@ -379,6 +382,7 @@ impl ToolExecutor for RefusingExecutor {
                     verdict: crate::sdk_codegen::ActVerdict::Declared(crate::sdk_codegen::ToolVerdict::Failed),
                     dispatch_handle: None,
                     next_commands: self.next.clone(),
+                    unmet: self.unmet.clone(),
                 })
                 .collect(),
         })
@@ -398,24 +402,52 @@ impl ToolExecutor for RefusingExecutor {
 // as her next moves load into her tool head at the act seam, callable on her next act.
 #[tokio::test]
 async fn a_refusals_next_moves_load_into_her_tool_head() {
-    let exec = Arc::new(RefusingExecutor { next: vec!["work/note".to_owned(), "work/state".to_owned()] });
+    let exec = Arc::new(RefusingExecutor { next: vec!["work/note".to_owned(), "work/state".to_owned()], unmet: None });
     let the_body = body(exec, admission());
     let wm = the_body.working_memory.clone();
     let cycle = WorkspaceCycle::new(Vec::new(), Arc::new(SalienceArbiter)).with_acting(the_body);
     let call = ToolCall { id: "submit-1".into(), name: "work_submit".into(), input: serde_json::json!({ "card_id": "149f1391" }) };
+    let room = Uuid::new_v4();
     let outcome = apply_act(
         &cycle,
         std::slice::from_ref(&call),
         crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished),
         "submitting",
-        Uuid::new_v4(),
+        room,
         &ActChain::new(),
         None,
         None,
     )
     .await;
     assert!(matches!(outcome, ActOutcome::Acted { .. }), "{outcome:?}");
-    assert_eq!(wm.tool_head().loaded(), ["work/note", "work/state"], "every move the refusal names is loaded");
+    assert_eq!(wm.tool_head().hold_at(continuum_base::time::EpochMs::now(), Some(crate::cognition::context_streams::activity::of_room(room))).tail, ["work/note", "work/state"], "every move the refusal names is loaded");
+}
+
+// what this catches (Aris on the M5, 2026-12-27): a call refused for a required field reaching her as words only, so
+// nothing could tell her own slip from a head a build left without that field. The typed record reaches her tool
+// head at the act seam, where her faculty reads it against the tool list she holds.
+#[tokio::test]
+async fn a_call_refused_for_a_required_field_reaches_her_tool_head() {
+    let unmet = crate::cognition::tool_head::Unmet { verb: "work/note".into(), field: "after".into() };
+    let exec = Arc::new(RefusingExecutor { next: Vec::new(), unmet: Some(unmet.clone()) });
+    let the_body = body(exec, admission());
+    let wm = the_body.working_memory.clone();
+    let cycle = WorkspaceCycle::new(Vec::new(), Arc::new(SalienceArbiter)).with_acting(the_body);
+    let call = ToolCall { id: "note-1".into(), name: "work_note".into(), input: serde_json::json!({ "card_id": "149f1391" }) };
+    let room = Uuid::new_v4();
+    let outcome = apply_act(
+        &cycle,
+        std::slice::from_ref(&call),
+        crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished),
+        "noting",
+        room,
+        &ActChain::new(),
+        None,
+        None,
+    )
+    .await;
+    assert!(matches!(outcome, ActOutcome::Acted { .. }), "{outcome:?}");
+    assert!(wm.tool_head().hold_at(continuum_base::time::EpochMs::now(), Some(crate::cognition::context_streams::activity::of_room(room))).any_unmet(|met| *met == unmet), "the field her call lacked is kept for her faculty");
 }
 
 // what this catches: with no hands (no ActingBody on the cycle), the driver

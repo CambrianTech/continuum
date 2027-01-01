@@ -181,6 +181,30 @@
             assert!(!examples.is_empty() && examples.iter().all(|e| e.lived.is_some()), "every example is a call she lived");
         }
 
+        /// what this catches (card bca40b98, 2026-12-27): an act that followed her last one was captured as what came after
+        /// it, and settled as a lesson: her answer, without the conversation it answered. The turn waits, whole.
+        #[test]
+        fn a_turn_with_a_call_that_is_only_its_tail_waits() {
+            use crate::inference::lived::PromptHeld;
+            let me = Uuid::new_v4();
+            let mut r = row(Some(Uuid::new_v4()), Some(me), Some(CreditRole::Owner));
+            r.receipts = vec![served_receipt("first", "served-model"), served_receipt("followed", "served-model")];
+            r.prompt = "The parser drops the last token when the input ends without a newline.".into();
+            r.completion = "Fixed: the tokenizer now flushes its pending token at end of input, and a regression test feeds it.".into();
+            let calls = |second: PromptHeld| {
+                let mut calls: Vec<_> = r.receipts.iter().map(crate::persona::training_producer::test_support::lived_call).collect();
+                calls[1].prompt_held = second;
+                calls
+            };
+            let (tail, unsaid, whole) = (calls(PromptHeld::Tail), calls(PromptHeld::Unsaid), calls(PromptHeld::Whole));
+            for held in [tail, unsaid] {
+                r.lived = Some(held);
+                assert!(staged_submission_params(me, "Kimi", &r, true).is_err(), "the first call is not taught alone either: the row would be spent");
+            }
+            r.lived = Some(whole);
+            assert!(staged_submission_params(me, "Kimi", &r, true).is_ok());
+        }
+
         /// what this catches (goal 8, card 67af4fca): the task captured with the card must
         /// reach the examples a settled row becomes. Dropped on the way, every example reads
         /// as unknown to `cognition::held_out::trained`, and no gene is ever judged on a
@@ -204,38 +228,6 @@
             assert_eq!(trained.unknown(), 0, "every example names its task");
             assert_eq!(trained.tasks().len(), 1);
         }
-    }
-
-    // what this catches (card 657e74de): the speech-discipline plan is exactly {burst →
-    // PASS} in its OWN bucket at the curated floor — never the chat domain, never a
-    // stamp, never a completion other than the silence token the parser reads.
-    #[test]
-    pub(super) fn a_gated_echo_plans_as_burst_to_pass_in_its_own_bucket() {
-        let plan = plan_speech_discipline("[wake] You are Paige, awake on the continuum grid.");
-        assert_eq!(plan.trait_kind, SPEECH_DISCIPLINE_TRAIT);
-        assert_eq!(
-            plan.bucket_key(),
-            SPEECH_DISCIPLINE_TRAIT,
-            "unstamped: the bare bucket"
-        );
-        assert_eq!(plan.completion, SILENCE_COMPLETION);
-        assert!(plan.prompt.starts_with("[wake]"));
-        assert!(
-            plan.quality >= TRAINING_QUALITY_BAR,
-            "curated floor clears the chat gate"
-        );
-        assert!(plan.stamp.is_none());
-        // and the token is the one the Speak seam decides silence on
-        assert_eq!(
-            crate::cognition::deliberation_parse::decision_from_response(
-                SILENCE_COMPLETION,
-                None,
-                &[]
-            ),
-            crate::cognition::workspace::Decision::pass()
-        );
-        // the bucket is measurable: its gym exists, so the sentinel can adopt or refuse
-        assert!(crate::cognition::gym::gym_for_trait(SPEECH_DISCIPLINE_TRAIT).is_some());
     }
 
     // what this catches: card 3eaabbc6 — a successful transport can carry a

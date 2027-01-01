@@ -55,7 +55,7 @@ async fn capacity_park_keeps_new_input_and_stop_reachable() {
     use crate::cognition::act_observe::SettleStep;
     use crate::cognition::workspace::{PromptCapacityError, TurnAttention};
     use crate::persona::wake_backlog::PendingInput;
-    let ctx = hosted_with_heuristic(Uuid::new_v4());
+    let me = Uuid::new_v4();
     let original = IncomingMessage {
         event_id: Uuid::new_v4(),
         lamport: 1,
@@ -90,7 +90,7 @@ async fn capacity_park_keeps_new_input_and_stop_reachable() {
     let mut mind = MindWakeState::default();
     let opts = ServeOptions::default();
     let (wake, _) = await_wake(
-        &ctx,
+        me,
         &mut conversation,
         &mut outcome,
         &opts,
@@ -100,7 +100,7 @@ async fn capacity_park_keeps_new_input_and_stop_reachable() {
     .await;
     assert!(matches!(wake, Wake::Msg(m) if m == newer));
     let (wake, _) = await_wake(
-        &ctx,
+        me,
         &mut conversation,
         &mut outcome,
         &opts,
@@ -178,7 +178,7 @@ async fn capacity_ready_self_waits_without_spinning_during_quiescence() {
     use crate::cognition::act_observe::SettleStep;
     use crate::cognition::workspace::PromptCapacityError;
     use crate::persona::wake_backlog::PendingInput;
-    let ctx = hosted_with_heuristic(Uuid::new_v4());
+    let me = Uuid::new_v4();
     let room = Uuid::new_v4();
     let input = IncomingMessage {
         event_id: Uuid::new_v4(), lamport: 1, peer_id: Uuid::new_v4(), room_id: room,
@@ -196,18 +196,18 @@ async fn capacity_ready_self_waits_without_spinning_during_quiescence() {
     let mut outcome = ServeOutcome::default();
     let mut mind = MindWakeState::default();
     for _ in 0..3 {
-        let parked = futures_util::FutureExt::now_or_never(await_wake(&ctx, &mut conversation, &mut outcome, &opts, &pending, &mut mind));
+        let parked = futures_util::FutureExt::now_or_never(await_wake(me, &mut conversation, &mut outcome, &opts, &pending, &mut mind));
         assert!(parked.is_none(), "quiesced: no clock wakes her, and nothing spins");
     }
     opts.quiesced.store(false, std::sync::atomic::Ordering::Relaxed);
-    let (wake, _) = await_wake(&ctx, &mut conversation, &mut outcome, &opts,
+    let (wake, _) = await_wake(me, &mut conversation, &mut outcome, &opts,
         &pending, &mut mind).await;
     assert!(matches!(wake, Wake::Mind { room: Some(r), .. } if r == room));
     assert!(pending.take_ready_self(Some(room)));
     assert!(!pending.take_ready_self(Some(room)), "readiness consumed once");
     opts.quiesced.store(true, std::sync::atomic::Ordering::Relaxed);
     conversation = conversation.with_events(vec![Ok(None)]);
-    let (wake, _) = await_wake(&ctx, &mut conversation, &mut outcome, &opts,
+    let (wake, _) = await_wake(me, &mut conversation, &mut outcome, &opts,
         &pending, &mut mind).await;
     assert!(matches!(wake, Wake::Stop));
 }

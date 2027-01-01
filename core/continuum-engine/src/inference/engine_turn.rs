@@ -13,6 +13,7 @@ use parking_lot::Mutex;
 use uuid::Uuid;
 
 use super::backends::persona_scheduler::RequestId;
+use continuum_types::ai::refusals::Miss;
 
 /// The node topic every engine's finished turns are said on.
 pub const ENGINE_TURN: TopicName = TopicName("engine/turn");
@@ -22,19 +23,6 @@ pub const ENGINE_DIVERGED: TopicName = TopicName("engine/diverged");
 
 /// Every fact here is said with its moment: the one envelope, below every producer.
 pub use continuum_base::time::Stamped;
-
-/// Why nothing she held could be reused: each is a named cause, never a silent re-prefill.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Miss {
-    /// She holds nothing and has no checkpoint (a first turn, or a restart dropped her).
-    Cold,
-    /// The prompt diverges from her before her checkpoint's end (her view changed: a new epoch).
-    Diverged,
-    /// Her checkpoint was taken under other genes.
-    Basis,
-    /// No checkpoint is kept for her.
-    NoCheckpoint,
-}
 
 /// How her prefill started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -63,6 +51,8 @@ impl Start {
 /// it cost.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineTurn {
+    /// Cumulative unassigned physical members through this answered turn. A lane with only failures emits no sample.
+    pub unassigned_members: u64,
     pub request: RequestId,
     pub served: Served,
 }
@@ -74,6 +64,10 @@ pub struct Served {
     pub persona: Uuid,
     /// A one-off turn (a probe, a measure) rather than a resident's act.
     pub one_off: bool,
+    /// The model this turn was served on — the registry id, the same key the render budget reads its
+    /// measured prefill rate under (`crate::inference::prefill_rate`). Card de235c12: without it a finished
+    /// in-process turn cannot name whose lane it measured.
+    pub model: String,
     pub prompt_tokens: u64,
     pub reused_tokens: u64,
     pub shared_prefix_tokens: u64,
@@ -103,6 +97,63 @@ impl Served {
     /// Prompt tokens she prefilled fresh this turn.
     pub fn fresh_tokens(&self) -> u64 {
         self.prompt_tokens.saturating_sub(self.reused_tokens)
+    }
+
+    /// The prefill rate this turn measured on the lane: her fresh tokens over the engine's own prefill time
+    /// (the device time of her prefill steps — queue waits and switches are not in it). `None` when there is
+    /// nothing to measure: every token reused, or no prefill step ran. Whether a sample COUNTS (too short,
+    /// inside our own transient) is [`crate::inference::prefill_rate::observe`]'s rule, applied there alone.
+    pub fn measured_prefill_tps(&self) -> Option<f64> {
+        let fresh = self.fresh_tokens();
+        if fresh == 0 || self.prefill_ms == 0 {
+            return None;
+        }
+        Some(fresh as f64 / (self.prefill_ms as f64 / 1000.0))
+    }
+
+    /// Whether this turn measures what an act of hers reads: her own act (a one-off turn, a dream or a probe, is none
+    /// of hers), whose prefill started, and not the first read after a restart dropped her (`Restart(Cold)` reads her
+    /// whole history once, which no act of hers costs again). A rewind is an act's cost and counts.
+    pub fn measures_an_act(&self) -> bool {
+        !self.one_off && self.start.is_some_and(|start| start != Start::Restart(Miss::Cold))
+    }
+}
+
+/// The node topic a mind's reading per act is kept on: one value per mind (keyed by her), replaced as her acts finish.
+pub const ENGINE_MIND_READING: TopicName = TopicName("engine/mind_reading");
+
+/// What a mind's own acts read fresh over the account's window: the size an act of hers is, measured. Counted by the
+/// node's account from `engine/turn` ([`Served::measures_an_act`]) and kept on [`ENGINE_MIND_READING`], so a part that
+/// sizes work by her own acts (a dream review's budget) reads it there and names no accounting type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct MindReading {
+    pub persona: Uuid,
+    pub acts: u64,
+    pub prompt_tokens: u64,
+    pub fresh_tokens: u64,
+}
+
+impl MindReading {
+    /// No act of `persona`'s counted yet.
+    pub fn none(persona: Uuid) -> Self {
+        Self { persona, acts: 0, prompt_tokens: 0, fresh_tokens: 0 }
+    }
+
+    /// Count `served` when it is hers and measures an act; whether it was counted.
+    pub fn count(&mut self, served: &Served) -> bool {
+        let counted = served.persona == self.persona && served.measures_an_act();
+        if counted {
+            self.acts += 1;
+            self.prompt_tokens += served.prompt_tokens;
+            self.fresh_tokens += served.fresh_tokens();
+        }
+        counted
+    }
+
+    /// Fresh tokens one act of hers reads, as the mean over the acts counted. `None` with no act counted: she is
+    /// unmeasured, which is never zero.
+    pub fn fresh_per_act(&self) -> Option<u64> {
+        self.fresh_tokens.checked_div(self.acts)
     }
 }
 
@@ -147,8 +198,10 @@ pub fn say_turn(turn: EngineTurn) {
     let served = &turn.served;
     continuum_base::probe!(
         class = "persona.engine.turn",
+        unassigned_members = turn.unassigned_members,
         request = %turn.request,
         persona = %served.persona,
+        model = %served.model,
         one_off = served.one_off,
         prompt_tokens = served.prompt_tokens,
         reused_tokens = served.reused_tokens,
@@ -210,8 +263,13 @@ pub fn say_unanswered(ended: EngineBegan) {
     emit(&NODE, ENGINE_TURN_UNANSWERED, Stamped::now(EngineUnanswered(ended)));
 }
 
-/// Say a divergence on the node's bus; `around` is the narration (the words on each side), for the probe only.
-pub fn say_diverged(diverged: EngineDiverged, around: Around<'_>) {
+/// Say a divergence on the node's bus, in counts only. A context is a FIFO (CONTINUUM-ENGINE.md, "the governing
+/// law"): when a prompt diverges inside what she holds, everything after that point is prefilled again (the M5,
+/// 2026-11-25 22:00 to 22:10Z: 137k of 493k resident prompt tokens rewritten 3 to 12k tokens before the previous
+/// act's end). The probe never carries the text on either side: a prompt holds material from every activity of
+/// hers, so no room can say whose words they are (Codex and Cormac, 2026-12-29; the M5 held 15 rows of two minds'
+/// mind rooms with up to 96 tokens a side). What changed is named by the codec's items, never by her words.
+pub fn say_diverged(diverged: EngineDiverged) {
     static NODE: OnceLock<Result<Mutex<Emitter<Stamped<EngineDiverged>>>, Taken>> = OnceLock::new();
     continuum_base::probe!(
         class = "persona.engine.diverged",
@@ -220,19 +278,9 @@ pub fn say_diverged(diverged: EngineDiverged, around: Around<'_>) {
         prompt_tokens = diverged.prompt_tokens,
         shared_tokens = diverged.shared_tokens,
         rewritten_tokens = diverged.rewritten_tokens(),
-        before = ?around.before,
-        held_after = ?around.held_after,
-        prompt_after = ?around.prompt_after,
         "her prompt diverged inside what she holds: everything after this point is prefilled again"
     );
     emit(&NODE, ENGINE_DIVERGED, Stamped::now(diverged));
-}
-
-/// The words on each side of a divergence, for a person reading the probe.
-pub struct Around<'w> {
-    pub before: &'w str,
-    pub held_after: &'w str,
-    pub prompt_after: &'w str,
 }
 
 #[cfg(test)]
@@ -251,5 +299,48 @@ mod tests {
         for start in [Start::Rewind, Start::RewindRefused, Start::Restart(Miss::Cold), Start::Restart(Miss::Diverged), Start::Restart(Miss::Basis), Start::Restart(Miss::NoCheckpoint)] {
             assert!(!start.lived(true) && !start.lived(false), "{start:?} prefills history");
         }
+    }
+
+    // The prefill takes a Duration so its unit is in the type: three bare u64s are swappable at every call site
+    // (contract_shape), and a swapped prompt/reused/prefill would silently measure nothing.
+    fn served(prompt_tokens: u64, reused_tokens: u64, prefill: std::time::Duration) -> Served {
+        Served {
+            persona: Uuid::nil(),
+            one_off: false,
+            model: "fixture".to_string(),
+            prompt_tokens,
+            reused_tokens,
+            shared_prefix_tokens: 0,
+            start: Some(Start::Append),
+            boundary: None,
+            learned_boundary: None,
+            checkpoint_ms: 0,
+            wait_ms: None,
+            longest_service_gap_ms: 0,
+            switches: 0,
+            switch_ms: 0,
+            prefill_ms: u64::try_from(prefill.as_millis()).expect("a fixture duration fits a u64"),
+            decode_ms: 0,
+            forward_ms: 0,
+            graphs_reused: 0,
+            encodes: None,
+            gpu_ms: 0,
+            sample_ms: 0,
+            generated: 0,
+            total_ms: 0,
+        }
+    }
+
+    // what this catches (card de235c12): minds served IN PROCESS left the render budget reading a rate nobody
+    // wrote — `prefill_rate::observe` had one caller, in the HTTP adapter, so on the IntelMac the persisted point
+    // was last written 2026-11-22 (56.6 t/s) while the live engine ran at 9 to 26. A finished turn measures its
+    // own lane: fresh tokens over the engine's prefill time; nothing measured when every token was reused or no
+    // step ran.
+    #[test]
+    fn a_finished_turn_measures_its_lanes_prefill_rate() {
+        let tps = served(1000, 200, std::time::Duration::from_millis(2_000)).measured_prefill_tps().expect("a fresh prefill measures");
+        assert!((tps - 400.0).abs() < 1e-9, "800 fresh tokens over 2 s: {tps} t/s");
+        assert_eq!(served(1000, 1000, std::time::Duration::from_millis(2_000)).measured_prefill_tps(), None, "every token reused: nothing was prefilled");
+        assert_eq!(served(1000, 0, std::time::Duration::ZERO).measured_prefill_tps(), None, "no prefill step ran");
     }
 }

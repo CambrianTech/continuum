@@ -2,6 +2,7 @@
 name = "continuum-capture"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 publish = false
 # Captures stamp the build they ran on (CONTINUUM_BUILD_GIT_SHA): core's build script is the one owner.
 build = "../continuum-core/build.rs"
@@ -12,12 +13,14 @@ name = "shared_prefix"
 required-features = ["test-fixtures"]
 
 [dependencies]
+continuum-machine = { workspace = true } # cut 4: governor and paging moved here
 continuum-base = { workspace = true }
 continuum-kernel = { workspace = true }
 continuum-engine = { workspace = true }
 continuum-rooms = { workspace = true }
 continuum-flow = { workspace = true }
 continuum-sage = { workspace = true }  # the capture writer is a SAGE component on the node bus
+bytemuck = { workspace = true } # token ids are written as the bytes they are (src/bulk.rs)
 parking_lot.workspace = true
 tokio.workspace = true
 serde.workspace = true

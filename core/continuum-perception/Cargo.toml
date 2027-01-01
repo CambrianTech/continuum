@@ -2,6 +2,7 @@
 name = "continuum-perception"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 publish = false
 repository = "https://github.com/CambrianTech/continuum"
 
@@ -18,6 +19,7 @@ serde_json.workspace = true
 uuid.workspace = true
 schemars = { workspace = true }
 async-trait.workspace = true
+thiserror.workspace = true
 tracing.workspace = true
 ts-rs.workspace = true  # TypeScript type generation
 inventory = { workspace = true }  # register_command! submits into the kernel's command registry

@@ -16,6 +16,11 @@
 //! The text log never formats a probe (`continuum_kernel::logging::fmt_layer_filter`): a probe is written once,
 //! to the probe ledger.
 
+// Exported macros resolve their implementation through the defining crate.
+// Callers only need continuum-base, including feature-gated hardware probes.
+#[doc(hidden)]
+pub use ::tracing as __tracing;
+
 /// The static level every probe and timing span is emitted at: above the text logs, so `logs-off` keeps them. Not a
 /// severity: the text log filters probes out by their `probe_class` field, so none reads as a warning.
 pub const PROBE_LEVEL: ::tracing::Level = ::tracing::Level::WARN;
@@ -25,7 +30,7 @@ pub const PROBE_LEVEL: ::tracing::Level = ::tracing::Level::WARN;
 #[macro_export]
 macro_rules! probe_enabled {
     () => {
-        ::tracing::enabled!($crate::probe::PROBE_LEVEL)
+        $crate::probe::__tracing::enabled!($crate::probe::PROBE_LEVEL)
     };
 }
 
@@ -59,7 +64,7 @@ macro_rules! probe_enabled {
 macro_rules! probe {
     // Preserve an established tracing target when a responsibility moves modules.
     (target: $target:expr, class = $class:expr, $($rest:tt)*) => {
-        ::tracing::event!(
+        $crate::probe::__tracing::event!(
             target: $target,
             $crate::probe::PROBE_LEVEL,
             probe_class = $class,
@@ -68,7 +73,7 @@ macro_rules! probe {
     };
     // probe!(class = "foo", field = val, ..., "message format" args...)
     (class = $class:expr, $($rest:tt)*) => {
-        ::tracing::event!(
+        $crate::probe::__tracing::event!(
             $crate::probe::PROBE_LEVEL,
             probe_class = $class,
             $($rest)*
@@ -119,7 +124,7 @@ macro_rules! probe {
 #[macro_export]
 macro_rules! time_sync {
     ($name:expr, $body:expr) => {{
-        let __span = ::tracing::span!($crate::probe::PROBE_LEVEL, "time", seam = $name, probe_class = "timing",);
+        let __span = $crate::probe::__tracing::span!($crate::probe::PROBE_LEVEL, "time", seam = $name, probe_class = "timing",);
         let __enter = __span.enter();
         $body
     }};
@@ -208,9 +213,9 @@ macro_rules! time_sync {
 #[macro_export]
 macro_rules! time_probe {
     ($name:expr, $future:expr) => {{
-        ::tracing::Instrument::instrument(
+        $crate::probe::__tracing::Instrument::instrument(
             $future,
-            ::tracing::span!($crate::probe::PROBE_LEVEL, "time", seam = $name, probe_class = "timing",),
+            $crate::probe::__tracing::span!($crate::probe::PROBE_LEVEL, "time", seam = $name, probe_class = "timing",),
         )
         .await
     }};

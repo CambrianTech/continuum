@@ -180,11 +180,28 @@ pub(super) unsafe fn assert_gpu_backend_registered_when_expected() {
 /// A loaded llama model. Thread-safe (contexts are single-threaded but model is shared).
 pub struct Model {
     pub(super) ptr: NonNull<sys::llama_model>,
+    loaded: std::sync::Arc<Loaded>,
 }
 
 unsafe impl Send for Model {}
 
 unsafe impl Sync for Model {}
+
+/// A model's native memory, held by the model and by every adapter loaded against it: freed when the last of them goes.
+/// Native code frees a model's adapters with it, so an adapter dropped after its model was freed twice, on a thread of
+/// an engine that had already ended well (the M5, 2026-12-25: a gene table dropped behind its model). "Drop adapters
+/// first" was a rule for callers; nobody can break it now.
+struct Loaded(NonNull<sys::llama_model>);
+
+unsafe impl Send for Loaded {}
+
+unsafe impl Sync for Loaded {}
+
+impl Drop for Loaded {
+    fn drop(&mut self) {
+        unsafe { sys::llama_model_free(self.0.as_ptr()) }
+    }
+}
 
 mod text;
 pub use text::*;
@@ -333,7 +350,7 @@ impl PooledContextPlanner {
     }
 
     pub fn quote(&self, params: ContextParams) -> Result<ContextBufferBytes, ContextQuoteError> {
-        Self::bytes_of(&self.0.new_pooled_context(params)?)
+        Self::bytes_of(&self.0.new_embedding_window(params)?)
     }
 
     /// What a generation context with `params` would allocate (KV, compute, outputs), read without allocating it: the
@@ -394,7 +411,7 @@ impl Model {
         let ptr = NonNull::new(raw)
             .ok_or_else(|| ModelLoadError::LoadRefused(path.to_owned()))?;
 
-        Ok(Self { ptr })
+        Ok(Self { ptr, loaded: std::sync::Arc::new(Loaded(ptr)) })
     }
 
     /// Vocabulary size.
@@ -480,8 +497,8 @@ impl Model {
         Ok(self.build_context(params, false)?)
     }
 
-    /// Create a context that produces pooled embeddings without allocating logits.
-    pub fn new_pooled_context(&self, mut params: ContextParams) -> Result<Context<'_>, ContextCreationRefused> {
+    /// Each batch is an independent window. The native planner can omit persistent KV and logits.
+    pub fn new_embedding_window(&self, mut params: ContextParams) -> Result<Context<'_>, ContextCreationRefused> {
         params.embeddings = true;
         self.build_context(params, true)
     }
@@ -505,6 +522,7 @@ impl Model {
         ffi.type_v = params.type_v.ggml_type();
         ffi.embeddings = params.embeddings;
         ffi.embeddings_only = pooled_only;
+        ffi.independent_embeddings = pooled_only;
         ffi.pooling_type = match params.pooling_type {
             PoolingType::None => sys::llama_pooling_type_LLAMA_POOLING_TYPE_NONE,
             PoolingType::Mean => sys::llama_pooling_type_LLAMA_POOLING_TYPE_MEAN,
@@ -534,25 +552,24 @@ impl Model {
             model: self.ptr,
             _observer: observer_bridge,
             learn_callbacks: None,
+            visual_rows: None,
         })
     }
 
     /// Load a LoRA adapter bound to this model. Used for genome paging.
     ///
-    /// The returned adapter must not outlive the model it was loaded from
-    /// (llama.cpp frees adapter memory when the model is dropped). This is
-    /// NOT expressed in the type system because self-referential owners
-    /// (e.g. a backend holding `Model` + `HashMap<Id, LoraAdapter>`) can't
-    /// be written safely with a borrowed lifetime. Callers must drop
-    /// adapters before the model — typically via field ordering.
+    /// The adapter keeps the model's native memory alive (`Loaded`), so it may be dropped before or after the model.
     pub fn load_lora(&self, path: impl AsRef<Path>) -> Result<LoraAdapter, String> {
         let path = path.as_ref();
         let c_path = CString::new(path.to_string_lossy().as_bytes())
             .map_err(|e| format!("invalid path: {e}"))?;
         let raw = unsafe { sys::llama_adapter_lora_init(self.ptr.as_ptr(), c_path.as_ptr()) };
-        let ptr = NonNull::new(raw)
-            .ok_or_else(|| format!("failed to load LoRA from {}", path.display()))?;
-        Ok(LoraAdapter { ptr })
+        self.adapter(raw).ok_or_else(|| format!("failed to load LoRA from {}", path.display()))
+    }
+
+    /// What native code loaded against this model, holding it; `None` when it loaded nothing.
+    pub(super) fn adapter(&self, raw: *mut sys::llama_adapter_lora) -> Option<LoraAdapter> {
+        NonNull::new(raw).map(|ptr| LoraAdapter { ptr, lineage: read_lineage(ptr), _model: std::sync::Arc::clone(&self.loaded) })
     }
 
     /// Tokenize a string.
@@ -793,26 +810,53 @@ impl Model {
     }
 }
 
-impl Drop for Model {
-    fn drop(&mut self) {
-        unsafe {
-            sys::llama_model_free(self.ptr.as_ptr());
-        }
-    }
-}
-
 // ─── LoRA adapter ────────────────────────────────────────────────────────
 /// A LoRA adapter loaded against a model. Can be hot-swapped on a context
 /// without rebuilding the context — this is the primitive genome paging uses.
 ///
-/// No borrow on `Model` (see `Model::load_lora` docs for the invariant).
+/// It holds the native model it was loaded against, freed only after it.
 pub struct LoraAdapter {
+    lineage: Option<uuid::Uuid>,
     pub(super) ptr: NonNull<sys::llama_adapter_lora>,
+    _model: std::sync::Arc<Loaded>, // a field drops after `Drop::drop` has freed the adapter
 }
 
 unsafe impl Send for LoraAdapter {}
 
 unsafe impl Sync for LoraAdapter {}
+
+// Read once from the loaded adapter. A checkpoint changes bytes on every save,
+// while the identity of the learned layer survives publication and reseating.
+fn read_lineage(ptr: NonNull<sys::llama_adapter_lora>) -> Option<uuid::Uuid> {
+    let mut value = [0_u8; 33];
+    // SAFETY: the caller holds the newly loaded adapter and the buffer includes its terminator.
+    let len = unsafe { sys::llama_adapter_meta_val_str(ptr.as_ptr(), c"adapter.lineage".as_ptr(), value.as_mut_ptr().cast(), value.len()) };
+    parse_lineage(value.get(..usize::try_from(len).ok()?)?)
+}
+
+pub(super) fn parse_lineage(value: &[u8]) -> Option<uuid::Uuid> {
+    if value.len() != 32 {
+        return None;
+    }
+    let id = uuid::Uuid::try_parse_ascii(value).ok()?;
+    (!id.is_nil()).then_some(id)
+}
+
+impl LoraAdapter {
+    /// Absent on older weights, which can still be served.
+    pub fn lineage(&self) -> Option<uuid::Uuid> {
+        self.lineage
+    }
+}
+
+#[test]
+fn only_a_valid_non_nil_lineage_can_identify_a_parent() {
+    let id = uuid::Uuid::new_v4();
+    assert_eq!(parse_lineage(id.simple().to_string().as_bytes()), Some(id));
+    for invalid in ["", "00000000000000000000000000000000", "invalid", "c0ffee"] {
+        assert_eq!(parse_lineage(invalid.as_bytes()), None);
+    }
+}
 
 impl Drop for LoraAdapter {
     fn drop(&mut self) {

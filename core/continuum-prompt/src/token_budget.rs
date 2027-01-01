@@ -66,11 +66,11 @@ pub fn head_to_tokens(content: &str, budget_tokens: u32) -> String {
     if content.chars().count() <= budget_chars {
         return content.to_string();
     }
-    let end = content
-        .char_indices()
-        .nth(budget_chars)
-        .map(|(i, _)| i)
-        .unwrap_or(content.len());
+    // Fewer characters than the budget: the whole content is the slice.
+    let end = match content.char_indices().nth(budget_chars) {
+        Some((at, _)) => at,
+        None => content.len(),
+    };
     let slice = &content[..end];
     match slice.rfind('\n') {
         // Only prefer the newline cut when it keeps a useful fraction — a
@@ -195,7 +195,7 @@ mod tests {
         let pixels = MessageContent::Parts(vec![ContentPart::Image {
             image: ImageInput {
                 url: None,
-                base64: Some("a".repeat(10_000)),
+                data: Some("a".repeat(10_000).into()),
                 mime_type: Some("image/png".into()),
             },
         }]);

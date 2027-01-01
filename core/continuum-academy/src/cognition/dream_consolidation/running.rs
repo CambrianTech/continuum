@@ -43,6 +43,8 @@ pub(super) enum Unfinished {
     Undistilled(DistillError),
     /// The fact was produced and her memory did not take it.
     Unadmitted,
+    /// Her fact was admitted and the row of her digested episodes was not written: they stay fresh.
+    Unrecorded,
     /// The generation listed none of the beliefs it was handed, so it judged none.
     Unlisted,
     /// Neither the served engine nor her adapter says how much one generation can read.
@@ -56,12 +58,13 @@ impl Unfinished {
     pub(super) fn name(&self) -> &'static str {
         match self {
             Self::Undistilled(DistillError::NoSources) => "no_sources",
-            Self::Undistilled(DistillError::Inference(_)) => "inference",
+            Self::Undistilled(DistillError::Inference(refused)) => refused.name(),
             Self::Undistilled(DistillError::EmptyDistillation) => "empty",
             Self::Undistilled(DistillError::Unreadable(_)) => "unreadable",
             Self::Undistilled(DistillError::Unmeasured) => "unmeasured",
             Self::Undistilled(DistillError::Schema(_)) => "schema",
             Self::Unadmitted => "unadmitted",
+            Self::Unrecorded => "unrecorded",
             Self::NoWindow => "no_window",
             Self::Unlisted => "unlisted",
             Self::Undispatched => "undispatched",
@@ -128,7 +131,7 @@ impl Until {
         let refused = match why {
             Unfinished::NoWindow => return service_returns(),
             Unfinished::Undistilled(DistillError::Inference(refused)) => refused,
-            Unfinished::Undistilled(_) | Unfinished::Unadmitted | Unfinished::Unlisted | Unfinished::Undispatched => return Self::Asked,
+            Unfinished::Undistilled(_) | Unfinished::Unadmitted | Unfinished::Unrecorded | Unfinished::Unlisted | Unfinished::Undispatched => return Self::Asked,
         };
         match refused {
             InferenceError::NoPlace { bytes, tier, consumer } => Self::Room { bytes: *bytes as u64, tier: *tier, consumer: *consumer },
@@ -140,6 +143,8 @@ impl Until {
             | InferenceError::GrantChanged { .. }
             | InferenceError::ThinkUnenforceable { .. }
             | InferenceError::FormatUnenforceable { .. }
+            | InferenceError::ReadingUncarried
+            | InferenceError::SightUncarried { .. }
             | InferenceError::ContinuationLost(_)
             | InferenceError::Sampler(_)
             | InferenceError::GeneUnloadable(_)

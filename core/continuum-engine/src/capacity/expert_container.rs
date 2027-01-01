@@ -488,7 +488,7 @@ impl ExpertContainer {
     /// Open a container directory: parse + verify the manifest. No bank IO
     /// happens here.
     pub fn open(root: &Path) -> Result<Self, ContainerError> {
-        let (resolved, lease) = crate::model_registry::artifacts::expert_placement::reader_lease(
+        let (resolved, lease) = crate::capacity::expert_placement::reader_lease(
             root,
         )
         .map_err(|reason| ContainerError::WholeGeometry {

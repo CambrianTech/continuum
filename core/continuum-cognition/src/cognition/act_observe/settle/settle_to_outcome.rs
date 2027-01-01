@@ -8,8 +8,9 @@ pub(super) async fn settle_to_outcome<'c>(
     budget: TurnBudget,
     mut framing: TurnFraming,
     mut conversation: Option<&mut dyn crate::cognition::conversation::PersonaConversation>,
-    mut credit: Option<&mut (dyn TurnCredit + 'c)>,
+    owner: TurnOwner<'_, 'c>,
 ) -> SettleOutcome {
+    let TurnOwner { mut credit, mut hands, mut rotate } = owner;
     // The turn's room comes FROM the burst — witnessed non-nil at construction,
     // so the drive can no longer disagree with the rendered header (#425).
     let room_id: Uuid = burst.room.as_uuid();
@@ -150,6 +151,8 @@ pub(super) async fn settle_to_outcome<'c>(
                 turn_acts: turn_acts.clone(),
             };
         }
+        let between_actions = !first_step && conversation.is_some();
+        let prior_updates = burst.room_updates.len();
         if !first_step {
             if let (Some(input), Some(body)) = (conversation.as_deref_mut(), cycle.acting()) {
                 let received = input.perceive_ready().await;
@@ -325,6 +328,11 @@ pub(super) async fn settle_to_outcome<'c>(
             );
         }
         let may_act = budget.allows(acts + non_act_steps) && discovery_open;
+        // The hands this step acts with: what she holds can move between two steps (a claim she took, a lease
+        // taken again for her), and the step keeps what it is given here.
+        if let Some(following) = hands.as_deref_mut() {
+            burst.hands = following.for_step().await;
+        }
         let act_started = std::time::Instant::now();
         continuum_base::probe!(
             class = "settle.tick.start",
@@ -343,6 +351,15 @@ pub(super) async fn settle_to_outcome<'c>(
         // Elapse → loud infra outcome; the drive ends; the hold RELEASES; resume
         // retries; nothing stays silently becalmed again.
         let acting_persona = cycle.acting().map(|body| body.persona_id);
+        let sight = if let Some(body) = cycle.acting().filter(|body| {
+            between_actions && burst.can_refresh_after_action(&body.working_memory)
+        }) {
+            let persona = body.persona_id;
+            let speaker = burst.fresh_view_source(prior_updates);
+            crate::cognition::extensions::refresh_sight(persona, &mut burst, speaker).await
+        } else {
+            None
+        };
         // A generation the deadline dropped in flight leaves no receipt, but it reached the
         // model: counted below so the step is never classified as a lane wait (card 843d5570;
         // enrico 2026-10-26, Eitan's generation ran on slot 1 for 75 min, was extended twice,
@@ -380,6 +397,9 @@ pub(super) async fn settle_to_outcome<'c>(
                 )
             }
         };
+        if let Some(finish) = sight {
+            finish.await;
+        }
         // This act's model wall-time, captured before the accumulate consumes
         // the metrics — the pace row below splits act time into model vs
         // residue with it.
@@ -406,7 +426,11 @@ pub(super) async fn settle_to_outcome<'c>(
         // Capacity is an assembly refusal, not a lane wait or a pace sample, and a deferral
         // dispatched nothing: neither is classified or timed. Both return in the match below
         // with all prior work preserved.
+        // A withdrawn selection cannot recover by fitting the same burst again.
+        // Preserve the original failure and let the senses owner settle the offer.
+        let withdrawn = matches!(&step, SettleStep::InferenceFailed { .. }) && burst.lost_opening();
         let act_class = match &step {
+            SettleStep::InferenceFailed { .. } if withdrawn => None,
             SettleStep::CapacityRefused { .. } | SettleStep::DeferredBeforeDispatch => None,
             _ => Some(classify_act(act_model_ms, act_generations)),
         };
@@ -541,7 +565,7 @@ pub(super) async fn settle_to_outcome<'c>(
                     turn_acts: turn_acts.clone(),
                 };
             }
-            SettleStep::Acted { calls, intent } => {
+            SettleStep::Acted { calls, intent, origin } => {
                 acts += 1;
                 turn_acts.push((intent.clone(), calls.clone()));
                 if let Some(capture) = credit.as_deref_mut() {
@@ -606,26 +630,31 @@ pub(super) async fn settle_to_outcome<'c>(
                     !verb.mutates()
                         && !matches!(verb, crate::cognition::act_observe::observation::ToolVerb::Shell | crate::cognition::act_observe::observation::ToolVerb::Run)
                 });
+                let yielded = super::super::perception::chose_to_yield(evidence.as_deref());
                 prior_evidence = evidence;
-                if repeated && stateless {
-                    // A CYCLE ENDS THE TURN (CONTINUUM-ENGINE §6: a cycle cannot be presented as
-                    // progress). The same calls with the same results as the act before: the next
-                    // generation sees the same input and, decoding greedily, makes the same act
-                    // again. The M5, 2026-12-01 07:10-07:18Z: Aiko reasoned "I'll just pass" and
-                    // emitted her previous work/note again, 8 times in one turn, 2-3 min each.
-                    // Recording a fact did not move her (it was a fixed point). A different call, the
-                    // same call with a different result, or any batch that can change state (a write,
-                    // a shell, code run: Codex on #5700) is not a fixed point and goes on. Not
-                    // her pass, so no reason; her next wake is free to continue, like a stop.
-                    continuum_base::probe!(
-                        class = "persona.settle.ended_on_cycle",
-                        room_id = %room_id,
-                        acts = acts,
-                        "the same calls returned the same results as the previous act: the turn ends here"
-                    );
+                let cycle_ended = repeated && stateless;
+                let rotating = !yielded && !cycle_ended && rotate.as_mut().is_some_and(|choose| choose());
+                if yielded || cycle_ended || rotating {
+                    if !yielded && cycle_ended {
+                        // A CYCLE ENDS THE TURN (CONTINUUM-ENGINE §6: a cycle cannot be presented as
+                        // progress). The same calls with the same results as the act before: the next
+                        // generation sees the same input and, decoding greedily, makes the same act
+                        // again. The M5, 2026-12-01 07:10-07:18Z: Aiko reasoned "I'll just pass" and
+                        // emitted her previous work/note again, 8 times in one turn, 2-3 min each.
+                        // Recording a fact did not move her (it was a fixed point). A different call, the
+                        // same call with a different result, or any batch that can change state (a write,
+                        // a shell, code run: Codex on #5700) is not a fixed point and goes on. Not
+                        // her pass, so no reason; her next wake is free to continue, like a stop.
+                        continuum_base::probe!(
+                            class = "persona.settle.ended_on_cycle",
+                            room_id = %room_id,
+                            acts = acts,
+                            "the same calls returned the same results as the previous act: the turn ends here"
+                        );
+                    }
                     return SettleOutcome {
                         room: room_id,
-                        decision: Decision::pass(),
+                        decision: if rotating { Decision::Act { calls, intent, origin } } else { Decision::pass() },
                         spoken: None,
                         acts,
                         world_state: burst.rendered.clone(),
@@ -772,7 +801,7 @@ pub(super) async fn settle_to_outcome<'c>(
                 // A generation her condemned engine dropped is retried the same way, on the engine
                 // that replaces it: giving the turn up would throw away her thought for nothing
                 // (Joel, 2026-12-13: "aborts are just wasted compute").
-                if budget.allows(acts + non_act_steps + 1) {
+                if !withdrawn && budget.allows(acts + non_act_steps + 1) {
                     delib_retries += 1;
                     non_act_steps += 1;
                     continuum_base::probe!(

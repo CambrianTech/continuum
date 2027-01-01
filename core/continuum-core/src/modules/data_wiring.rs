@@ -4,6 +4,7 @@
 //! data module through [`data_module`].
 
 use crate::modules::data::DataModule;
+use continuum_store::Supplied;
 
 /// Register the substrate's Rust-authored ORM entities into the global registry. Idempotent;
 /// returns how many collections the registry resolves afterwards. A conflict refuses boot.
@@ -28,9 +29,12 @@ fn substrate_collections() -> Vec<&'static str> {
         .collect()
 }
 
-/// The data module as this core boots it: the store's module with the substrate's entities.
+/// The data module as this core boots it: the store's module with the substrate's entities and the engine's embedder.
 pub fn data_module() -> DataModule {
-    DataModule::new(wire_substrate_orm_entities)
+    DataModule::new(Supplied {
+        substrate_entities: wire_substrate_orm_entities,
+        recall_embedder: || Box::pin(crate::ai::embedding::resolve_recall_embedder()),
+    })
 }
 
 #[cfg(test)]

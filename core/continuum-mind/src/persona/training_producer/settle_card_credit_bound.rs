@@ -1,4 +1,5 @@
 use super::*;
+use crate::inference::lived::PromptHeld;
 
 pub async fn settle_card_credit_bound(
     card_id: Uuid,
@@ -211,6 +212,12 @@ pub(super) fn staged_submission_params(
         .as_deref()
         .filter(|calls| !calls.is_empty())
         .ok_or("no complete lived record of this turn's calls: it waits for one, never trains as flat text")?;
+    // An act that followed her last one was captured as what came after it: rendered as a lesson it would teach her an
+    // answer to a conversation that is not there. The whole turn waits, so none of it is lost when its tokens are read
+    // back (card 28306011).
+    if lived.iter().any(|call| call.prompt_held() != PromptHeld::Whole) {
+        return Err("a call of this turn is not shown to hold her whole prompt: it waits for its tokens, never taught without the conversation it answered");
+    }
     let stamp = OutcomeStamp {
         card_id: row.card_id,
         role: eligible_role,
@@ -244,17 +251,17 @@ pub(super) fn staged_submission_params(
 
 /// The row with the calls she lived. A row staged while its capture was incomplete
 /// reads them again from its own receipts' cursors, so a capture that has since landed
-/// completes it; a read that is still incomplete leaves the row as it was, and the
+/// completes it, and so does one staged before a call said how much of her prompt it holds; a read that is still incomplete leaves the row as it was, and the
 /// lived rule in [`staged_submission_params`] names it.
 pub(super) async fn with_lived<'a>(
     persona_id: Uuid,
     persona_name: &str,
     row: &'a StagedCredit,
 ) -> std::borrow::Cow<'a, StagedCredit> {
-    if row.lived.as_deref().is_some_and(|calls| !calls.is_empty()) {
+    if row.lived.as_deref().is_some_and(|calls| !calls.is_empty() && calls.iter().all(|call| call.prompt_held() != PromptHeld::Unsaid)) {
         return std::borrow::Cow::Borrowed(row);
     }
-    match super::speech_discipline_trait::read_lived(persona_id, persona_name, &row.receipts, Vec::new()).await {
+    match super::submit::read_lived(persona_id, persona_name, &row.receipts, Vec::new()).await {
         (calls, true) => std::borrow::Cow::Owned(StagedCredit {
             lived: Some(calls),
             ..row.clone()

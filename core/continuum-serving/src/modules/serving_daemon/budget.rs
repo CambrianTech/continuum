@@ -31,12 +31,12 @@ use super::*;
 /// Pure (placement + both capacities + fraction are INPUTS) so the arithmetic is
 /// assertable with no GPU, no daemon and no host, exactly as `host_budget_from` is.
 pub fn physical_usable_bytes(
-    placement: crate::inference::llama_server::LanePlacement,
+    placement: crate::inference::engine_control::LanePlacement,
     total_vram_bytes: u64,
     total_ram_bytes: u64,
     fraction: f64,
 ) -> u64 {
-    use crate::inference::llama_server::LanePlacement;
+    use crate::inference::engine_control::LanePlacement;
     // TOTAL, not available, on both arms — this is the "may never sink below" floor,
     // and the live figure is exactly the teardown transient the wedge-heal law exists
     // to see through (see `physical_budget`'s caller).
@@ -158,17 +158,15 @@ pub fn governed_host_budget(resource_daemon: &ResourceDaemon) -> HostBudget {
     })
 }
 
-/// Performance-core proxy for the lane cap. `num_cpus::get_physical()` is the
-/// portable floor; on Apple Silicon it over-counts (efficiency cores), but the
-/// `MAX_LANES` ceiling in the classifier is the binding cap on capable boxes,
-/// so this only matters on tiny machines where physical-core count is a fine
-/// proxy. Refined to true P-core detection in a later slice.
+/// Performance-core proxy for the lane cap: the host's physical cores ([`physical_cores`]). On Apple Silicon it
+/// over-counts (efficiency cores), but the `MAX_LANES` ceiling in the classifier is the binding cap on capable boxes.
 ///
-/// `pub` so off-daemon planners that build a one-shot [`HostBudget`] (e.g. the
-/// ephemeral eval lane sizing its `-c` via [`plan_serving`]) derive the lane cap
-/// from the SAME proxy, never a second constant.
+/// `pub` so off-daemon planners that build a one-shot [`HostBudget`] (e.g. the ephemeral eval lane sizing its `-c` via
+/// [`plan_serving`]) derive the lane cap from the SAME proxy, never a second constant.
+///
+/// [`physical_cores`]: crate::capacity::system_profile::physical_cores
 pub fn perf_cores() -> u32 {
-    num_cpus::get_physical().max(1) as u32
+    crate::capacity::system_profile::physical_cores().get().into()
 }
 
 impl ServingDaemonModule {
@@ -394,7 +392,7 @@ impl ServingDaemonModule {
         let serving_tx = self.serving_tx.clone();
         let model_resolver = self.model_resolver.clone();
         Arc::new(
-            move |target: &crate::inference::llama_server::ServingTarget,
+            move |target: &crate::inference::engine_control::ServingTarget,
                   resident: &[crate::inference::lane_registry::LaneRecord]| {
                 use crate::inference::llama_server::LaneAdmission;
                 let budget = live_host_budget(&system, &resource_daemon).usable_bytes;

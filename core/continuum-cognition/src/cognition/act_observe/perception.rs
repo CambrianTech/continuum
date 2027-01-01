@@ -34,6 +34,16 @@ pub(super) struct BatchActEvidence {
     verdict: crate::sdk_codegen::ActVerdict,
 }
 
+/// Only a sole completed act can yield. A sibling's result may need attention.
+pub(super) fn chose_to_yield(batch: Option<&[BatchActEvidence]>) -> bool {
+    use crate::sdk_codegen::{ActVerdict, ToolVerdict};
+    matches!(batch, Some([BatchActEvidence {
+        verdict: ActVerdict::Declared(ToolVerdict::SucceededAndYielded),
+        error: None | Some(false),
+        ..
+    }]))
+}
+
 pub(super) fn batch_evidence(
     calls: &[ToolCall],
     recent: &[super::observation::Observation],
@@ -306,7 +316,7 @@ mod tests {
         let restored = WorkingMemory::new(32);
         restored.restore(serde_json::from_value(snap).unwrap());
         assert!(mutated_workspace(&restored.recent_entries(), ConcernPhase::Ongoing));
-        restored.record_settlement("done", None);
+        restored.answers("done", None);
         assert!(mutated_workspace(&restored.recent_entries(), ConcernPhase::JustSettled));
         restored.record_receipt_typed(&[act("code/read", None)], "read completed", None, ResultCustody::Unsaved);
         assert!(!mutated_workspace(&restored.recent_entries(), ConcernPhase::Ongoing));

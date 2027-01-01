@@ -164,6 +164,11 @@ impl<U: UseCase> Decider<U> {
 
     /// Decide in `situation`, which was built from the revisions in `read`.
     pub fn decide(&mut self, situation: &U::Situation, read: &[InputRevision]) -> Decided<U::Action> {
+        self.decide_reusing(situation, read, drop)
+    }
+
+    /// Give an overwritten terminal's buffers back to its producer. Open records remain untouched.
+    pub(crate) fn decide_reusing(&mut self, situation: &U::Situation, read: &[InputRevision], recycle: impl FnOnce(U::Outcome)) -> Decided<U::Action> {
         let id = DecisionId(self.next);
         // The slot this decision would reuse still holds an open one: never overwrite it (its late
         // outcome would vanish before its constraint is checked and the policy learns). Nothing is
@@ -202,7 +207,7 @@ impl<U: UseCase> Decider<U> {
         slot.read.extend_from_slice(read);
         slot.policy = policy;
         slot.verdict = verdict;
-        slot.outcome = None;
+        if let Some(old) = slot.outcome.take() { recycle(old); }
         slot.violation = None;
         self.policy.issued(slot, situation);
         if let Some((sink, run)) = &self.capture {
@@ -237,8 +242,8 @@ impl<U: UseCase> Decider<U> {
         }
         slot.outcome = Some(outcome);
         self.policy.learn(slot);
-        if let Some((sink, run)) = &self.capture {
-            sink.terminal(*run, id, &outcome);
+        if let (Some((sink, run)), Some(measured)) = (&self.capture, &slot.outcome) {
+            sink.terminal(*run, id, measured);
         }
         Some(slot)
     }

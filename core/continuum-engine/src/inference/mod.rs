@@ -10,10 +10,8 @@
 //!
 //! Architecture:
 //!   backends/           — llama.cpp adapter/scheduler, `read_gguf_metadata`
-//!   vendored/           — Vendored llama.cpp / metal helpers
 //!   lora.rs             — LoRA weight loading and merging
 //!   llamacpp_adapter.rs — Production AIProviderAdapter (in-process llama.cpp)
-//!   ort_providers.rs    — ORT (ONNX Runtime) provider helpers
 //!   recipe_budget.rs    — KV cache budget planning per recipe
 //!   footprint_registry/ — VRAM/UMA footprint tracking
 //!   kv_quant.rs         — KV cache quantization helpers
@@ -24,6 +22,7 @@ pub mod batching_probe;
 pub mod child_log;
 pub mod embed_lane_memory;
 pub mod need;
+pub mod onto;
 pub mod prefill_watch;
 pub mod engine_client;
 pub use engine_client::engine_client;
@@ -53,6 +52,7 @@ pub mod engine_slots;
 pub mod lane_footprint;
 pub mod prefill_knee;
 pub mod prefill_rate;
+pub mod read_cost;
 pub mod prefill_spike;
 pub mod served_window_store;
 pub mod serving_rates;
@@ -63,11 +63,15 @@ pub mod lane_registry;
 pub mod weights_stamp;
 pub mod applied_basis;
 pub mod resident_need;
+pub mod role_seat;
 pub mod engine_swap;
 pub mod engine_time;
 pub mod engine_turn;
 pub mod engine_residency;
 pub mod learning;
+pub mod kept_turns;
+pub mod lived;
+pub mod engine_control;
 pub mod llama_server;
 pub mod llamacpp_adapter;
 pub mod in_process_engine;
@@ -83,7 +87,6 @@ pub mod llm_module_bus;
 pub mod llm_module_service;
 pub mod lora;
 pub mod model_commands;
-pub mod ort_providers;
 pub mod placement_capture;
 pub mod recipe_budget;
 pub mod request_body;
@@ -103,7 +106,6 @@ pub mod wire_tap;
 pub mod placement_watch;
 pub mod planning;
 pub mod weight_residency;
-pub mod vendored;
 pub mod vision_sidecar;
 pub mod wedge;
 pub mod workload;

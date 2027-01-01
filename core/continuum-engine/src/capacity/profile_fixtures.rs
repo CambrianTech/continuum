@@ -4,7 +4,7 @@
 //! the capacity and provisioning tests; gated like every fixture (`test-fixtures`).
 
 use super::system_profile::SystemProfile;
-use crate::system_resources::drives::DriveInfo;
+use continuum_machine::drives::DriveInfo;
 use super::DeviceCapacity;
 use crate::governor::types::HardwareClass;
 

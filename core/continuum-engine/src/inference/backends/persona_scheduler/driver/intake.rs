@@ -46,6 +46,12 @@ impl Driver<'_, '_> {
                 None
             }
             Submission::RoomChanged => None, // the next pick reads the room
+            Submission::Eye(_) if self.stopping => None, // the next start reads its projector from the disk
+            Submission::Eye(eye) => {
+                let layout = self.engine.tier().row_layout(&eye);
+                self.sight.seat(*eye, layout);
+                None
+            }
             Submission::NeedsChanged => {
                 for (answer, need) in self.hosted.fold(Instant::now(), &self.lane) {
                     if let Some(turn) = turns.iter_mut().find(|turn| turn.answer == answer) {
@@ -141,6 +147,7 @@ impl Driver<'_, '_> {
         // cost two whole copies at every stop, and a pool with no room for her refused the bind, so she was not saved,
         // and the manifest kept an entry whose KV file her last restore had moved away (the M5's 18:57Z stop,
         // 2026-12-11: 75ece751 and 647b292b resumed cold and re-prefilled 166k tokens in 453 s).
+        self.let_go(id); // a lesson reading her pages lets go before she is handed over: the child before its parent
         if !self.parked.contains_key(&id) {
             self.switch_to(id, Tenure::Resident)?;
             if self.engine.retire_active()?.is_some() {
@@ -159,7 +166,7 @@ impl Driver<'_, '_> {
     /// Her prompt for an act following `generation`, and the seam between them: her blocks' tokens through that
     /// generation, then `tail`. Refused when her blocks no longer end with it, or when the seam would hold her turn's end
     /// twice or never (the tail opens with it; her decoded generation never holds it).
-    fn strand(&self, id: PersonaId, generation: crate::ai::RequestId, tail: Vec<i32>) -> Result<(Vec<i32>, usize), super::super::ContinuationLost> {
+    fn strand(&self, id: PersonaId, generation: continuum_types::ai::types::RequestId, tail: Vec<i32>) -> Result<(Vec<i32>, usize), super::super::ContinuationLost> {
         let history = self.engine.units().chain(self.parked.values()).find(|her| her.id() == id).map(|her| &her.parts().tokens);
         let history = history.ok_or(super::super::ContinuationLost::NotResident)?;
         let seam = history.follows(generation)?;
@@ -178,7 +185,7 @@ impl Driver<'_, '_> {
 
     /// Take a submission into the frame loop: its token ids and its sampler, both built on her own
     /// thread. A turn the stream cannot hold is refused at once, before it waits for a frame.
-    pub(super) fn admit(&mut self, GenerationRequest { prompt, turn: mut req }: GenerationRequest, turns: &mut Vec<Turn>) {
+    pub(super) fn admit(&mut self, GenerationRequest { prompt, turn: mut req }: GenerationRequest<llama::ProjectedVisual>, turns: &mut Vec<Turn>) {
         // The mind this turn continues is her stream: her persona's own, or her mind room's for
         // private thinking, each kept whole and switched by pointer. The stream says whose it is and
         // whether it is private; a request that names no stream of hers is a one-off.
@@ -202,18 +209,24 @@ impl Driver<'_, '_> {
         // with the numbers, before any prefill is spent on it; her caller refits to the stream.
         // her prompt, and where her view ends in it: a follow's view ends where it appends, its seam, which she must still
         // hold when she is bound (resume.rs); her checkpoint there is what her next act resumes from
+        let mut visual = None;
         let (prompt, seams, seam) = match prompt {
+            Prompt::Visual { head, seams, input } => {
+                let view = reuse::interior_end(head.len());
+                visual = Some(input);
+                (head, super::super::Seams { view, ..seams }, None)
+            }
             // an external session resends its conversation, so this prompt is what its next call shares: its view ends
             // one token short of the prompt's end, the last place a checkpoint is kept before the chunk that samples
             // (`chunk_landed`), and that checkpoint is what the next call resumes from (a recurrent state cannot be cut
             // back to a place nothing was kept at)
             Prompt::Whole { tokens, seams } if tenure == Tenure::External => {
-                let view = tokens.len().checked_sub(1).filter(|end| *end > 0);
+                let view = reuse::interior_end(tokens.len());
                 (tokens, super::super::Seams { view, ..seams }, None)
             }
             Prompt::Whole { tokens, seams } => (tokens, seams, None),
             Prompt::After { generation, tail } => match self.strand(id, generation, tail) {
-                Ok((followed, seam)) => (followed, super::super::Seams { settled: None, view: Some(seam) }, Some(seam)),
+                Ok((followed, seam)) => (followed.into(), super::super::Seams { settled: None, view: Some(seam) }, Some(seam)),
                 Err(lost) => {
                     continuum_base::probe!(class = "persona.engine.follow_refused", persona = %id.0, request = %req.request, why = %lost, "an act following a generation of hers was refused at the door: her caller sends her whole prompt");
                     tell(&req.response_tx, TokenEvent::ContinuationLost(lost));
@@ -223,8 +236,13 @@ impl Driver<'_, '_> {
         };
         // the seams cognition handed her prompt, a receipt of where a collapse rewinds her to (`Seams::settled`)
         continuum_base::probe!(class = "persona.engine.seams", persona = %id.0, request = %req.request, prompt_tokens = prompt.len() as u64,
+            owner = ?req.stream.resident().map(|stream| stream.owner()), worn_genes = req.active_loras.len() as u64,
             settled = ?seams.settled, view = ?seams.view, "where her prompt is expected to stay unchanged");
-        if let Err(infeasible) = self.capacity.admit(prompt.len()) {
+        let rows = match &visual {
+            Some(input) => prompt.len() + input.rows(),
+            None => prompt.len(),
+        };
+        if let Err(infeasible) = self.capacity.admit(rows) {
             let at = transition::At::Infeasible { prompt_tokens: infeasible.prompt_tokens, capacity: infeasible.capacity };
             self.record.send(record::Fact::Transition(transition::Transition { request: req.request, persona: id.0, one_off, at }));
             tell(&req.response_tx, TokenEvent::Exceeded(super::super::Exceeded { prompt_tokens: infeasible.prompt_tokens, capacity: infeasible.capacity }));
@@ -239,15 +257,19 @@ impl Driver<'_, '_> {
         // (the M5 2026-12-07 07:21Z: 79.6 s) said wait_ms 0 when it was timed from the drain
         let submitted = req.submitted;
         if tenure == Tenure::OneOff { self.live_one_offs.insert(id); }
-        // a resident hosted here: her turn, on whichever stream of hers, is aged from her eligibility, composing
-        // included, at her folded need
         let owner = req.stream.resident().map(|stream| PersonaId(stream.owner()));
-        let hers = owner.and_then(|owner| Some((owner, self.hosted.admitted(owner, residents::Hers { answer, stream: id, submitted }, Instant::now(), &self.lane)?)));
+        let hers = owner.and_then(|owner| {
+            let eligible = self.hosted.admitted(owner, residents::Hers { answer, stream: id, submitted }, Instant::now(), &self.lane);
+            // she is on a stream now, whether or not her hosting was said: a seat told before any turn of hers is
+            // measured (`measure_placed`)
+            self.learning.placed(owner);
+            eligible
+        });
+        // a mind whose hosting was said: her turn, on whichever stream of hers, is aged from her eligibility, composing
+        // included, at her folded need
         let ready_since = match hers {
-            Some((owner, eligible)) => {
+            Some(eligible) => {
                 req.urgency = eligible.need;
-                // she is on a stream now: a seat told before any turn of hers is measured (`measure_placed`)
-                self.learning.placed(owner);
                 eligible.since
             }
             None => submitted,
@@ -258,8 +280,7 @@ impl Driver<'_, '_> {
             one_off,
             at: transition::At::Admitted { queue_depth: turns.len() + 1, urgency: req.urgency, prompt_tokens: prompt.len(), since_submit_ms: record::whole_ms(req.submitted.elapsed()) },
         };
-        crate::inference::llama_server::engine_begin(req.request);
-        turns.push(Turn { req, id, prompt: prompt.into(), seam, basis, genes, phase: Phase::Waiting, submitted, ready_since, spent: Spent::default(), boundaries: Boundaries { view: seams.view, settled: seams.settled, learned: None }, answer, halt, emitted_before: 0 });
+        turns.push(Turn { rows, visual: visual.map(|input| Box::new(super::turn::Visual::Ready(*input))), req, id, prompt: prompt.into(), seam, basis, genes, phase: Phase::Waiting, submitted, ready_since, spent: Spent::default(), boundaries: Boundaries { view: seams.view, settled: seams.settled, learned: None }, answer, halt, emitted_before: 0 });
         self.record.send(record::Fact::Transition(admitted));
     }
 }

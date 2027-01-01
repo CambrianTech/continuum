@@ -174,5 +174,9 @@ pub(super) fn build_model_catalog_and_resource_daemon(
         continuum_base::probe!(class = "resources.free.not_said", topic = taken.0 .0,
             "the authority's free-memory topic is claimed elsewhere: nothing waiting for memory wakes on a release");
     }
+    // Published where it is made, before serving registers: the engine reaches the node's tiers through it as
+    // it starts (`Topology::node`), on a node that hosts no residents too. It was published with the persona
+    // registry, which an inference-only node never builds.
+    crate::resources::ResourceDaemon::set_global(Arc::clone(&resource_daemon));
     (model_catalog, resource_daemon)
 }

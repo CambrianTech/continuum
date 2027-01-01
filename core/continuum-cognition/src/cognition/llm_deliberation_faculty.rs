@@ -218,14 +218,12 @@ pub struct LlmDeliberationFaculty {
     /// Her views across acts, one per activity (`prompt/views.rs`, `prompt/epoch.rs`): each an epoch
     /// that only appends, turned over when it outgrows her history's grant.
     views: prompt::Views,
-    /// The tool set her current view epoch chose (`prompt/tools_epoch.rs`).
-    tools_epoch: parking_lot::Mutex<Option<prompt::ToolsEpoch>>,
-    /// The text that head was sent with, changed only where her head is (`prompt/tools_epoch.rs`).
-    sent_head: parking_lot::Mutex<Option<crate::cognition::working_memory::held_tools::SentHead>>,
+    /// The head each of her streams holds (`prompt/heads.rs`, `prompt/tools_epoch.rs`): per activity, the tool set
+    /// its epoch chose and the text it was sent with, and the head its last offered prompt replaced until the engine
+    /// answers or refuses it. Each is resumed from her checkpoint at its stream's first read.
+    heads: prompt::Heads,
     /// The hands her last request carried, for its receipt (`prompt::surface_receipt`).
     hands_seen: parking_lot::Mutex<Option<prompt::surface_receipt::Seen>>,
-    /// Whether her first offer has read the head her checkpoint kept (`prompt/tools_epoch.rs`).
-    tools_resumed: std::sync::atomic::AtomicBool,
     /// Each standing block's last version per room (`prompt/messages.rs`): a block this
     /// cycle did not gather keeps its place in her view instead of leaving it.
     held_blocks: parking_lot::Mutex<std::collections::HashMap<(Uuid, String), crate::cognition::context_streams::blocks::Grounding>>,
@@ -263,10 +261,8 @@ impl LlmDeliberationFaculty {
             decoding: relaxed_decoding(),
             working_set: None,
             views: prompt::Views::default(),
-            tools_epoch: parking_lot::Mutex::new(None),
-            sent_head: parking_lot::Mutex::new(None),
+            heads: prompt::Heads::default(),
             hands_seen: parking_lot::Mutex::new(None),
-            tools_resumed: std::sync::atomic::AtomicBool::new(false),
             held_blocks: parking_lot::Mutex::new(std::collections::HashMap::new()),
             reading: Default::default(),
             page_owner: PageOwner::Mind,
@@ -469,24 +465,12 @@ impl LlmDeliberationFaculty {
         ws.held.holds_in_progress()
     }
 
-    /// This mind's next call's bound on the lane: prefill of the prompt she did not have
-    /// cached last turn at this box's measured prefill rate, plus her last output at its
-    /// measured decode rate. Read from her LAST turn's shape (`LAST_TURN_SHAPE`) — the
-    /// prompt is rendered after the gate, so the previous turn is the honest predictor.
-    /// `None` when any term is unmeasured: an absence is not a number (the probe says so).
-    fn expected_occupancy(&self) -> Option<std::time::Duration> {
-        expected_occupancy_for(self.persona_id)
-    }
-
-    /// The bound this turn carries on the wire (`TextGenerationRequest::turn_bound`):
-    /// her expected occupancy with headroom (`inference::turn_bound`). Every waiting
-    /// seam — the header wait, the stream's queue budget, the remote deadline — takes
-    /// `max(its floor, this)`, so a 30k prompt on a 25 tok/s box (~1200 s to the first
-    /// byte) is waited out, never read as dead (card ba82d0a0). `None` until her first
-    /// measured turn on a measured box: the floors govern alone, an absence is not a
-    /// number.
-    fn turn_bound(&self) -> Option<std::time::Duration> {
-        let expected = self.expected_occupancy();
+    /// The bound a turn expected to take `expected` carries on the wire (`TextGenerationRequest::turn_bound`), with
+    /// headroom (`inference::turn_bound`). Every waiting seam — the header wait, the stream's queue budget, the remote
+    /// deadline — takes `max(its floor, this)`, so a 30k prompt on a 25 tok/s box (~1200 s to the first byte) is waited
+    /// out, never read as dead (card ba82d0a0). `None` until her first measured turn on a measured box: the floors
+    /// govern alone, an absence is not a number.
+    fn turn_bound(&self, expected: Option<std::time::Duration>) -> Option<std::time::Duration> {
         let bound = crate::inference::turn_bound::from_expectation(expected);
         if let (Some(expected), Some(bound)) = (expected, bound) {
             continuum_base::probe!(
@@ -548,20 +532,13 @@ impl LlmDeliberationFaculty {
         store_path: std::path::PathBuf,
     ) -> Result<Option<ActiveVisualFeedback>, String> {
         use crate::ai::types::{ContentPart, ImageInput};
-        use base64::Engine;
 
         let Some(wm) = &self.working_memory else {
             return Ok(None);
         };
-        let Some((seq, _)) = wm.active_action_full() else {
+        let Some((seq, images)) = wm.active_images(|images| images.cloned().collect::<Vec<_>>()) else {
             return Ok(None);
         };
-        let images: Vec<_> = wm
-            .active_action_observations(seq)
-            .into_iter()
-            .flat_map(|act| act.output.image.into_iter()
-                .chain(act.output.additional_images.into_iter().flatten()))
-            .collect();
         if images.is_empty() {
             return Ok(None);
         }
@@ -580,7 +557,7 @@ impl LlmDeliberationFaculty {
             }).collect();
             return Ok(Some(ActiveVisualFeedback { seq, parts }));
         }
-        // Verified CAS reads and encoding are blocking work; never perform them
+        // Verified CAS reads are blocking work; never perform them
         // on the runtime executor or while holding working-memory locks.
         let parts = tokio::task::spawn_blocking(move || {
             let store = airc_blobs::FsStore::new(store_path).map_err(|error| error.to_string());
@@ -592,9 +569,7 @@ impl LlmDeliberationFaculty {
                         Ok(bytes) => ContentPart::Image {
                             image: ImageInput {
                                 url: None,
-                                base64: Some(
-                                    base64::engine::general_purpose::STANDARD.encode(bytes), // boundary: the image crosses to the model's wire as base64
-                                ),
+                                data: Some(bytes.into()),
                                 mime_type: Some(image.mime),
                             },
                         },
@@ -614,30 +589,6 @@ impl LlmDeliberationFaculty {
 
 static LAST_TURN_SHAPE: std::sync::LazyLock<dashmap::DashMap<uuid::Uuid, TurnShape>> =
     std::sync::LazyLock::new(dashmap::DashMap::new);
-
-/// A MIND'S MEASURED TURN, READABLE FROM OUTSIDE HER FACULTY (card ebce2ba0). The same
-/// number [`LlmDeliberationFaculty::expected_occupancy`] serves — her last turn's shape at
-/// this box's measured prefill and decode rates — exposed so the seams ABOVE the faculty
-/// can size their own bounds from it instead of from a constant. The act deadline
-/// (`act_observe::settle`) is the first such caller: it was reaping generations that were
-/// still inside the bound the request itself carried.
-///
-/// `None` when any term is unmeasured (her first turn, an unmeasured box): an absence is
-/// not a number, and the named constant then governs alone.
-///
-/// The rates come through the SAME ladder the fill cap reads (fresh → stale → the box's
-/// most conservative → none), not the fresh-only read: a stale 63 t/s point was good
-/// enough to ADMIT a 1907-token prompt on the IntelMac (card c30a4757) while this
-/// function, asking for fresh only, returned `None` and left the 300 s floor to govern
-/// the wait for the prompt that rate had sized. One rate, one meaning: what sizes the
-/// prompt sizes its wait.
-pub(crate) fn expected_occupancy_for(persona_id: uuid::Uuid) -> Option<std::time::Duration> {
-    let shape = LAST_TURN_SHAPE.get(&persona_id).map(|s| *s)?;
-    let model = crate::inference::llama_server::current_serving().active_model?;
-    let prefill_tps = crate::inference::prefill_rate::measured_rate_for(&model).tps?;
-    let decode_tps = crate::inference::decode_knee::rate_for(&model).tps?;
-    occupancy_of(shape, prefill_tps, decode_tps)
-}
 
 /// PURE: the wall time one turn of `shape` is expected to occupy the lane at this box's
 /// measured rates — the UNCACHED prompt at `prefill_tps` plus the output at `decode_tps`.
@@ -720,6 +671,16 @@ pub mod test_support {
         }
     }
 
+    /// Where the scripted engine stands.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub enum Serves {
+        Elsewhere,
+        /// It admits by the engine's exact prompt count (`counts_prompts_exactly`).
+        Counting,
+        /// It is the node's own engine, which counts too and runs her genes (`serves_on_shared_pool`).
+        OnThisNode,
+    }
+
     /// Adapter that replays a canned response sequence and records every
     /// request it received — so a test can assert the agent loop both
     /// re-generated and threaded the tool results back into the re-prompt.
@@ -729,8 +690,7 @@ pub mod test_support {
         pub seen: Mutex<Vec<TextGenerationRequest>>,
         pub rejections: Mutex<VecDeque<crate::ai::inference_error::InferenceError>>,
         pub live_window: Option<u32>,
-        /// The adapter admits by the engine's exact prompt count (`counts_prompts_exactly`).
-        pub counts_exactly: bool,
+        pub serves: Serves,
         /// Where a served prompt stays (`prompt_cache`): `PinnedSlot` makes her act warm her prefix.
         pub prompt_cache: crate::ai::adapter::PromptCache,
         /// The dispatch terms of every request, in order (`generate_admitted`), aligned with `seen`.
@@ -747,7 +707,7 @@ pub mod test_support {
                 seen: Mutex::new(Vec::new()),
                 rejections: Mutex::new(VecDeque::new()),
                 live_window: None,
-                counts_exactly: false,
+                serves: Serves::Elsewhere,
                 prompt_cache: crate::ai::adapter::PromptCache::NotKept,
                 terms_seen: Mutex::new(Vec::new()),
                 window_sequence: Mutex::new(VecDeque::new()),
@@ -792,7 +752,10 @@ pub mod test_support {
             "scripted"
         }
         fn counts_prompts_exactly(&self) -> bool {
-            self.counts_exactly
+            self.serves != Serves::Elsewhere
+        }
+        fn serves_on_shared_pool(&self) -> bool {
+            self.serves == Serves::OnThisNode
         }
         fn prompt_cache(&self) -> crate::ai::adapter::PromptCache {
             self.prompt_cache

@@ -2,6 +2,7 @@
 name = "step-replay"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 publish = false
 description = """
 The causal contract's validator (object model 5.7, "a step in time she can always see"): from real

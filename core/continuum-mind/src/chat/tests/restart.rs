@@ -30,7 +30,7 @@ fn real_store_chat(airc: StubAircModule) -> ChatModule {
     }
     entities().expect("test: the entities register as at boot"); // test: a fixture step that must succeed
     let registry = Arc::new(ModuleRegistry::new());
-    registry.register(Arc::new(continuum_store::DataModule::new(entities)));
+    registry.register(Arc::new(continuum_store::DataModule::new(continuum_store::Supplied { substrate_entities: entities, recall_embedder: || Box::pin(crate::ai::embedding::resolve_recall_embedder()) })));
     registry.register(Arc::new(airc));
     let executor = Arc::new(CommandExecutor::new(registry.clone()));
     registry.install_executor_on_all(executor.clone());

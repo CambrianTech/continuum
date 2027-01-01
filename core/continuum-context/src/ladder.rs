@@ -93,6 +93,25 @@ impl Rungs {
         self.levels[rung]
     }
 
+    /// Its levels from `ceiling` down: what an item held under a ceiling may still show. Unchanged when it has no
+    /// level that low (it never shrinks that far).
+    pub fn under(mut self, ceiling: Level) -> Self {
+        if let Some(first) = self.levels.iter().position(|level| level.detail() <= ceiling.detail()) {
+            self.costs.drain(..first);
+            self.levels.drain(..first);
+        }
+        self
+    }
+
+    /// Only its level at `ceiling` (its most detailed no higher): an item with one level is its own floor and caps
+    /// nothing older ([`Leveled::reduce_over`]). Unchanged when it has no level that low.
+    pub fn held_at(self, ceiling: Level) -> Self {
+        match self.levels.iter().position(|level| level.detail() <= ceiling.detail()) {
+            Some(at) => Self { costs: vec![self.costs[at]], levels: vec![self.levels[at]] },
+            None => self,
+        }
+    }
+
     /// Whether it has a level between its whole and its last: an item without one is its own summary.
     fn summarizes(&self) -> bool {
         self.levels.iter().any(|level| matches!(level, Level::Summary | Level::Page))

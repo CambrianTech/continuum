@@ -122,7 +122,27 @@ life"), so it is cached, paged, persisted, swapped and priced by the same contro
 part. A new part is `MindPart` plus its topics, its handler and its forms; anything more is a missing piece of the
 parent.
 
-**Parts run in parallel and never hold her back.** Each part keeps its own sliding window or cache of the state it needs, built from what it hears (`Known`), and works on its own worker at its own cadence. No part calls another or waits for one: her act reads the newest frame each part has published, and a part that is slow is only behind, never in the way. This is why a part is cheap to add and why a slow one (a recall, an embed, a dream) cannot stall the Core.
+**Parts run in parallel and never hold her back.** Each part keeps its own sliding window or cache of the state it
+needs, built from what it hears (`Known`), and works on its own worker at its own cadence. No part calls another or
+waits for one: her act reads the newest frame each part has published, and a part that is slow is only behind, never
+in the way. This is why a part is cheap to add.
+
+She chooses which activities matter and how to learn from them. The lane and placer report service and
+memory costs and share the available resources across minds. A slow recall, a dream in progress or a
+prediction that has yet to arrive leaves other parts free to act on what they know.
+
+Choose the subscription by what a later observation can replace. A keeper can watch current memory
+pressure and an appraiser can watch a predictor's latest estimate for an activity. Use keyed state
+(`Wiring::watch`) when updates may coalesce. For a completed action or the outcome of a lesson, each
+occurrence matters. Use an ordered stream (`Wiring::hear`) and account for backpressure when a reader
+fills its window. Keep private inputs on her bus. Observe progress through provenance, presence and
+per-part telemetry without copying the contents of her thoughts.
+
+The same independence applies to cache release. `Owner::rest` offers rest to every part concurrently
+through its existing intake. A keeper can release its cache and wake on new input while a learner is
+still busy. Each intake preserves accepted order. Independent producers can race for the next slot.
+The owner's result reports whether all parts accepted the request. Use the worker's `Presence::Resting`
+to observe rest and the lifecycle owner's save receipt to establish durability.
 
 ## 4a. What a part holds: declared once, kept by the parent (Joel, 2026-12-18)
 
@@ -622,13 +642,9 @@ step) and learned nothing: it trained only a shadow held by a *continuous seat*,
 - *Grown when she first prefills on the Core*, from the shape and rate her genome's policy gives the engine at start
   (`InWorkPolicy`, from `learn_policy`'s one owner of defaults), seeded by her id; her optimizer state is a gene block
   in the core's live directory. No trainer tells it, nothing is leased: `select` admits in place.
-- *Bounded before it allocates*: at growth her rows per step are priced as the graph an in-place step builds
-  (`llama_opt_in_place_cost`: her newest rows labelled at the end of a context, reading her quantized cache as serving
-  does, committed in the step, nothing retained), and she learns at most the most rows that need no growth of the
-  compute the engine already holds. Never the walk's tile: it casts every cached position to F32 per layer, and quoted
-  one row at 735,574,368 bytes against the 690,793,696 serving held (M5, 07:04Z); priced in place she learned
-  (265f88eb93, 13:39Z). If even one row needs growth she does not learn yet (`learning.in_work.unpriced`) and is
-  priced again at her next prefill, so learning never grows the arena serving holds.
+- *Bounded by the step*: a step labels at most one ubatch of her newest rows, reading her quantized cache as serving
+  does. It is never priced or refused: the compute it grows is the engine's, like serving's, and the block layer
+  answers pressure by paging.
 - *Placed where her block maps* (`llama_adapter_lora_init_placed` SHADOW): beside the weights on a device that wraps
   host memory (Metal, the CPU), in host memory on one that cannot (CUDA, Vulkan), so her moments are her gene block on
   every device and learning holds no VRAM on the 5090 (host vs device step cosine 0.9999, M5; CUDA passed at

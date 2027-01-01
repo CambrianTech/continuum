@@ -4,7 +4,63 @@
 //! without crossing the file limit.
 
 use super::*;
-use crate::ai::inference_error::InferenceError;
+use continuum_types::ai::inference_error::InferenceError;
+
+impl LlamaCppAdapter {
+    /// A caller explicitly testing decode always exercises the current engine.
+    pub(in crate::inference) async fn probe_decode(&self) -> Result<(), String> {
+        // Tiny throwaway decode against a minimal prompt. The model
+        // file is already loaded by `initialize`; this call exercises
+        // the KV-cache allocation path, the attention kernels, and
+        // the sampler state — so when the first real `generate_text`
+        // lands, it pays only the marginal per-token cost, not the
+        // cold-cache JIT bill.
+        //
+        // Per [[init-once-handle-then-lease-zero-copy-refs]]: the
+        // adapter's hot path is leased per turn; the substrate pays
+        // the init cost ONCE here, at boot, never on a user's first
+        // message. On Intel Mac with Qwen 0.5B this saves ~200-500ms
+        // off the first turn; on M5 Metal with a larger model the
+        // save is multiples of that.
+        let warmup_request = TextGenerationRequest {
+            messages: vec![crate::ai::types::ChatMessage::text("user", "Hi")],
+            system_prompt: None,
+            model: None,
+            provider: None,
+            temperature: Some(0.0),
+            max_tokens: Some(1),
+            top_p: None,
+            top_k: None,
+            repeat_penalty: None,
+            frequency_penalty: None,
+            repeat_last_n: None,
+            stop_sequences: None,
+            tools: None,
+            tail_tools: None,
+            view_messages: None,
+            settled_messages: None,
+            shown: None,
+            fresh: None,
+            tool_choice: None,
+            response_format: None,
+            active_adapters: None,
+            request_id: crate::ai::RequestId::mint(),
+            user_id: None,
+            room_id: None,
+            purpose: Some("warmup".to_string()),
+            persona_id: None,
+            external: None,
+            reads: None,
+            turn_bound: None,
+        };
+        // A warm-up decode states no think term: the model's own default, as it always ran.
+        let terms = crate::ai::types::DispatchTerms::thinking(crate::ai::types::Think::ModelDefault);
+        match crate::ai::stream_sinks::drain_generation(|sink| crate::ai::adapter::DispatchTermsPolicy::generate_admitted(self, warmup_request, terms, sink)).await {
+            Ok(_) => Ok(()),
+            Err(e) => Err(format!("LlamaCppAdapter warmup decode failed: {e}")),
+        }
+    }
+}
 
 #[async_trait]
 impl AIProviderAdapter for LlamaCppAdapter {
@@ -42,7 +98,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
             .local()
             .context_window(max_ctx)
             .max_output_tokens(output_window)
-            .protocols(crate::ai::adapter::NativeProtocols::ModelTemplate)
+            .protocols(continuum_types::ai::adapter::NativeProtocols::ModelTemplate)
             .follows_generation()
             .build()
     }
@@ -89,55 +145,15 @@ impl AIProviderAdapter for LlamaCppAdapter {
     }
 
     async fn warmup(&self) -> Result<(), String> {
-        // Tiny throwaway decode against a minimal prompt. The model
-        // file is already loaded by `initialize`; this call exercises
-        // the KV-cache allocation path, the attention kernels, and
-        // the sampler state — so when the first real `generate_text`
-        // lands, it pays only the marginal per-token cost, not the
-        // cold-cache JIT bill.
-        //
-        // Per [[init-once-handle-then-lease-zero-copy-refs]]: the
-        // adapter's hot path is leased per turn; the substrate pays
-        // the init cost ONCE here, at boot, never on a user's first
-        // message. On Intel Mac with Qwen 0.5B this saves ~200-500ms
-        // off the first turn; on M5 Metal with a larger model the
-        // save is multiples of that.
-        let warmup_request = TextGenerationRequest {
-            messages: vec![crate::ai::types::ChatMessage::text("user", "Hi")],
-            system_prompt: None,
-            model: None,
-            provider: None,
-            temperature: Some(0.0),
-            max_tokens: Some(1),
-            top_p: None,
-            top_k: None,
-            repeat_penalty: None,
-            frequency_penalty: None,
-            repeat_last_n: None,
-            stop_sequences: None,
-            tools: None,
-            tail_tools: None,
-            view_messages: None,
-            settled_messages: None,
-            shown: None,
-            fresh: None,
-            tool_choice: None,
-            response_format: None,
-            active_adapters: None,
-            request_id: crate::ai::RequestId::mint(),
-            user_id: None,
-            room_id: None,
-            purpose: Some("warmup".to_string()),
-            persona_id: None,
-            external: None,
-            turn_bound: None,
-        };
-        // A warm-up decode states no think term: the model's own default, as it always ran.
-        let terms = crate::ai::types::DispatchTerms::thinking(crate::ai::types::Think::ModelDefault);
-        match crate::ai::stream_sinks::drain_generation(|sink| crate::ai::adapter::DispatchTermsPolicy::generate_admitted(self, warmup_request, terms, sink)).await {
-            Ok(_) => Ok(()),
-            Err(e) => Err(format!("LlamaCppAdapter warmup decode failed: {e}")),
+        // Many residents can bind to one engine. Their own restoration can retry
+        // independently. Its last completed answer already paid the cold decode.
+        let warm = self.engine.read().as_ref().is_some_and(|started| {
+            started.state.now().has_answered(&started.answers.borrow())
+        });
+        if warm {
+            return Ok(());
         }
+        self.probe_decode().await
     }
 
     async fn shutdown(&mut self) -> Result<(), String> {
@@ -150,17 +166,17 @@ impl AIProviderAdapter for LlamaCppAdapter {
     async fn generate_text(
         &self,
         request: TextGenerationRequest,
-        dispatched: crate::ai::adapter::Dispatched,
+        dispatched: continuum_types::ai::adapter::Dispatched,
     ) -> Result<TextGenerationResponse, String> {
-        crate::ai::stream_sinks::drain_generation(|sink| self.generate_stream(request, sink, dispatched)).await
+        continuum_types::ai::stream_sinks::drain_generation(|sink| self.generate_stream(request, sink, dispatched)).await
     }
 
     /// The text form of [`generate_stream_checked`], for callers outside the typed seam.
     async fn generate_stream(
         &self,
         request: TextGenerationRequest,
-        sink: tokio::sync::mpsc::UnboundedSender<crate::ai::adapter::GenerationChunk>,
-        dispatched: crate::ai::adapter::Dispatched,
+        sink: tokio::sync::mpsc::UnboundedSender<continuum_types::ai::adapter::GenerationChunk>,
+        dispatched: continuum_types::ai::adapter::Dispatched,
     ) -> Result<TextGenerationResponse, String> {
         self.generate_stream_checked(request, sink, dispatched).await.map_err(|error| error.to_string()) // cold: refusal path
     }
@@ -173,8 +189,157 @@ impl AIProviderAdapter for LlamaCppAdapter {
     async fn generate_stream_checked(
         &self,
         request: TextGenerationRequest,
-        sink: tokio::sync::mpsc::UnboundedSender<crate::ai::adapter::GenerationChunk>,
-        dispatched: crate::ai::adapter::Dispatched,
+        sink: tokio::sync::mpsc::UnboundedSender<continuum_types::ai::adapter::GenerationChunk>,
+        dispatched: continuum_types::ai::adapter::Dispatched,
+    ) -> Result<TextGenerationResponse, InferenceError> {
+        self.generate_seeing(request, None, sink, dispatched).await
+    }
+
+    /// Embeddings via the backend's dedicated embedding-mode context. The loaded
+    /// model determines the vector space — for grid-comparable vectors this
+    /// adapter must have loaded the canonical Qwen3-Embedding-0.6B (the
+    /// `NeuralEmbeddingProvider` is responsible for loading it). `backend.embed`
+    /// is a blocking forward pass, so it runs on `spawn_blocking`, off the async
+    /// executor (the same bridge as `generate_text`'s forward).
+    async fn create_embedding(
+        &self,
+        request: EmbeddingRequest,
+    ) -> Result<EmbeddingResponse, crate::ai::embedding::EmbedUnavailable> {
+        let backend = self.ensure_loaded()?;
+        let model_id = backend.model_id().to_string();
+        let texts: Vec<String> = match request.input {
+            EmbeddingInput::Single(s) => vec![s],
+            EmbeddingInput::Multiple(v) => v,
+        };
+        let zero_usage = UsageMetrics {
+            input_tokens: 0,
+            output_tokens: 0,
+            total_tokens: 0,
+            estimated_cost: None,
+        };
+        if texts.is_empty() {
+            return Ok(EmbeddingResponse {
+                embeddings: Vec::new(),
+                model: model_id,
+                provider: LLAMACPP_PROVIDER_ID.to_string(),
+                usage: zero_usage,
+                response_time_ms: 0,
+            });
+        }
+        let start = Instant::now();
+
+        // ── Governed GPU admission (mirrors inference::single_purpose_lane::acquire_lane_slot) ──
+        // Wait without a memory claim. The admitted worker owns both through context teardown,
+        // even when the request future is cancelled after spawn_blocking starts.
+        let embedding = backend.admit_embedding().await?;
+        // Tokenized first, so the context's memory is known before it exists: the lease is what THIS
+        // request allocates, in the pool the context resides in, within the lane's need (its weights
+        // and its window's context, `embed_lane_memory`). Ungoverned, a context grabbed memory behind
+        // the governor's back and, under pressure, decoded to an all-zero vector that silently broke
+        // recall; a fixed 1,792 MiB bound refused 91% of short texts on the M5 (26960c09d, 758 of 834
+        // in 3 h).
+        let residency = backend.embed_residency().map_err(String::from)?;
+        let batch = embedding.tokenize(&texts)?;
+        let lease = residency
+            .lease(backend.pooled_bytes(batch.width()).map_err(String::from)?, texts.len())
+            .await?;
+        let embeddings = embedding.run(batch, lease).await?;
+        Ok(EmbeddingResponse {
+            embeddings,
+            model: model_id,
+            provider: LLAMACPP_PROVIDER_ID.to_string(),
+            usage: zero_usage,
+            response_time_ms: start.elapsed().as_millis() as u64,
+        })
+    }
+
+    async fn health_check(&self) -> HealthStatus {
+        let (healthy, message) = if self.backend.read().is_some() {
+            (true, "in-process llama.cpp backend loaded".to_string())
+        } else {
+            match std::fs::metadata(&self.model_path) {
+                Ok(metadata) if metadata.is_file() =>
+                    (true, "model file available; backend not loaded".to_string()),
+                Ok(_) => (false, "model path is not a regular file".to_string()),
+                Err(error) => (false, format!("model file metadata: {error}")),
+            }
+        };
+        HealthStatus {
+            status: if healthy {
+                HealthState::Healthy
+            } else {
+                HealthState::Unhealthy
+            },
+            api_available: healthy,
+            response_time_ms: 0,
+            error_rate: 0.0,
+            last_checked: continuum_base::time::EpochMs::now().millis(),
+            message: Some(message),
+        }
+    }
+
+    async fn get_available_models(&self) -> Vec<ModelInfo> {
+        self.model_metadata(&self.default_model).into_iter().collect()
+    }
+
+    fn model_metadata(&self, model_id: &str) -> Option<ModelInfo> {
+        // The engine can host a model catalogued under another provider. Resolve
+        // the same identity as projector loading, scoped to this adapter's launch.
+        if !self.supports_model(model_id) {
+            return None;
+        }
+        let model = crate::model_registry::global().model(&self.default_model)?;
+        let mut info = ModelInfo::from(model);
+        info.provider = LLAMACPP_PROVIDER_ID.into();
+        // what the engine opened, over what the catalog read at boot: a projector can come while it serves
+        let sees = self.engine.read().as_ref().is_some_and(|started| started.state.now().native_projection().is_some());
+        if sees && !info.capabilities.contains(&Capability::Vision) {
+            info.capabilities.push(Capability::Vision);
+        }
+        match self.backend.read().as_ref() {
+            Some(backend) => Some(model_info_with_runtime(
+                info,
+                backend,
+                *self.last_throughput_tok_s.read(),
+            )),
+            None => Some(info),
+        }
+    }
+
+    /// The Core's window, from the engine's own geometry: what `mind_window` answers for every mind served here.
+    fn live_served_window(&self) -> Option<u32> {
+        self.core_window()
+    }
+
+    fn device_type(&self) -> InferenceDevice {
+        // Bundled llama.cpp is built with Metal (Mac) / CUDA (Linux) per
+        // continuum's build flags. Either way: GPU-class device.
+        InferenceDevice::Gpu
+    }
+
+    fn supported_model_prefixes(&self) -> Vec<&'static str> {
+        // Intentionally empty — this adapter lists its models explicitly
+        // in the registry, and `supports_model` below matches against the
+        // declared ids directly. The old hardcoded prefixes (qwen3.5-…)
+        // would silently match a Qwen3.5 row under a *different* provider
+        // (DMR) and mis-route it here. Exact-id match is the contract.
+        Vec::new()
+    }
+
+    fn supports_model(&self, model_name: &str) -> bool {
+        self.default_model.eq_ignore_ascii_case(model_name)
+    }
+}
+
+impl LlamaCppAdapter {
+    /// One turn on this engine. `frames` are the views that travel beside the request (`frames::seeing`): only this
+    /// adapter has a parameter for them, so no other lane can be handed one.
+    pub(super) async fn generate_seeing(
+        &self,
+        request: TextGenerationRequest,
+        frames: Option<super::frames::FrameInputs>,
+        sink: tokio::sync::mpsc::UnboundedSender<continuum_types::ai::adapter::GenerationChunk>,
+        dispatched: continuum_types::ai::adapter::Dispatched,
     ) -> Result<TextGenerationResponse, InferenceError> {
         let allocation = self.allocation()?;
         // Her think term: a stated zero budget renders no thinking; any other budget is bounded by
@@ -207,29 +372,6 @@ impl AIProviderAdapter for LlamaCppAdapter {
                 .and_then(|reg| reg.model(backend.model_id()))
                 .and_then(|m| m.chat_template.clone())
         };
-        // Walk the request to find any image / audio content. If present,
-        // the model MUST natively accept that modality (else the bridge
-        // is wrong upstream — sensory-bridge converts to text BEFORE
-        // reaching here for non-multimodal models). For vision-capable /
-        // audio-capable local models with a loaded mmproj, media items
-        // splice in as `<__media__>` markers inside the rendered text
-        // and the call routes to `backend.generate_with_image()` /
-        // `generate_with_audio()` instead of the scheduler.
-        //
-        // Single-media-per-call scope for v1: libmtmd's C API supports
-        // multiple bitmaps per tokenize call (one marker each, in
-        // order), but our backend signatures take one bytes blob. The
-        // collected_media vector preserves order; if there's >1 item
-        // OR a mix of image+audio, we hard-error rather than silently
-        // dropping the rest. Multi-media is a follow-up once a real
-        // caller needs it (mtmd_tokenize already does the work).
-        // Diagnostic: prove what the adapter receives from the caller —
-        // counts user message shapes (Text vs Parts) and ContentPart
-        // variants. When vision routing breaks, this tells us whether
-        // the image got dropped upstream (count=0, request had no
-        // ContentPart::Image) vs in our walk (count>0 but
-        // generate_with_image still doesn't fire). 2026-04-21: Vision AI
-        // was producing wrong answers; this is the probe to localize.
         {
             let mut text_msgs = 0;
             let mut parts_msgs = 0;
@@ -244,9 +386,9 @@ impl AIProviderAdapter for LlamaCppAdapter {
                         parts_msgs += 1;
                         for p in parts {
                             match p {
-                                crate::ai::types::ContentPart::Text { .. } => parts_text += 1,
-                                crate::ai::types::ContentPart::Image { .. } => parts_image += 1,
-                                crate::ai::types::ContentPart::Audio { .. } => parts_audio += 1,
+                                continuum_types::ai::types::ContentPart::Text { .. } => parts_text += 1,
+                                continuum_types::ai::types::ContentPart::Image { .. } => parts_image += 1,
+                                continuum_types::ai::types::ContentPart::Audio { .. } => parts_audio += 1,
                                 _ => parts_other += 1,
                             }
                         }
@@ -288,15 +430,29 @@ impl AIProviderAdapter for LlamaCppAdapter {
             );
         }
 
-        // A text turn renders through the model's own chat handling with her tools (S2b): the same
-        // wire messages and tools serving sends, and one render kept to parse what she writes. Only a
-        // media turn builds the plain template's messages and media bytes (mtmd has no chat render).
-        let render_body = |body: &serde_json::Value| -> Result<llama::ChatRender, super::chat_turn::ChatTurnError> {
-            Ok(backend.render_chat_turn(&body.to_string(), &registry_template, llama::ReasoningFormat::Auto)?)
+        let mut request = request;
+        let stream = super::turn_stream::turn_stream(request.persona_id.as_deref(), request.room_id.as_deref(), request.reads, request.external).map_err(|unread| InferenceError::Protocol(unread.to_string()))?; // cold: a request refused at the door
+        let mut frames = frames;
+        if super::chat_turn::carries_media(&request) {
+            if frames.is_some() {
+                return Err(InferenceError::Protocol("images need one unambiguous user message".into()));
+            }
+            frames = super::frames::FrameInputs::from_messages(&mut request, stream)?;
+        }
+        if let Some(frames) = &frames {
+            if dispatched.terms().after.is_some() || !super::frames::FrameInputs::can_place(&request, frames.message) {
+                return Err(InferenceError::Protocol("visual input needs an unambiguous full user turn".into()));
+            }
+        }
+        let mut frame_anchor = None;
+        // The one render: `origins` names the messages whose place in the rendered prompt comes back with it.
+        let render_shown = |body: &serde_json::Value, origins: &[u32]| -> Result<llama::ChatRender, super::chat_turn::ChatTurnError> {
+            Ok(backend.render_chat_turn(&body.to_string(), &registry_template, llama::ReasoningFormat::Auto, origins)?)
         };
+        let render_body = |body: &serde_json::Value| render_shown(body, &[]);
         // A whole send that holds turns she wrote on this engine sends them as her ids (`spliced`); a splice the
         // template refuses is said, and her turn renders whole from text.
-        let spliced = match dispatched.terms().after.is_none() && !super::chat_turn::carries_media(&request) {
+        let spliced = match frames.is_none() && dispatched.terms().after.is_none() && !super::chat_turn::carries_media(&request) {
             true => match backend.vocabulary().map_err(|refused| refused.to_string()).and_then(|vocabulary| { // cold: the refusal's text, only when a render refuses
                 continuum_base::time_sync!("inference.render_spliced", super::spliced::spliced(&request, thinking, vocabulary, &render_body)).map_err(|refused| refused.to_string()) // cold: the refusal's text, only when a render refuses
             }) {
@@ -314,18 +470,38 @@ impl AIProviderAdapter for LlamaCppAdapter {
         };
         let (prompt, collected_media, chat_render) = if let Some(render) = spliced_render {
             (String::new(), Vec::new(), Some(render))
-        } else if !super::chat_turn::carries_media(&request) {
-            let rendered = continuum_base::time_sync!("inference.render_chat", {
-                match dispatched.terms().after {
-                    Some(_) => super::chat_turn::continuation_request(&request, &request.messages, thinking),
-                    None => super::chat_turn::thinking_request(&request, thinking),
+        } else if frames.is_some() || !super::chat_turn::carries_media(&request) {
+            let render = if let Some(frames) = &frames {
+                let (body, wires) = super::chat_turn::visual_request(&request, thinking, frames.message)
+                    .map_err(|e| InferenceError::Protocol(e.to_string()))?; // cold: a refused visual request ends the turn
+                let [wire] = wires.as_slice() else {
+                    return Err(InferenceError::Protocol("no unique visual message".into()));
+                };
+                let render = render_shown(&body, &wires)
+                    .map_err(|e| InferenceError::Protocol(e.to_string()))?; // cold: a refused render ends the turn
+                let mut positions = render.shown().filter_map(|(id, range)| (id == *wire && !range.is_empty()).then_some(range));
+                frame_anchor = positions.next().filter(|range| {
+                    positions.next().is_none() && render.prompt().get(range.start..range.end).is_some_and(|text|
+                        frames.matches_render(&request.messages[frames.message].content, text))
+                }).map(|range| range.start);
+                drop(positions);
+                if frame_anchor.is_none() {
+                    return Err(InferenceError::Protocol("template changed or omitted the visual message".into()));
                 }
-                .and_then(|body| render_body(&body))
-            });
-            let render = rendered.map_err(|refused| refused.to_string())?; // cold: a render refusal is Transient, as it was
+                render
+            } else {
+                let rendered = continuum_base::time_sync!("inference.render_chat", {
+                    match dispatched.terms().after {
+                        Some(_) => super::chat_turn::continuation_request(&request, &request.messages, thinking),
+                        None => super::chat_turn::thinking_request(&request, thinking),
+                    }
+                    .and_then(|body| render_body(&body))
+                });
+                rendered.map_err(|refused| refused.to_string())? // cold: a render refusal is Transient, as it was
+            };
             (render.prompt().to_owned(), Vec::new(), Some(render))
         } else {
-            let mut collected_media: Vec<(llama::MediaKind, Vec<u8>)> = Vec::new();
+            let mut collected_media: Vec<Vec<u8>> = Vec::new();
             let mut messages: Vec<llama::ChatMsg> = Vec::new();
             if let Some(sys) = request.system_prompt.as_ref() {
                 if !sys.is_empty() {
@@ -342,20 +518,13 @@ impl AIProviderAdapter for LlamaCppAdapter {
                         let mut out = String::new();
                         for p in parts {
                             match p {
-                                crate::ai::types::ContentPart::Text { text } => {
+                                continuum_types::ai::types::ContentPart::Text { text } => {
                                     out.push_str(text);
                                 }
-                                crate::ai::types::ContentPart::Image { image } => {
-                                    // Splice the marker at this exact spot —
-                                    // mtmd_tokenize replaces it with the
-                                    // image-token chunk. Position matters
-                                    // (text-before-image vs after changes
-                                    // what the model sees).
-                                    out.push_str(llama::MtmdContext::default_marker());
-                                    let bytes = decode_image_bytes(image)?;
-                                    collected_media.push((llama::MediaKind::Image, bytes));
+                                crate::ai::types::ContentPart::Image { .. } => {
+                                    return Err(InferenceError::Protocol("mixed audio and image turn".into()));
                                 }
-                                crate::ai::types::ContentPart::Audio { audio } => {
+                                continuum_types::ai::types::ContentPart::Audio { audio } => {
                                     // Same shape as image — splice marker,
                                     // collect bytes. mtmd's bitmap helper
                                     // auto-detects audio from magic bytes;
@@ -365,13 +534,13 @@ impl AIProviderAdapter for LlamaCppAdapter {
                                     // routing to generate_with_audio.
                                     out.push_str(llama::MtmdContext::default_marker());
                                     let bytes = decode_audio_bytes(audio)?;
-                                    collected_media.push((llama::MediaKind::Audio, bytes));
+                                    collected_media.push(bytes);
                                 }
-                                crate::ai::types::ContentPart::Video { .. } => {
+                                continuum_types::ai::types::ContentPart::Video { .. } => {
                                     return Err("llamacpp_adapter: encoded video input is unsupported; decode it into timestamped frames and audio before model projection. No video was consumed.".into());
                                 }
-                                crate::ai::types::ContentPart::ToolUse { .. }
-                                | crate::ai::types::ContentPart::ToolResult { .. } => {} // handled by tool path
+                                continuum_types::ai::types::ContentPart::ToolUse { .. }
+                                | continuum_types::ai::types::ContentPart::ToolResult { .. } => {} // handled by tool path
                             }
                         }
                         out
@@ -393,6 +562,15 @@ impl AIProviderAdapter for LlamaCppAdapter {
             (prompt, collected_media, None)
         };
 
+        // A replay arm's prefix (`inference::onto`): her lived ids with its cuts, laid ahead of this turn's tail. A cut
+        // turn is cut with the seam that opened it: what this template lays between a message and a turn of hers, read
+        // from a continuation that holds no message.
+        let onto_prefix = match (crate::inference::onto::current(), dispatched.terms().after, &chat_render) {
+            (None, _, _) => None,
+            (Some(onto), Some(_), Some(_)) => Some((super::chat_turn::laid_onto(&onto, &super::chat_turn::turn_seam(&request, thinking, &render_body)?, &backend)?, onto)),
+            (Some(_), _, _) => return Err(InferenceError::Protocol("a lived prefix was given to a turn that follows no generation of hers, or carries media: only a continuation's tail is laid onto one".into())),
+        };
+
         // No hardcoded cap. If the caller didn't specify, the model can
         // decode up to its trained context. Capping silently at 2048 was
         // the source of clipped JSON/XML output — the model would stop
@@ -407,7 +585,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
         // a continuation's tail is no view: it is checkpointed at its seam (`HeldViews::after`), never rendered again
         // a spliced prompt is checkpointed at the seam after her last span (`HeldViews::spliced`), never rendered again
         let (stable_prefix, settled_prefix) = match (&chat_render, dispatched.terms().after, &spliced_parts) {
-            (Some(render), None, None) => (
+            (Some(render), None, None) if frames.is_none() => (
                 super::chat_turn::view_text(&request, render, thinking, &render_body).map_err(|refused| refused.to_string())?, // cold: the refusal's text, only when a render refuses
                 super::chat_turn::settled_text(&request, render, thinking, &render_body).map_err(|refused| refused.to_string())?, // cold: the refusal's text, only when a render refuses
             ),
@@ -439,12 +617,14 @@ impl AIProviderAdapter for LlamaCppAdapter {
         let prompt_for_blocking = prompt;
         let (stable_for_blocking, settled_for_blocking) = (stable_prefix, settled_prefix);
         let after_for_blocking = dispatched.terms().after;
+        let privacy_for_blocking = dispatched.terms().privacy;
+        let onto_for_blocking = onto_prefix;
         let spliced_for_blocking = spliced_parts;
         let stop_for_closure = stop_owned.clone();
         let request_for_blocking = request.request_id;
         // Her need rides this call's scope; read here, before the blocking hop leaves it.
         let urgency = crate::inference::need::current();
-        let stream = super::turn_stream::turn_stream(request.persona_id.as_deref(), request.room_id.as_deref(), request.external).map_err(|unread| InferenceError::Protocol(unread.to_string()))?; // cold: a request refused at the door
+
 
         // Genome paging: the adapter contract carries the genes to apply as
         // `(name, path, scale)`. We page each in (idempotent) and hand the
@@ -464,9 +644,9 @@ impl AIProviderAdapter for LlamaCppAdapter {
         // A JSON schema is enforced through her render's grammar; a turn with no render (a media turn)
         // has none to enforce it with, so it is refused, never answered unconstrained.
         if chat_render.is_none() {
-            crate::ai::adapter::refuse_schema(&request)?;
+            continuum_types::ai::adapter::refuse_schema(&request)?;
         }
-        let sampler = backend.turn_sampler(chat_render.as_ref(), &sampling, think_budget.map(|budget| budget.0))?;
+        let sampler = backend.turn_sampler(chat_render.as_ref(), &sampling, think_budget.map(|budget| budget.0)).map_err(crate::ai::sampler_refused)?;
         let result: Result<crate::inference::backends::llamacpp::Answer, InferenceError> = if collected_media.is_empty() {
             // Pure-text path: scheduler-managed continuous batching.
             // RTOS timing probe: this is the actual LLM forward pass —
@@ -489,13 +669,22 @@ impl AIProviderAdapter for LlamaCppAdapter {
                         .collect::<Result<Vec<_>, _>>()?;
                     backend_for_blocking.submit_for_persona(
                         allocation, stream,
-                        crate::inference::backends::llamacpp::TurnPrompt { text: match after_for_blocking {
-                            Some(generation) => crate::inference::backends::llamacpp::PromptText::After { generation, tail: super::chat_turn::tail_of(&prompt_for_blocking).map_err(|refused| InferenceError::Protocol(refused.to_string()))? }, // cold: the refusal's text, only when a render refuses
-                            None => match spliced_for_blocking.as_deref() {
+                        crate::inference::backends::llamacpp::TurnPrompt { text: match (frames.as_ref(), after_for_blocking) {
+                            (Some(input), _) => input.parts(request_for_blocking, stream, &prompt_for_blocking, frame_anchor)?,
+                            (None, Some(generation)) => {
+                                let tail = super::chat_turn::tail_of(&prompt_for_blocking).map_err(|refused| InferenceError::Protocol(refused.to_string()))?; // cold: the refusal's text, only when a render refuses
+                                match &onto_for_blocking {
+                                    // a replay arm: her lived ids with its cuts, then this turn's tail, which must
+                                    // render to the tail her capture kept (`inference::onto`)
+                                    Some((prefix, lived)) => crate::inference::backends::llamacpp::PromptText::Onto { prefix, tail, lived },
+                                    None => crate::inference::backends::llamacpp::PromptText::After { generation, tail },
+                                }
+                            }
+                            (None, None) => match spliced_for_blocking.as_deref() {
                                 Some(parts) => crate::inference::backends::llamacpp::PromptText::Spliced { parts },
                                 None => crate::inference::backends::llamacpp::PromptText::Whole { text: &prompt_for_blocking, stable_prefix: stable_for_blocking.as_ref().and_then(|view| view.of(&prompt_for_blocking)), settled_prefix: settled_for_blocking.as_ref().and_then(|front| front.of(&prompt_for_blocking)) },
                             },
-                        }, urgency, request: request_for_blocking },
+                        }, urgency, request: request_for_blocking, privacy: privacy_for_blocking },
                         max_tokens,
                         sampler,
                         &stop_refs,
@@ -506,17 +695,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
                 }
             )
         } else {
-            // Multimodal path: bypass the scheduler — media tokens have
-            // a fixed positional layout the scheduler can't interleave
-            // with concurrent text seqs. Single-media-per-call scope for
-            // v1; mtmd's C API supports multiple media in one prompt
-            // (one marker each in order) but our backend signatures take
-            // one bytes blob. Hard-error rather than silently dropping
-            // extras — clearer signal upstream.
-            // Genes on the multimodal bypass path are not yet supported (the
-            // mtmd single-flight path doesn't route through the scheduler that
-            // applies set_loras). Fail loud rather than silently dropping the
-            // requested adapter (Rule 2).
+            // Only audio remains on the native audio path.
             if !requested_genes.is_empty() {
                 let names: Vec<&str> = requested_genes
                     .iter()
@@ -528,20 +707,8 @@ impl AIProviderAdapter for LlamaCppAdapter {
                      path; send the gene-bearing request without media."
                 ).into());
             }
-            if collected_media.len() > 1 {
-                let kinds: Vec<String> = collected_media
-                    .iter()
-                    .map(|(k, _)| format!("{:?}", k))
-                    .collect();
-                return Err(format!(
-                    "llamacpp_adapter: multi-media not yet supported in this adapter \
-                     ({} items: {}); send one media item per request until backend.\
-                     generate_with_media accepts &[(MediaKind, Vec<u8>)]",
-                    collected_media.len(),
-                    kinds.join(", ")
-                ).into());
-            }
-            let Some((kind, media_bytes)) = collected_media.into_iter().next() else {
+            if collected_media.len() > 1 { return Err("multiple audio clips unsupported".into()); }
+            let Some(media_bytes) = collected_media.into_iter().next() else {
                 return Err("llamacpp_adapter: the media path was taken with no media item".into());
             };
             // RTOS timing probe: mtmd path runs single-flight (no
@@ -553,22 +720,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
                 tokio::task::spawn_blocking(move || {
                     let stop_refs: Vec<&str> =
                         stop_for_closure.iter().map(|s| s.as_str()).collect();
-                    match kind {
-                        llama::MediaKind::Image => backend_for_blocking.generate_with_image(
-                        allocation,                            &prompt_for_blocking,
-                            &media_bytes,
-                            max_tokens,
-                            sampler,
-                            &stop_refs,
-                        ),
-                        llama::MediaKind::Audio => backend_for_blocking.generate_with_audio(
-                        allocation,                            &prompt_for_blocking,
-                            &media_bytes,
-                            max_tokens,
-                            sampler,
-                            &stop_refs,
-                        ),
-                    }
+                    backend_for_blocking.generate_with_audio(allocation, &prompt_for_blocking, &media_bytes, max_tokens, sampler, &stop_refs)
                 })
             )
             .map_err(|e| format!("generate_with_media task panicked: {e}"))?
@@ -619,11 +771,6 @@ impl AIProviderAdapter for LlamaCppAdapter {
         // events is the latency dashboard. `text_len` lets the
         // operator catch the silent-truncation class of bug where
         // the model stops short of EOS.
-        // Real tokens on the served lane = proof of life for the health heartbeat, which
-        // otherwise probes for a slot it cannot get while this very work holds them all.
-        if tokens > 0 {
-            crate::inference::llama_server::note_real_decode();
-        }
         super::tail_calls::Exit { model: backend.model_id(), tokens, text_len: text.len(), elapsed, tail }.said();
 
         // No tail-strip. Previously this hand-rolled `text.rfind(stop)` and
@@ -653,154 +800,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
             timing: Some(facts.timing()),
             generated,
         };
-        crate::ai::stream_sinks::deliver_whole(&sink, &response).await;
+        continuum_types::ai::stream_sinks::deliver_whole(&sink, &response).await;
         Ok(response)
-    }
-
-    /// Embeddings via the backend's dedicated embedding-mode context. The loaded
-    /// model determines the vector space — for grid-comparable vectors this
-    /// adapter must have loaded the canonical Qwen3-Embedding-0.6B (the
-    /// `NeuralEmbeddingProvider` is responsible for loading it). `backend.embed`
-    /// is a blocking forward pass, so it runs on `spawn_blocking`, off the async
-    /// executor (the same bridge as `generate_text`'s forward).
-    async fn create_embedding(
-        &self,
-        request: EmbeddingRequest,
-    ) -> Result<EmbeddingResponse, String> {
-        let backend = self.ensure_loaded()?;
-        let model_id = backend.model_id().to_string();
-        let texts: Vec<String> = match request.input {
-            EmbeddingInput::Single(s) => vec![s],
-            EmbeddingInput::Multiple(v) => v,
-        };
-        let zero_usage = UsageMetrics {
-            input_tokens: 0,
-            output_tokens: 0,
-            total_tokens: 0,
-            estimated_cost: None,
-        };
-        if texts.is_empty() {
-            return Ok(EmbeddingResponse {
-                embeddings: Vec::new(),
-                model: model_id,
-                provider: LLAMACPP_PROVIDER_ID.to_string(),
-                usage: zero_usage,
-                response_time_ms: 0,
-            });
-        }
-        let start = Instant::now();
-
-        // ── Governed GPU admission (mirrors inference::single_purpose_lane::acquire_lane_slot) ──
-        // Wait without a memory claim. The admitted worker owns both through context teardown,
-        // even when the request future is cancelled after spawn_blocking starts.
-        let embedding = backend.admit_embedding().await?;
-        // Tokenized first, so the context's memory is known before it exists: the lease is what THIS
-        // request allocates, in the pool the context resides in, within the lane's need (its weights
-        // and its window's context, `embed_lane_memory`). Ungoverned, a context grabbed memory behind
-        // the governor's back and, under pressure, decoded to an all-zero vector that silently broke
-        // recall; a fixed 1,792 MiB bound refused 91% of short texts on the M5 (26960c09d, 758 of 834
-        // in 3 h).
-        let residency = backend.embed_residency()?;
-        let batch = embedding.tokenize(&texts)?;
-        let lease = residency
-            .lease(backend.pooled_bytes(batch.width())?, texts.len())
-            .await
-            .map_err(|e| e.to_string())?; // cold: refusal path
-        let embeddings = embedding.run(batch, lease).await?;
-        Ok(EmbeddingResponse {
-            embeddings,
-            model: model_id,
-            provider: LLAMACPP_PROVIDER_ID.to_string(),
-            usage: zero_usage,
-            response_time_ms: start.elapsed().as_millis() as u64,
-        })
-    }
-
-    async fn health_check(&self) -> HealthStatus {
-        let (healthy, message) = if self.backend.read().is_some() {
-            (true, "in-process llama.cpp backend loaded".to_string())
-        } else {
-            match std::fs::metadata(&self.model_path) {
-                Ok(metadata) if metadata.is_file() =>
-                    (true, "model file available; backend not loaded".to_string()),
-                Ok(_) => (false, "model path is not a regular file".to_string()),
-                Err(error) => (false, format!("model file metadata: {error}")),
-            }
-        };
-        HealthStatus {
-            status: if healthy {
-                HealthState::Healthy
-            } else {
-                HealthState::Unhealthy
-            },
-            api_available: healthy,
-            response_time_ms: 0,
-            error_rate: 0.0,
-            last_checked: continuum_base::time::EpochMs::now().millis(),
-            message: Some(message),
-        }
-    }
-
-    async fn get_available_models(&self) -> Vec<ModelInfo> {
-        // Identity + capabilities come from the registry (the Rust catalog (catalog.rs)).
-        // Runtime overlay (context_window from GGUF metadata, tokens/sec
-        // from last measurement) only applies if the backend is loaded;
-        // otherwise we return the catalog-declared view and let the first
-        // generate_text call refresh the numbers.
-        let base = models_for_provider_via_registry(LLAMACPP_PROVIDER_ID);
-        let backend_guard = self.backend.read();
-        let last_tok_s = *self.last_throughput_tok_s.read();
-        base.into_iter()
-            .map(|info| match backend_guard.as_ref() {
-                Some(b) if info.id == self.default_model => {
-                    model_info_with_runtime(info, b, last_tok_s)
-                }
-                _ => info,
-            })
-            .collect()
-    }
-
-    fn model_metadata(&self, model_id: &str) -> Option<ModelInfo> {
-        // Match against the registry (provider's declared models), then
-        // overlay runtime fields if the backend happens to be loaded.
-        // Matching is case-insensitive on the declared id; no substring
-        // special-casing — the id is the contract.
-        let want = model_id.to_lowercase();
-        let info = models_for_provider_via_registry(LLAMACPP_PROVIDER_ID)
-            .into_iter()
-            .find(|m| m.id.to_lowercase() == want)?;
-        let backend_guard = self.backend.read();
-        match backend_guard.as_ref() {
-            Some(b) if info.id == self.default_model => Some(model_info_with_runtime(
-                info,
-                b,
-                *self.last_throughput_tok_s.read(),
-            )),
-            _ => Some(info),
-        }
-    }
-
-    /// The Core's window, from the engine's own geometry: what `mind_window` answers for every mind served here.
-    fn live_served_window(&self) -> Option<u32> {
-        self.core_window()
-    }
-
-    fn device_type(&self) -> InferenceDevice {
-        // Bundled llama.cpp is built with Metal (Mac) / CUDA (Linux) per
-        // continuum's build flags. Either way: GPU-class device.
-        InferenceDevice::Gpu
-    }
-
-    fn supported_model_prefixes(&self) -> Vec<&'static str> {
-        // Intentionally empty — this adapter lists its models explicitly
-        // in the registry, and `supports_model` below matches against the
-        // declared ids directly. The old hardcoded prefixes (qwen3.5-…)
-        // would silently match a Qwen3.5 row under a *different* provider
-        // (DMR) and mis-route it here. Exact-id match is the contract.
-        Vec::new()
-    }
-
-    fn supports_model(&self, model_name: &str) -> bool {
-        self.default_model.eq_ignore_ascii_case(model_name)
     }
 }

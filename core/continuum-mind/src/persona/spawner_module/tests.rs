@@ -83,7 +83,7 @@
             exclusive: true,
         };
         let operator = OperatorRoster { hold: Some(hold), resting: Vec::new(), dormant: Default::default() };
-        let intents = draw_intents(&mut provider, &plan, &operator, 0).await.expect("draw");
+        let intents = draw_intents(&mut provider, &plan, &operator, SeatState { already_hosted: 0, backed_off: &[] }).await.expect("draw");
         let names: Vec<&str> = intents.iter().map(|i| i.agent_name.as_str()).collect();
         assert_eq!(names, vec!["Alpha", "Delta", "Foxtrot"]);
     }
@@ -295,7 +295,7 @@
             &mut provider,
             "mac_intel_metal_discrete",
             &registry,
-            0,
+            SeatState { already_hosted: 0, backed_off: &[] },
         )
         .await
         .expect_err("must error when provider exhausts");
@@ -402,17 +402,17 @@
         }
         let mut provider = Yield(["Alpha", "Bravo"].into_iter().collect());
         let plan: Vec<DesiredRole> = (0..5).map(|_| DesiredRole { role: RoleId::Helper, model_id: "m".to_string(), lanes: 1, served_context_window: 4096 }).collect();
-        let intents = draw_intents(&mut provider, &plan, &OperatorRoster::default(), 0).await.expect("a shortfall is not an error");
+        let intents = draw_intents(&mut provider, &plan, &OperatorRoster::default(), SeatState { already_hosted: 0, backed_off: &[] }).await.expect("a shortfall is not an error");
         let names: Vec<&str> = intents.iter().map(|i| i.agent_name.as_str()).collect();
         assert_eq!(names, vec!["Alpha", "Bravo"], "two identities seat two of five planned seats");
         let mut empty = Yield(std::collections::VecDeque::new());
-        assert!(draw_intents(&mut empty, &plan, &OperatorRoster::default(), 0).await.is_err(), "NO identity at all is still the honest failure");
+        assert!(draw_intents(&mut empty, &plan, &OperatorRoster::default(), SeatState { already_hosted: 0, backed_off: &[] }).await.is_err(), "NO identity at all is still the honest failure");
         // IntelMac 2026-09-21 13:00:49Z: the SAME empty provider on a TOP-UP pass — six
         // residents live, the plan wants two more — is a partial roster of zero, never a
         // boot failure the host would answer by draining the six.
         let mut empty = Yield(std::collections::VecDeque::new());
         let top_up: Vec<DesiredRole> = plan[..2].to_vec();
-        let drawn = draw_intents(&mut empty, &top_up, &OperatorRoster::default(), 6).await.expect("a top-up that draws nothing is a partial roster");
+        let drawn = draw_intents(&mut empty, &top_up, &OperatorRoster::default(), SeatState { already_hosted: 6, backed_off: &[] }).await.expect("a top-up that draws nothing is a partial roster");
         assert!(drawn.is_empty(), "nothing to seat, nothing failed");
     }
 
@@ -449,7 +449,7 @@
         let operator = OperatorRoster { hold: None, resting: Vec::new(), dormant: crate::persona::dormancy::DormantSet::Known(vec![dormant("Bravo")]) };
         let mut provider = Yield(["Alpha", "Bravo", "Charlie"].into_iter().collect());
         let plan: Vec<DesiredRole> = (0..3).map(|_| DesiredRole { role: RoleId::Helper, model_id: "m".to_string(), lanes: 1, served_context_window: 4096 }).collect();
-        let drawn = draw_intents(&mut provider, &plan, &operator, 0).await.expect("a partial roster"); // test: a failure here is the assertion failing loudly
+        let drawn = draw_intents(&mut provider, &plan, &operator, SeatState { already_hosted: 0, backed_off: &[] }).await.expect("a partial roster"); // test: a failure here is the assertion failing loudly
         let names: Vec<&str> = drawn.iter().map(|i| i.agent_name.as_str()).collect();
         assert_eq!(names, vec!["Alpha", "Charlie"], "the dormant home is skipped, the awake ones seat");
 
@@ -501,7 +501,7 @@
                 .collect(),
         );
         let plan: Vec<DesiredRole> = (0..3).map(|_| DesiredRole { role: RoleId::Helper, model_id: "m".to_string(), lanes: 1, served_context_window: 4096 }).collect();
-        let drawn = draw_intents(&mut provider, &plan, &operator, 0).await.expect("a partial roster"); // test: a failure here is the assertion failing loudly
+        let drawn = draw_intents(&mut provider, &plan, &operator, SeatState { already_hosted: 0, backed_off: &[] }).await.expect("a partial roster"); // test: a failure here is the assertion failing loudly
         let names: Vec<&str> = drawn.iter().map(|i| i.agent_name.as_str()).collect();
         assert_eq!(names, vec!["Newborn"], "no home from disk while the ledger is unavailable; a birth still seats");
     }
@@ -535,3 +535,42 @@
         assert_eq!(bounded_by_warm_slots(0, Some(2), floor), 0, "an empty population stays empty (the one-roster rule)");
     }
 
+
+    // what this catches (card 55b808b7): a failed start's seat being re-drawn WHILE its
+    // backoff is still running — the 2026-09-12 storm shape (34 attempts/min) by another
+    // route. Inside the backoff the name is skipped and the seat goes to the next identity;
+    // at or past expiry ("due means drawable") she is drawn again — the reconciler's wake
+    // fires the pass that does it. `until_ms` is compared against the real clock, so the
+    // test uses u64::MAX (inside) and 0 (expired): no clock mocking needed.
+    #[tokio::test]
+    async fn a_backed_off_seat_is_skipped_until_its_deadline_lands() {
+        struct Yield(std::collections::VecDeque<&'static str>);
+        #[async_trait::async_trait]
+        impl crate::persona::identity_provider::PersonaIdentityProvider for Yield {
+            fn name(&self) -> &'static str {
+                "yield"
+            }
+            async fn next_persona(
+                &mut self,
+            ) -> Result<Option<PersonaIdentityIntent>, crate::persona::identity_provider::PersonaIdentityError> {
+                Ok(self.0.pop_front().map(|n| PersonaIdentityIntent {
+                    persona_id: uuid::Uuid::new_v4(),
+                    agent_name: n.to_string(),
+                    source: crate::persona::identity_provider::PersonaIdentitySource::ResumedFromDisk,
+                }))
+            }
+        }
+        let plan: Vec<DesiredRole> = (0..2).map(|_| DesiredRole { role: RoleId::Helper, model_id: "m".to_string(), lanes: 1, served_context_window: 4096 }).collect();
+        // Alpha is inside her backoff: the draw skips her and seats Bravo for that slot.
+        let mut provider = Yield(["Alpha", "Bravo"].into_iter().collect());
+        let backed_off = vec![("Alpha".to_string(), u64::MAX)];
+        let drawn = draw_intents(&mut provider, &plan, &OperatorRoster::default(), SeatState { already_hosted: 0, backed_off: &backed_off }).await.expect("a skip is not an error");
+        let names: Vec<&str> = drawn.iter().map(|i| i.agent_name.as_str()).collect();
+        assert_eq!(names, vec!["Bravo"], "the backed-off name is not drawn; the seat goes on");
+        // Past expiry she is drawable again — the wake's pass seats her.
+        let mut provider = Yield(["Alpha", "Bravo"].into_iter().collect());
+        let expired = vec![("Alpha".to_string(), 0)];
+        let drawn = draw_intents(&mut provider, &plan, &OperatorRoster::default(), SeatState { already_hosted: 0, backed_off: &expired }).await.expect("draw");
+        let names: Vec<&str> = drawn.iter().map(|i| i.agent_name.as_str()).collect();
+        assert_eq!(names, vec!["Alpha", "Bravo"], "due means drawable — she comes back in yield order");
+    }

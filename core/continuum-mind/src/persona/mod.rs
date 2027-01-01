@@ -51,6 +51,7 @@ pub mod domain_classifier;
 pub mod durable_history;
 pub mod evaluator;
 pub mod host;
+pub(crate) mod slot_backoff;
 pub mod hw_tier_descriptor;
 pub mod identity_provider;
 pub mod inbox;

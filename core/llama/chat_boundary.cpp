@@ -3,6 +3,7 @@
 // prompt tokenized ahead of her ids) and the sampling the template asks for; nothing of it is re-derived here. What
 // it makes is read through accessors (views into the session, never serialized), and what she wrote reaches its
 // parser as her ids. Exceptions terminate on this side of the Rust FFI boundary.
+#include "chat-origin.h"
 #include "chat.h"
 #include "common.h"
 #include "sampling.h"
@@ -49,12 +50,14 @@ static continuum_chat_view view_of(const std::string &text) noexcept {
 }
 
 // One rendered request: what the sampler and the caller need once, and the parser every update uses.
+struct continuum_chat_range { size_t begin, end; uint32_t message; };
 struct continuum_chat_render {
     common_chat_session session;
     // Null only for the content-only render a boundary test builds, which has no markers to match.
     const llama_vocab *vocab;
     // The session's prompt as one text, made once: the prompt the engine decodes from.
     std::string prompt;
+    std::vector<continuum_chat_range> shown;
 };
 
 // What her render's parser read from her: content, reasoning and her calls (each call's arguments the JSON text the
@@ -107,12 +110,16 @@ extern "C" void continuum_chat_free(continuum_chat *chat) noexcept {
 // Render an OpenAI-shaped request: {"messages":[...], "tools":[...], "tool_choice":"auto",
 // "json_schema":{...}|null, "grammar":"", "enable_thinking":bool, "add_generation_prompt":bool,
 // "parallel_tool_calls":bool}, under `reasoning` (see reasoning_format).
-extern "C" int continuum_chat_render_new(const continuum_chat *chat, const char *request, int reasoning,
+extern "C" int continuum_chat_render_messages(const continuum_chat *chat, const char *request, int reasoning, const uint32_t *shown, size_t count,
         continuum_chat_reply *reply) noexcept {
     return guarded([&] {
         const auto in = common_json::parse(request);
         common_chat_templates_inputs inputs;
         inputs.messages = common_chat_msgs_parse_oaicompat(in.at("messages"));
+        if (count && (!shown || count > inputs.messages.size() || inputs.messages.size() != in.at("messages").size())) {
+            throw std::invalid_argument("invalid shown descriptor");
+        }
+        for (size_t i=0; i<count; ++i) inputs.occurrences.push_back({shown[i]});
         if (in.contains("tools") && !in.at("tools").is_null()) {
             inputs.tools = common_chat_tools_parse_oaicompat(in.at("tools"));
         }
@@ -134,7 +141,20 @@ extern "C" int continuum_chat_render_new(const continuum_chat *chat, const char 
 
         auto session = common_chat_session(chat->templates.get(), chat->vocab, inputs);
         std::string prompt = session.prompt().str();
-        reply->out = new continuum_chat_render{std::move(session), chat->vocab, std::move(prompt)};
+        std::vector<continuum_chat_range> spans;
+        if (count) {
+            size_t at = 0;
+            for (const auto &part : session.prompt().parts) {
+                const size_t end = at + part.text.size();
+                const auto index = chat_origin::decode(part.mark);
+                if (end > at && !part.is_media() && index < inputs.messages.size() &&
+                    std::binary_search(shown,shown+count,index) && part.text == inputs.messages[index].content) {
+                    spans.push_back({at, end, index});
+                }
+                at = end;
+            }
+        }
+        reply->out = new continuum_chat_render{std::move(session), chat->vocab, std::move(prompt), std::move(spans)};
     }, reply);
 }
 
@@ -246,7 +266,7 @@ extern "C" void continuum_chat_message_free(continuum_chat_message *message) noe
 // parser is pure content: reasoning is a template's, so it takes no reasoning format).
 extern "C" int continuum_chat_render_content_only(continuum_chat_reply *reply) noexcept {
     return guarded([&] {
-        reply->out = new continuum_chat_render{common_chat_session(), nullptr, std::string()};
+        reply->out = new continuum_chat_render{common_chat_session(), nullptr, std::string(), {}};
     }, reply);
 }
 
@@ -355,3 +375,5 @@ extern "C" int continuum_turn_sampler_accept(continuum_turn_sampler *turn, llama
 extern "C" void continuum_turn_sampler_free(continuum_turn_sampler *turn) noexcept {
     delete turn;
 }
+
+extern "C" size_t continuum_chat_ranges(const continuum_chat_render *r, const continuum_chat_range **out) noexcept { *out = r->shown.data(); return r->shown.size(); }

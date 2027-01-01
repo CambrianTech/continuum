@@ -26,7 +26,7 @@ impl ShownScope<PeerId> for super::PersonaAircRuntimeRegistry {
 
 /// The persona `raw` names in `scope`, as the uuid the persona verbs key on.
 pub fn persona_in(raw: &str, scope: &impl ShownScope<PeerId>) -> Result<Uuid, ShownIdError> {
-    Shown::<PeerId>::try_from(raw)?.resolve_in(scope).map(|peer| peer.as_uuid())
+    raw.parse::<Shown<PeerId>>()?.resolve_in(scope).map(|peer| peer.as_uuid())
 }
 
 #[cfg(test)]

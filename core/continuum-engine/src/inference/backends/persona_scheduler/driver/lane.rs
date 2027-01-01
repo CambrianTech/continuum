@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use continuum_persona_engine::persona::PersonaId;
 use continuum_sage::decide::cases::lane::{self, Seen};
-use continuum_sage::decide::cases::lane_core::{Closed, LaneCore, Learned};
+use continuum_sage::decide::cases::lane_core::{Closed, LaneCore, Learned, Trained};
 use continuum_sage::decide::cases::lane_history::Observation;
 use continuum_sage::decide::{Decider, Measured, Unknown};
 use continuum_saved_state::{positional, Contract, Encoded, OwnedFile, Rebuildable, Retention, SavedState, Store, Undecodable, Unencodable};
@@ -71,10 +71,12 @@ const ONE_STREAM: u32 = 1;
 
 impl SavedState for LearnedLane {
     const KIND: &'static str = "lane-learned";
-    /// 3: the lane's learned state (its algorithm's and this Core's measured fits: `LaneCore::save`) under a contract
-    /// that names the stream count; the chunk race and its calibration are gone (a prefill step is the whole batch).
-    /// 2 held those two parts too, 1 the algorithm's bytes only: both refused, and the lane learns again.
-    const FORMAT: u32 = 3;
+    /// 6: what each size of a lesson's unit measured, a unit at a time, what is decoded again to reach one apart
+    /// (`lesson_unit::Climb`); 5 judged a size by a whole lesson, 4 kept a line for them in the history.
+    /// 3 was the lane's learned state (its algorithm's and this Core's measured fits: `LaneCore::save`) under a
+    /// contract that names the stream count; 2 held the chunk race and its calibration too, 1 the algorithm's bytes
+    /// only: all refused, and the lane learns again.
+    const FORMAT: u32 = 6;
     const RETENTION: Retention = Retention::PerKey { bound: "one per model this node has served" };
     /// The served model's class: a v5 uuid of its name, so each model keeps what was learned on it.
     type Key = uuid::Uuid;
@@ -105,6 +107,8 @@ pub(super) struct Lanes {
     core: LaneCore<PersonaId>,
     /// Ready slot `i` is turn `slots[i]`.
     slots: Vec<usize>,
+    /// The most prompt rows the step just picked may prefill (`lane_core::Step::rows`).
+    rows: Option<std::num::NonZeroU32>,
     /// The lane's clock: every time it reads is a `Duration` since this.
     origin: Instant,
     /// Where what the algorithm learned is kept, once the node's home is known, and under what.
@@ -117,6 +121,13 @@ pub(super) struct Lanes {
 }
 
 impl Lanes {
+    pub(super) fn credit(&mut self, turn: &mut Turn, end: lane::StepEnd) {
+        if let Some(mut member) = turn.spent.service.take() {
+            member.end = end;
+            self.core.member(member);
+        }
+    }
+
     /// The lane running the algorithm registered as `algorithm`; refused when no such one exists.
     pub(super) fn new(algorithm: &'static str, capture: &super::super::lane_capture::LaneCapture) -> Result<Self, Unknown> {
         let policy = lane::algorithms::<PersonaId>()?.create(algorithm)?;
@@ -127,6 +138,7 @@ impl Lanes {
         Ok(Self {
             core: LaneCore::new(decider),
             slots: Vec::new(), // cold: built once; refilled in place
+            rows: None,
             origin: Instant::now(),
             learned: None,
             kept_verdicts: 0,
@@ -145,7 +157,7 @@ impl Lanes {
         let saved = store.load_rebuildable(&class, &contract);
         if !saved.is_empty() {
             let loaded = self.core.load(&saved);
-            let parts = [("algorithm", &loaded.decider), ("history", &loaded.history)];
+            let parts = [("algorithm", &loaded.decider), ("history", &loaded.history), ("lesson-unit", &loaded.unit)];
             for (part, refused) in parts.iter().filter_map(|(part, result)| result.as_ref().err().map(|refused| (part, refused))) {
                 continuum_base::probe!(class = "persona.lane.learned_refused", algorithm = self.algorithm, part = *part, refused = ?refused, "a part of the lane's saved state was refused; that part learns again from its start");
             }
@@ -174,21 +186,43 @@ impl Lanes {
         self.learned.is_some() && self.core.verdicts() != self.kept_verdicts
     }
 
-    /// A learning job may run now (the background class is owed and the queue has room for one).
+    /// The most prompt rows the step just picked may prefill: background credit or a short restore beside bounded peers. `None`: the
+    /// whole batch.
+    pub(super) fn prefill_rows(&self) -> Option<std::num::NonZeroU32> {
+        self.rows
+    }
+
+    /// The learning jobs' share of the Core has paid for one: it runs before the next step.
     pub(super) fn learning_owed(&self) -> bool {
         self.core.learning_owed()
     }
 
-    /// The rows one decode of a learning job may take: the background class's share now, by rows.
+    /// The context rows a lesson's visit carries while turns wait.
     pub(super) fn learning_rows(&self) -> std::num::NonZeroU32 {
         self.core.learning_rows()
     }
 
-    pub(super) fn learned_in_work(&mut self, added: Duration) {
-        self.core.learned_in_work(added);
+    /// The rows of one tile of the reply that begins now ([`LaneCore::learning_tile`]).
+    pub(super) fn learning_tile(&self, context: u64, most: std::num::NonZeroU32) -> std::num::NonZeroU32 {
+        self.core.learning_tile(context, most)
     }
 
-    /// A learning job ran: the background class's service, its measured cost, and what the time went to.
+    /// The walk's unit trained: what the next one's size is learned from ([`LaneCore::trained`]).
+    pub(super) fn trained(&mut self, unit: Trained) {
+        self.core.trained(unit);
+    }
+
+    /// The most reply rows the walk's next unit trains ([`LaneCore::learning_unit`]).
+    pub(super) fn learning_unit(&mut self, context: u64, most: std::num::NonZeroU32) -> std::num::NonZeroU32 {
+        self.core.learning_unit(context, most)
+    }
+
+    /// No turn is left on the Core: the lane closes its last decision, and nobody owes anybody until the next.
+    pub(super) fn rest(&mut self) {
+        self.core.rest(self.origin.elapsed());
+    }
+
+    /// A learning job ran, and what the time went to.
     pub(super) fn learned(&mut self, job: Learned) {
         self.core.learned(job);
     }
@@ -215,6 +249,20 @@ impl Lanes {
             }
             None => (NextStep::NoTurn, self.core.unserved(&mind)),
         }
+    }
+
+    /// What a read costs by depth and what a token costs to write, as the lane's history measured them: `None`
+    /// before a prefill step.
+    pub(super) fn read_cost(&self) -> Option<(continuum_sage::decide::DepthCost, Option<Duration>)> {
+        let write = match self.core.write_cost() {
+            Measured::Value(seconds) => Duration::try_from_secs_f64(seconds).ok(), // ok: a mean no Duration holds is no measurement
+            Measured::Unmeasured => None,
+        };
+        Some((self.core.depth_cost()?, write))
+    }
+
+    pub(super) fn unassigned_members(&self) -> u64 {
+        self.core.unassigned_members()
     }
 
     /// The engine's frame: steps taken in this incarnation, as the lane's history counts them.
@@ -249,9 +297,9 @@ impl continuum_sage::readiness::Served<PersonaId> for Lanes {
 /// history answers her costs.
 fn seen(turn: &Turn, holding: Option<(PersonaId, Duration)>) -> Seen<PersonaId> {
     let phase = match turn.phase {
-        Phase::Prefilling { pos } => lane::Phase::Prefill { remaining: turn.prompt.len().saturating_sub(pos) as u64, at: pos as u64 },
+        Phase::Prefilling { pos } => lane::Phase::Prefill { remaining: turn.rows.saturating_sub(pos) as u64, at: pos as u64 },
         // before she resumes, her reuse is unknown: her chunk is sized as if it started at the deepest she can be
-        Phase::Waiting => lane::Phase::Prefill { remaining: turn.prompt.len() as u64, at: turn.prompt.len() as u64 },
+        Phase::Waiting => lane::Phase::Prefill { remaining: turn.rows as u64, at: turn.rows as u64 },
         Phase::Decoding { .. } => lane::Phase::Decode,
     };
     let held = match holding {
@@ -299,7 +347,7 @@ impl Driver<'_, '_> {
         let lanes = &mut self.lane;
         // the engine's batch: what a prefill step moves, as the lane prices it
         lanes.core.batch_carries(self.batch);
-        lanes.core.begin();
+        lanes.core.begin(engine.active());
         lanes.slots.clear();
         for (index, turn) in turns.iter().enumerate() {
             // her oldest turn only: an earlier turn of hers is the one offered
@@ -310,10 +358,10 @@ impl Driver<'_, '_> {
                 continue;
             }
             if running == Some(index) {
-                lanes.core.offer(seen(turn, holding), true);
+                lanes.core.offer_request(seen(turn, holding), true, Some(lane::Request(*turn.req.request.as_uuid().as_bytes())));
                 continue;
             }
-            lanes.core.offer(seen(turn, holding), false);
+            lanes.core.offer_request(seen(turn, holding), false, Some(lane::Request(*turn.req.request.as_uuid().as_bytes())));
             lanes.slots.push(index);
         }
         let closed = lanes.core.decide(lanes.origin.elapsed(), learning_waiting);
@@ -326,8 +374,12 @@ impl Driver<'_, '_> {
         }
         let step = match closed {
             Closed::Decided(step) => step,
-            Closed::Undecided => return running.or_else(|| lanes.slots.first().copied()),
+            Closed::Undecided => {
+                lanes.rows = None;
+                return running.or_else(|| lanes.slots.first().copied());
+            }
         };
+        lanes.rows = step.rows;
         match step.action {
             lane::Action::Switch(slot) => lanes.slots.get(slot).copied(),
             lane::Action::Continue => running,
@@ -371,7 +423,7 @@ mod tests {
         lanes.observe(Observation::Stepped { mind: idle, took: Duration::from_millis(1), tokens: 1, at: 0, prefill: false, switched: false });
         lanes.observe(Observation::Stepped { mind: decoding, took: Duration::from_millis(1), tokens: 1, at: 0, prefill: false, switched: false });
         lanes.observe(Observation::Stepped { mind: decoding, took: Duration::from_millis(1), tokens: 1, at: 1, prefill: false, switched: false });
-        lanes.core.begin();
+        lanes.core.begin(None);
         lanes.core.offer(seen(leading, lane::Phase::Prefill { remaining: 9, at: 3 }), true);
         lanes.core.offer(seen(decoding, lane::Phase::Decode), false);
         lanes.core.offer(seen(prefilling, lane::Phase::Prefill { remaining: 12, at: 12 }), false);

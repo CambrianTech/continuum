@@ -61,7 +61,12 @@ impl Driver<'_, '_> {
             Phase::Prefilling { pos } => pos,
             Phase::Decoding { pos, .. } => usize::from(pos),
         };
+        self.let_go(turn.id); // lessons reading her pages (`lesson_head.rs`): her rows are about to be cut
         let history = &mut self.engine.bound_mut(turn.id).ok_or(TurnError::NoneActive)?.parts_mut().tokens;
+        // Replaying the text alone after an image would silently change her input.
+        if turn.rows != turn.prompt.len() && (began >= turn.prompt.len() || matches!(turn.phase, Phase::Decoding { .. })) {
+            return Err(continuum_persona_llama::SightError::Stale.into());
+        }
         let held = history.tokens().len().min(began);
         let answered = match turn.phase {
             Phase::Decoding { token, generated, .. } => Some((history.tokens()[..held].iter().copied().chain([token]).collect::<Arc<[i32]>>(), generated + 1)),
@@ -93,6 +98,7 @@ impl Driver<'_, '_> {
         };
         self.engine.bound_mut(turn.id).ok_or(TurnError::NoneActive)?.parts_mut().tokens.cut(to);
         if let Some((prompt, emitted)) = answered {
+            turn.rows = prompt.len();
             turn.prompt = prompt;
             turn.emitted_before = emitted;
         }

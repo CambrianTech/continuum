@@ -143,7 +143,7 @@ mod tests {
     // beside a note is a call of only the real verbs.
     #[test]
     fn a_note_is_its_own_report_and_a_wait_is_never_an_empty_act() {
-        let acted = |names: &[&str]| SettleStep::Acted { calls: names.iter().map(|n| call(n)).collect(), intent: String::new() };
+        let acted = |names: &[&str]| SettleStep::Acted { origin: crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished), calls: names.iter().map(|n| call(n)).collect(), intent: String::new() };
         for (note, report) in [
             (ReportedNote::ThinkOnly, ActReport::ThinkOnly),
             (ReportedNote::ThoughtCut, ActReport::Cut(CutIn::Thought)),

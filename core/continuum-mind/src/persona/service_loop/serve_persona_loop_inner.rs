@@ -83,7 +83,7 @@ pub(super) async fn serve_persona_loop_inner(
             obligations.close(Some(answered)).await;
         }
         let (wake, pending_before_wake) = await_wake(
-            ctx,
+            ctx.identity.peer_id.as_uuid(),
             conversation,
             &mut outcome,
             &opts,
@@ -98,6 +98,8 @@ pub(super) async fn serve_persona_loop_inner(
             continuum_base::probe!(
                 class = "persona.turn.mind_wake",
                 persona = %ctx.identity.agent_name,
+                viewer = %ctx.identity.peer_id.as_uuid(),
+                retained = ?mind.next_continuation(),
                 why = *why,
                 room = ?room,
                 "her own mind woke her: the turn starts from her perception, not the tick"
@@ -141,19 +143,20 @@ pub(super) async fn serve_persona_loop_inner(
             Wake::Mind { .. } => {
                 deferred_input.take_ready_self(wake_room);
                 // Never waited for by a stop: a self-tick consumes no external input (S4b).
-                let _self_tick = crate::cognition::turn_ledger::begin_self_tick();
+                let _self_tick = crate::cognition::turn_ledger::begin_self_tick(ctx.identity.peer_id.as_uuid());
                 let momentum = serve_self_tick(
                     ctx,
                     conversation,
                     &opts,
                     wake_room,
+                    &mut mind,
                     pending_before_wake,
                     &mut deferred_input,
                 )
                 .await;
                 match momentum {
                     // Her own momentum: a turn that moved her work continues at once.
-                    Momentum::Continue => mind.continuing = Some(wake_room),
+                    Momentum::Continue(room) => mind.resume(room),
                     // Her own pass is her rest, on her own time as on a message's turn.
                     Momentum::Slept => turn_end = crate::persona::perception_region::TurnEnd::Slept,
                     Momentum::Rest => {}
@@ -392,6 +395,7 @@ pub(super) async fn serve_persona_loop_inner(
             &mut phase_timings,
             trigger,
             CycleInput {
+                mind: &mut mind,
                 workspace_burst,
                 wake_engram,
             },

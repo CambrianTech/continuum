@@ -119,7 +119,7 @@
         let cards: Vec<airc_work::WorkCardId> = board.snapshot().cards.iter().map(|c| c.card_id).collect();
         let (mut found, mut none_yet, mut guessed, mut undecodable, mut off_board) = (0, 0, 0, 0, 0);
         for row in rows.iter().filter(|r| r["verb"] == "work/submission") {
-            let Ok(card_id) = Shown::<airc_work::WorkCardId>::try_from(row["card_id"].as_str().ok_or("card_id")?)?.resolve(cards.iter().copied()) else {
+            let Ok(card_id) = row["card_id"].as_str().ok_or("card_id")?.parse::<Shown<airc_work::WorkCardId>>()?.resolve(cards.iter().copied()) else {
                 off_board += 1; // a card this board never held: refused before any handle is read
                 continue;
             };
@@ -167,7 +167,7 @@
         let none = || SubmissionRefusal::NoneYet { card: empty.card_id };
         assert_eq!(next(super::submission_refused(none(), &SubmissionHandle::Latest, empty.card_id, empty, author, at)), Some("work/submit"));
         assert_eq!(next(super::submission_refused(none(), &SubmissionHandle::Latest, empty.card_id, empty, reviewer, at)), Some("work/get"));
-        let named = SubmissionHandle::Id(Shown::try_from(airc_work::SubmissionId::new().as_uuid().to_string().as_str())?);
+        let named = SubmissionHandle::Id(airc_work::SubmissionId::new().as_uuid().to_string().parse::<Shown<airc_work::SubmissionId>>()?);
         let missed = UnreadSubmission::NotOnCard { submission: airc_work::SubmissionId::new(), card: empty.card_id };
         assert_eq!(next(super::submission_refused(SubmissionRefusal::Unread(missed), &named, empty.card_id, empty, author, at)), Some("work/submission"));
         Ok(())
@@ -187,7 +187,7 @@
         let her = airc_core::PeerId::from_uuid(uuid::Uuid::from_u128(1));
         let parent = WorkCardId::from_u128(7);
         let review = fixture_card(airc_work::CardState::Claimed, Some(her), Some(parent), "review of a card on another board");
-        let named = SubmissionHandle::Id(Shown::try_from(SubmissionId::from_u128(0xabcd).as_uuid().to_string().as_str())?);
+        let named = SubmissionHandle::Id(SubmissionId::from_u128(0xabcd).as_uuid().to_string().parse::<Shown<SubmissionId>>()?);
         let wire = |handle: &SubmissionHandle| serde_json::to_value(handle);
         let cases = [
             (UnreadSubmission::ParentAbsent(parent), SubmissionHandle::Latest, "work/get"),
@@ -208,6 +208,32 @@
             if expected == "work/get" {
                 assert_eq!(call.args().get("card_id"), Some(&serde_json::json!(parent.to_string())), "{label}: the parent");
             }
+        }
+        Ok(())
+    }
+
+    // what this catches (the M5, 2026-12-30): the board's permanent rejection of a verdict worded as "retry the same
+    // review_id", so she looked for a record to retry and sent it again. A rejection says the same review is rejected
+    // again and names no id to retry; only an unacknowledged publication says to send it again, and names the id it
+    // was sent under whole, which is minted when she named none and is otherwise nowhere she can read (Codex on #6769).
+    #[test]
+    fn a_rejected_review_is_never_worded_as_a_retry() -> Result<(), Box<dyn std::error::Error>> {
+        use airc_work::{WorkCardId, WorkReviewRejectionReason};
+        let card = WorkCardId::from_u128(9);
+        let minted = uuid::Uuid::from_u128(0x5eed);
+        let retry = format!("review_id={minted}");
+        let cases = [
+            (airc_lib::AircError::WorkReview(WorkReviewRejectionReason::SettledReviewCard), "rejected the same way", false),
+            (airc_lib::AircError::Transport(String::from("connection closed")), "send the same judgement again", true),
+        ];
+        for (refused, says, names_the_id) in cases {
+            let crate::sdk_codegen::CommandError::Refused(refusal) = super::review_unpublished(refused, card, minted) else { return Err("not a typed refusal".into()) };
+            let words = refusal.to_string();
+            assert!(words.contains(says) && !words.contains("retry"), "{words}");
+            assert_eq!(words.contains(&retry), names_the_id, "{words}");
+            let call = refusal.next().calls().next().ok_or("no next call")?;
+            assert_eq!(call.verb().canonical(), "work/get", "{words}");
+            assert!(call.call().contains(&card.to_string()), "{words}: the review card");
         }
         Ok(())
     }

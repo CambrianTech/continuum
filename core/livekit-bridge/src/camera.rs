@@ -1,15 +1,16 @@
-//! One producer per subscribed camera. Open, frame headers and close share a
-//! FIFO so that a resize cannot overtake the last header of an older binding.
+//! One producer per subscribed camera. It asks the core for its files, fills them, and makes none itself. Wants, frame
+//! headers and close share a FIFO so that a resize cannot overtake the last header of an older binding.
 mod cadence;
+mod layout;
 mod luma;
 use crate::frame_probe::FrameProbe;
-use continuum_blocks::{Instance, Reclaimed};
-use continuum_bridge_protocol::{BridgeEvent, MappedBlock, MediaKind};
+use continuum_bridge_protocol::{BlockAnswer, BlockCause, BlockOpening, BlockWant, BridgeEvent, GrantedFiles, LumaRing, MediaKind};
 use continuum_frame::{
-    CaptureSeq, CaptureTime, Generation, Matrix, Pixels, Range, Rotation, Siting, SourceId, Stated,
+    CaptureSeq, CaptureTime, Generation, LumaGeometry, Matrix, Pixels, Range, Rotation, Siting, SourceId, Stated,
     Yuv,
 };
-use continuum_frame_block::{header, slot_bytes, NewBlock, Plane, Release, Shot, Skipped, Writer};
+use continuum_frame_block::luma::AnnouncedLuma;
+use continuum_frame_block::{header, Announced, Plane, Release, Shot, Skipped, Writer};
 use futures_util::StreamExt;
 use livekit::{
     prelude::RemoteVideoTrack,
@@ -23,89 +24,36 @@ use std::{
     collections::HashMap,
     io,
     num::NonZeroU32,
-    path::Path,
-    sync::{
-        atomic::{AtomicU32, Ordering},
-        Arc,
-    },
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    sync::Arc,
+    time::{Duration, Instant},
 };
 use tokio::sync::mpsc;
 use tracing::warn;
 
 use crate::publication::Outbound;
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Form {
-    Full,
-    Luma,
-}
+use layout::Layout;
+/// One head, one held by inference, one writable.
+const SLOTS: u8 = 3;
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-struct MappingKey {
-    channel: u16,
-    generation: Generation,
-    form: Form,
-}
-
-#[derive(Clone)]
+/// The running cameras, by channel: where what the core says to one of them goes.
+#[derive(Clone, Default)]
 pub(crate) struct Cameras {
     workers: Arc<Mutex<HashMap<u16, mpsc::UnboundedSender<Feedback>>>>,
-    pending: Arc<Mutex<HashMap<MappingKey, tempfile::TempDir>>>,
-    /// This bridge's own directory under the frames root, held by an OS lease for as long as it runs. Every
-    /// name is made there, so the names of a bridge that died before the core answered are the next bridge's
-    /// to remove, and a running bridge's are never another's.
-    place: Arc<Instance>,
 }
 enum Feedback {
     Released(Release),
-    Refused(Generation, Form),
+    Answered(BlockAnswer),
 }
 
 impl Cameras {
-    /// This run of the bridge joins `root` under a lease of its own, and removes what bridges that are gone
-    /// left there: the names they announced and the core never answered (`pending` died with them).
-    pub fn join(root: &Path) -> io::Result<(Self, Reclaimed)> {
-        let (place, gone) = Instance::join(root, &uuid::Uuid::new_v4().simple().to_string())?;
-        let cameras = Self {
-            workers: Arc::default(),
-            pending: Arc::default(),
-            place: Arc::new(place),
-        };
-        Ok((cameras, gone))
-    }
-
-    fn dir(&self) -> &Path {
-        self.place.dir()
-    }
-
-    // A track can disappear before core even sees Open. Keep the name alive
-    // independently of its writer until that particular mapping is resolved.
-    pub fn mapped(&self, form: Form, channel: u16, payload: &[u8]) {
-        let answer = match header::parse_mapped(channel, payload) {
-            Ok(answer) => answer,
-            Err(e) => {
-                warn!(channel, "invalid camera acknowledgement: {e}");
-                return;
+    pub fn answered(&self, channel: u16, payload: &[u8]) {
+        match serde_json::from_slice(payload) {
+            Ok(answer) => {
+                if let Some(tx) = self.workers.lock().get(&channel) {
+                    let _ = tx.send(Feedback::Answered(answer));
+                }
             }
-        };
-        let dir = self.pending.lock().remove(&MappingKey {
-            channel,
-            generation: answer.generation,
-            form,
-        });
-        let Some(dir) = dir else { return };
-        if !answer.mapped {
-            warn!(
-                channel,
-                generation = answer.generation.0,
-                "camera mapping refused"
-            );
-            if let Some(tx) = self.workers.lock().get(&channel) {
-                let _ = tx.send(Feedback::Refused(answer.generation, form));
-            }
-        }
-        if let Err(e) = dir.close() {
-            warn!(channel, "retiring camera name: {e}")
+            Err(e) => warn!(channel, "invalid answer to a camera's want: {e}"),
         }
     }
 
@@ -126,15 +74,9 @@ pub(crate) struct Track {
     pub speaker_id: String,
     pub speaker_name: String,
     pub track_sid: String,
-}
-
-#[derive(PartialEq)]
-struct Layout {
-    width: u32,
-    height: u32,
-    rotation: Rotation,
-    pixels: Pixels,
-    strides: [u32; 3],
+    /// The width and height its publisher says it captures at. A sender lowers and raises what it sends below this
+    /// mid-call. Its word, not a fact: [`Layout::offered`] says how far it is taken.
+    pub offered: (u32, u32),
 }
 
 /// What one sampled frame is written as: whole into the block, reduced into the luma ring, or both.
@@ -162,117 +104,106 @@ struct Stamp {
     rotation: VideoRotation,
 }
 
+/// The files a camera fills, and what its last frame looked like.
+struct Files {
+    layout: Layout,
+    writer: Writer,
+    ring: luma::Ring,
+}
+
+/// What the camera asked the core for and has not been answered.
+struct Asked {
+    want: u32,
+    layout: Layout,
+    slot_len: u64,
+    ring: LumaGeometry,
+}
+
 struct Camera {
     channel: u16,
     track: Track,
     tx: crate::publication::Channel,
     routes: Cameras,
-    luma: Option<luma::Ring>,
-    block: Option<(Layout, Writer)>,
+    demand: continuum_frame::LumaDemand,
+    files: Option<Files>,
+    asked: Option<Asked>,
+    /// How many wants it has made: the number of the last one.
+    wants: u32,
     probe: FrameProbe,
 }
 impl Drop for Camera {
     fn drop(&mut self) {
         self.routes.workers.lock().remove(&self.channel);
-        self.retire();
     }
 }
 
 impl Camera {
     fn feedback(&mut self, reply: Feedback) {
-        let Some((_, w)) = &mut self.block else {
-            return;
-        };
         match reply {
             Feedback::Released(r) => {
-                w.release(r);
+                if let Some(files) = &mut self.files {
+                    files.writer.release(r);
+                }
             }
-            Feedback::Refused(g, form) if g == w.generation() => match form {
-                Form::Full => self.retire(),
-                Form::Luma => self.luma = None,
-            },
-            Feedback::Refused(..) => {}
+            // an answer is to the want it names: one to an earlier want is of files this camera no longer asks for
+            Feedback::Answered(BlockAnswer::Granted { want, files }) => {
+                let Some(asked) = self.asked.take_if(|asked| asked.want == want) else { return };
+                // Granted, the core reads these and no others: what stood before has no reader, filled or not.
+                self.files = self.fill(&asked, files).inspect_err(|e| warn!(channel = self.channel, want, "camera files not filled: {e}")).ok();
+            }
+            Feedback::Answered(BlockAnswer::Refused { want, short }) => {
+                if self.asked.take_if(|asked| asked.want == want).is_some() {
+                    warn!(channel = self.channel, want, ?short, "camera files refused");
+                }
+            }
         }
     }
-    fn retire(&mut self) {
-        self.luma = None;
-        if let Some((_, w)) = self.block.take() {
-            tracing::info!(channel=self.channel,counts=?w.counts(),window=?self.probe,"camera block retired");
-            drop(w);
-        }
+
+    /// The files the core made for `asked`, mapped here to be written.
+    fn fill(&self, asked: &Asked, made: GrantedFiles) -> io::Result<Files> {
+        let (source, generation) = (SourceId(self.channel.into()), Generation(made.generation));
+        let writer = Writer::fill(Announced { path: made.frames.into(), len: made.len, slot_len: asked.slot_len, slots: SLOTS, source, generation })?;
+        let ring = luma::Ring::fill(AnnouncedLuma { path: made.luma.into(), source, generation, geometry: asked.ring }, self.demand, asked.layout)?;
+        Ok(Files { layout: asked.layout, writer, ring })
     }
+
     fn send(&self, item: Outbound) -> io::Result<()> {
         self.tx.send(item)
     }
-    fn bind(&mut self, layout: Layout, shot: &Shot<'_>) -> io::Result<()> {
-        static LAST: AtomicU32 = AtomicU32::new(0);
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_secs();
-        let epoch = u32::try_from(now).map_err(io::Error::other)?;
-        let last = LAST
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-                n.checked_add(1).map(|v| v.max(epoch))
-            })
-            .map_err(|_| io::Error::other("camera generation exhausted"))?;
-        let generation = (last + 1).max(epoch);
-        // One head, one held by inference, one writable.
-        let name = tempfile::tempdir_in(self.routes.dir())?;
-        let w = Writer::create(NewBlock {
-            path: name.path().join(generation.to_string()),
-            source: SourceId(self.channel.into()),
-            generation: Generation(generation),
-            slots: 3,
-            slot_len: slot_bytes(
-                shot.pixels,
-                shot.size,
-                &layout.strides[..shot.pixels.planes()],
-            )
-            .ok_or_else(|| io::Error::other("camera layout overflow"))?,
-        })?;
-        let path = w
-            .path()
-            .to_str()
-            .ok_or_else(|| io::Error::other("camera path is not UTF-8"))?
-            .to_owned();
-        let open = BridgeEvent::MediaChannelOpened {
+
+    /// Ask the core for files that take frames of `layout`. One want at a time.
+    fn want(&mut self, layout: Layout) -> io::Result<()> {
+        if self.asked.is_some() {
+            return Ok(());
+        }
+        let slot_len = layout.slot_for(self.track.offered)?;
+        let ring = luma::shape(self.demand, layout, self.track.offered)?;
+        let cause = match (&self.files, self.wants) {
+            (Some(_), _) => BlockCause::Outgrown,
+            (None, 0) => BlockCause::First,
+            (None, _) => BlockCause::Refused,
+        };
+        let want = self.wants.wrapping_add(1);
+        self.send(Outbound::control(BridgeEvent::BlockWanted {
             channel: self.channel,
-            kind: MediaKind::VideoBlock,
             call_id: self.track.call_id.clone(),
             speaker_id: self.track.speaker_id.clone(),
             speaker_name: self.track.speaker_name.clone(),
             track_sid: self.track.track_sid.clone(),
-            block: Some(MappedBlock {
-                path,
-                len: w.mapped_len(),
-                generation,
-            }),
-        };
-        self.announce(Form::Full, w.generation(), name, open)?;
-        self.retire();
-        self.block = Some((layout, w));
-        Ok(())
-    }
-
-    fn announce(
-        &self,
-        form: Form,
-        generation: Generation,
-        name: tempfile::TempDir,
-        open: BridgeEvent,
-    ) -> io::Result<()> {
-        let control = Outbound::control(open)?;
-        let key = MappingKey {
-            channel: self.channel,
-            generation,
-            form,
-        };
-        self.routes.pending.lock().insert(key, name);
-        if let Err(e) = self.send(control) {
-            self.routes.pending.lock().remove(&key);
-            return Err(e);
-        }
+            block: BlockWant {
+                want,
+                slot_len,
+                slots: SLOTS,
+                ring: LumaRing {
+                    width: ring.width.get(),
+                    height: ring.height.get(),
+                    slots: ring.slots.get(),
+                    per_second: self.demand.per_second.get(),
+                },
+                opened: BlockOpening { cause, layout: layout.told(), was: self.files.as_ref().map(|files| files.layout.told()) },
+            },
+        })?)?;
+        (self.asked, self.wants) = (Some(Asked { want, layout, slot_len, ring }), want);
         Ok(())
     }
 
@@ -376,31 +307,14 @@ impl Camera {
     }
 
     fn publish(&mut self, shot: Shot<'_>, sample: Sample, read: Duration) -> io::Result<()> {
-        let mut strides = [0; 3];
-        for (stride, plane) in strides.iter_mut().zip(shot.planes) {
-            *stride = plane.stride;
-        }
-        let layout = Layout {
-            width: shot.size.0.get(),
-            height: shot.size.1.get(),
-            rotation: shot.rotation,
-            pixels: shot.pixels,
-            strides,
-        };
-        if !self
-            .block
-            .as_ref()
-            .is_some_and(|(prior, _)| prior == &layout)
-        {
-            self.bind(layout, &shot)?;
-            if sample.luma() {
-                if let Err(e) = self.open_luma() {
-                    if e.kind() == io::ErrorKind::BrokenPipe {
-                        return Err(e);
-                    }
-                    warn!(channel = self.channel, "camera luma mapping: {e}");
-                }
+        let layout = Layout::of(&shot);
+        if !self.keeps(layout)? {
+            // Nothing here takes this frame. The whole-frame samples ask, once a second, so a refusal is asked again
+            // with a fresh frame and never at the rate of the small ones.
+            if sample.full() {
+                self.want(layout)?;
             }
+            return Ok(());
         }
         let full_frame = sample.full() && self.write_full(&shot, read)?;
         if sample.luma() {
@@ -419,10 +333,26 @@ impl Camera {
         Ok(())
     }
 
+    /// Whether the block and ring that stand take a frame of `layout`, now laid out for it. Every header says its own
+    /// frame's size, rotation, format and strides, so only a frame too large for them needs others: a sender that lowers
+    /// its resolution mid-call keeps its camera, and whoever chose to look at it keeps the choice.
+    fn keeps(&mut self, layout: Layout) -> io::Result<bool> {
+        let Some(files) = &mut self.files else { return Ok(false) };
+        if files.layout == layout {
+            return Ok(true);
+        }
+        let fits = layout.slot()? <= files.writer.announced().slot_len && files.ring.lay_out(self.demand, layout)?;
+        if fits {
+            files.layout = layout;
+        }
+        Ok(fits)
+    }
+
     fn write_full(&mut self, shot: &Shot<'_>, read: Duration) -> io::Result<bool> {
-        let (_, writer) = self
-            .block
+        let writer = self
+            .files
             .as_mut()
+            .map(|files| &mut files.writer)
             .ok_or_else(|| io::Error::other("camera unbound"))?;
         let start = Instant::now();
         let frame = writer.write(shot);
@@ -472,13 +402,15 @@ pub(crate) async fn forward(
         track,
         tx,
         routes,
-        luma: None,
-        block: None,
+        demand: continuum_frame::LumaDemand::default(),
+        files: None,
+        asked: None,
+        wants: 0,
         probe: FrameProbe::default(),
     };
     let mut video = std::pin::pin!(NativeVideoStream::new(video.rtc_track()));
     let mut full = cadence::Cadence::new(Duration::from_secs(1));
-    let mut peripheral = cadence::Cadence::new(Duration::from_secs(1) / u32::from(luma::HZ));
+    let mut peripheral = cadence::Cadence::new(Duration::from_secs(1) / u32::from(camera.demand.per_second.get()));
     let mut seq = 0;
     loop {
         tokio::select! {

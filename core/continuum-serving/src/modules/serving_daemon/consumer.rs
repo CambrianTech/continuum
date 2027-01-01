@@ -47,14 +47,10 @@ pub(super) fn serving_footprint_fn(catalog: &Arc<ModelCatalog>) -> FootprintFn {
             catalog
                 .snapshot()
                 .get(id)
-                .and_then(|live| footprint_for(&live.model))
-                .map(|fp| {
-                    attribute_serving(
-                        fp.peak_resident_bytes(served_window, lanes),
-                        lanes,
-                        grant_mib,
-                    )
-                })
+                // Weights, KV, compute and the projector, from the one owner that sizes a lane: sight is part of
+                // what the residents' engine holds, so it is charged here, once.
+                .and_then(|live| crate::inference::serving_footprints::resident_bytes_for(&live.model, served_window, lanes))
+                .map(|resident| attribute_serving(resident, lanes, grant_mib))
                 .unwrap_or(0) // unwrap_or: a model the catalog does not know, or one with no local weights, holds nothing to attribute
         },
     )
@@ -84,7 +80,7 @@ impl crate::modules::serving_prompt_cache::PromptCacheControl for EnginePromptCa
     async fn set_limit(
         &self,
         limit_mib: std::num::NonZeroU64,
-    ) -> Result<crate::inference::llama_server::PromptCacheLimit, crate::inference::llama_server::LlamaServerError> {
+    ) -> Result<crate::inference::engine_control::PromptCacheLimit, crate::inference::engine_control::LlamaServerError> {
         self.0.set_prompt_cache_limit(limit_mib).await
     }
 }

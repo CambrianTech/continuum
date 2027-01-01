@@ -65,9 +65,18 @@ pub mod sys {
     include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 }
 
+#[cfg(llama_cuda)]
+pub mod cuda_frame;
+#[cfg(llama_metal)]
+pub mod metal_frame;
 mod mtmd;
 mod safe;
 mod decode_boundary;
 pub mod projector;
-pub use mtmd::{MediaKind, MtmdContext, MtmdEvalParams};
+pub use mtmd::{FrameInput, FramePermit, HeldFrame, voice_name, AudioRows, AudioStream, Heard, HearingRefused, Hears, Pause, Reading, Saying, Sound, Speaker, Speaking, Spoken, SpeechFormat, SpeechFrame, SpeechRead, SpeechRefused, Voice, FrameCost, FrameWriter, MediaError, MediaKind, MtmdContext, MtmdEvalParams, PreparedVisual, ProjectedVisual, RowLayout, VisualPart, VisualPreparer, VisualProjector, VisualProgress, VisualSpan, VisualVisit, VisualWalk};
 pub use safe::*;
+mod frame_fits;
+pub use frame_fits::{FrameDevice, FrameFits, Lent, Prepare};
+mod frame_route;
+mod host_frame;
+pub use continuum_pass::{Hold as FrameHold, fit::Framed};

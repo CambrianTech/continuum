@@ -180,7 +180,7 @@ pub fn drive_to_settle(
     budget: TurnBudget,
     framing: TurnFraming,
 ) -> impl std::future::Future<Output = SettleOutcome> + Send + '_ {
-    drive_with_input(cycle, burst.into(), budget, framing, None, None)
+    drive_with_input(cycle, burst.into(), budget, framing, None, TurnOwner::default())
 }
 
 /// The live driver leases its existing conversation between steps. No second
@@ -192,22 +192,22 @@ pub fn drive_to_settle_with_input<'a>(
     framing: TurnFraming,
     conversation: &'a mut dyn crate::cognition::conversation::PersonaConversation,
 ) -> impl std::future::Future<Output = SettleOutcome> + Send + 'a {
-    drive_with_input(cycle, burst, budget, framing, Some(conversation), None)
+    drive_with_input(cycle, burst, budget, framing, Some(conversation), TurnOwner::default())
 }
 
-/// A live card-linked turn uses the same driver with its own credit capture.
-/// The optional owner never changes the activity's decision or assigns a verdict.
+/// A live turn uses the same driver with its owner: the capture of its credit and the hands
+/// each step acts with. The owner never changes the activity's decision or assigns a verdict.
 pub fn drive_to_settle_with_credit<'a>(
     cycle: &'a WorkspaceCycle,
     burst: Burst,
     budget: TurnBudget,
     framing: TurnFraming,
     conversation: &'a mut dyn crate::cognition::conversation::PersonaConversation,
-    credit: Option<&'a mut dyn TurnCredit>,
+    owner: TurnOwner<'a, 'a>,
 ) -> impl std::future::Future<Output = SettleOutcome> + Send + 'a {
     // Return the shared driver directly: an async forwarding wrapper needlessly
     // nests its state in every live/eval caller and inflates future layout depth.
-    drive_with_input(cycle, burst, budget, framing, Some(conversation), credit)
+    drive_with_input(cycle, burst, budget, framing, Some(conversation), owner)
 }
 
 pub(super) async fn drive_with_input<'c>(
@@ -216,8 +216,9 @@ pub(super) async fn drive_with_input<'c>(
     budget: TurnBudget,
     framing: TurnFraming,
     conversation: Option<&mut dyn crate::cognition::conversation::PersonaConversation>,
-    mut credit: Option<&mut (dyn TurnCredit + 'c)>,
+    owner: TurnOwner<'_, 'c>,
 ) -> SettleOutcome {
+    let TurnOwner { mut credit, hands, rotate } = owner;
     let turn_room = burst.room.as_uuid();
     let started = std::time::Instant::now();
     let settled = settle_to_outcome(
@@ -226,7 +227,7 @@ pub(super) async fn drive_with_input<'c>(
         budget,
         framing,
         conversation,
-        credit.as_deref_mut(),
+        TurnOwner { credit: credit.as_deref_mut(), hands, rotate },
     )
     .await;
     // Her service ledger counts EVERY turn, refusals included, before any early return: a

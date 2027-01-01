@@ -6,7 +6,15 @@ use std::ptr::NonNull;
 
 use super::{ChatMessage, ChatRefusal, Reply, View};
 
+#[repr(C)]
+struct ChatRange {
+    begin: usize,
+    end: usize,
+    message: u32,
+}
+
 extern "C" {
+    fn continuum_chat_ranges(render: *const c_void, out: *mut *const ChatRange) -> usize;
     fn continuum_chat_render_free(render: *mut c_void);
     fn continuum_chat_render_prompt(render: *const c_void) -> View;
     fn continuum_chat_render_generation_prompt(render: *const c_void) -> View;
@@ -63,6 +71,16 @@ impl ChatRender {
             unsafe { continuum_chat_render_stop(render.raw(), at) }.text(&render, "render", "a stop")?;
         }
         Ok(render)
+    }
+
+    /// Original wire message and UTF-8 byte range in this exact prompt.
+    pub fn shown(&self) -> impl Iterator<Item = (u32, std::ops::Range<usize>)> + '_ {
+        let mut ptr = std::ptr::null();
+        // SAFETY: the immutable native vector lives until this render is dropped.
+        // Empty vectors may have a null data pointer.
+        let len = unsafe { continuum_chat_ranges(self.raw(), &mut ptr) };
+        let ranges = if len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(ptr, len) } };
+        ranges.iter().map(|span| (span.message, span.begin..span.end))
     }
 
     /// The native session, for the sampler built from it (`turn_sampler`).

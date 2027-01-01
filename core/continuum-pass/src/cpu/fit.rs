@@ -5,7 +5,7 @@
 //! many at a step; a device's source takes its own order and makes the same bits.
 
 use super::Bound;
-use crate::fit::planes::{DownPlanes, PlaneParams, FINE_BITS, FINE_HALF, FINE_MAX, MATRIX_BITS};
+use crate::fit::planes::{DownLuma, DownPlanes, LumaParams, PlaneParams, FINE_BITS, FINE_HALF, FINE_MAX, MATRIX_BITS};
 use crate::fit::{Across, Down, FitParams, TapsAt};
 use crate::resample::PRECISION_BITS;
 use crate::{Cpu, Kernel, On, Refused};
@@ -20,6 +20,10 @@ impl On<Cpu> for Down {
 
 impl On<Cpu> for DownPlanes {
     const SOURCE: fn(Bound<'_>) -> Result<(), Refused> = down_planes;
+}
+
+impl On<Cpu> for DownLuma {
+    const SOURCE: fn(Bound<'_>) -> Result<(), Refused> = down_luma;
 }
 
 /// A fixed-point sum starts at one half, so the shift rounds.
@@ -165,6 +169,25 @@ fn down(bound: Bound<'_>) -> Result<(), Refused> {
                 let stored = fitted.get_mut((row * wide + column) * step + channel * plane).ok_or_else(malformed)?;
                 *stored = f32::from_bits(shades[channel * 256 + usize::from(settle(sum, PRECISION_BITS))] as u32);
             }
+        }
+    }
+    Ok(())
+}
+
+fn down_luma(bound: Bound<'_>) -> Result<(), Refused> {
+    let malformed = || Refused::Malformed { kernel: DownLuma::NAME };
+    let (p, tables): (LumaParams, _) = handed::<DownLuma>(&bound)?;
+    let working = bound.reads[0];
+    let axis = Axis::of(tables, p.down);
+    let level = tables.get(p.level as usize..).and_then(|from| from.first_chunk::<256>()).ok_or_else(malformed)?;
+    let (wide, tall) = (p.wide as usize, p.tall as usize);
+    let plane = wide.checked_mul(tall).filter(|plane| wide > 0 && *plane <= bound.writes[0].len()).ok_or_else(malformed)?;
+    let mut sums = vec![0i32; wide * 4];
+    for (row, made) in bound.writes[0][..plane].chunks_exact_mut(wide).enumerate() {
+        summed(&mut sums, working, axis.taps(row), HALF).ok_or_else(malformed)?;
+        // a working pixel of a one-byte plane is that sample three times: the first is read
+        for (sample, sums) in made.iter_mut().zip(sums.chunks_exact(4)) {
+            *sample = level[usize::from(settle(sums[0], PRECISION_BITS))] as u8;
         }
     }
     Ok(())

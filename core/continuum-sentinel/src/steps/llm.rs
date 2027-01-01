@@ -81,16 +81,16 @@ async fn execute_generate_mode(
                     let raw = serde_json::to_string(adapter) // text-interpolation boundary: ${} placeholders resolve in the adapter config's text form
                         .map_err(|e| format!("[{}] active adapter does not encode: {e}", pipeline_ctx.handle_id))?;
                     let interpolated = interpolation::interpolate(&raw, ctx);
-                    serde_json::from_str::<continuum_engine::ai::ActiveAdapterRequest>(&interpolated) // decode boundary: the step's adapter config, typed
+                    serde_json::from_str::<continuum_types::ai::types::ActiveAdapterRequest>(&interpolated) // decode boundary: the step's adapter config, typed
                         .map_err(|e| format!("[{}] active adapter does not decode after interpolation: {e}", pipeline_ctx.handle_id))
                 })
                 .collect::<Result<Vec<_>, String>>()
         })
         .transpose()?;
-    let request = continuum_engine::ai::TextGenerationRequest {
-        messages: vec![continuum_engine::ai::ChatMessage {
+    let request = continuum_types::ai::types::TextGenerationRequest {
+        messages: vec![continuum_types::ai::types::ChatMessage {
             role: "user".to_string(),
-            content: continuum_engine::ai::MessageContent::Text(interpolated_prompt.clone()),
+            content: continuum_types::ai::types::MessageContent::Text(interpolated_prompt.clone()),
             name: None,
             generated: None,
         }],
@@ -100,7 +100,7 @@ async fn execute_generate_mode(
         max_tokens: params.max_tokens,
         temperature: params.temperature,
         active_adapters,
-        ..continuum_engine::ai::TextGenerationRequest::mint(Vec::new())
+        ..continuum_types::ai::types::TextGenerationRequest::mint(Vec::new())
     };
     let ai_params = serde_json::json!({ "request": request }); // command-module boundary: ai/generate's handle_command takes the wire Value, its request under its own key
 

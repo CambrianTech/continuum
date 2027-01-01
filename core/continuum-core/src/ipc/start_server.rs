@@ -48,9 +48,7 @@ pub(crate) fn install_kernel_extensions() {
         crate::ipc::command_ingress::CommandRequestHandler::with_grant_authorizer(airc, executor, grants)
     });
     crate::persona::card_checkout::install_card_stager(|home, peer, card| {
-        Box::pin(async move {
-            crate::modules::card_staging::stage_for_card(&home, peer, &card).await;
-        })
+        Box::pin(async move { crate::modules::card_staging::stage_for_card(&home, peer, &card).await })
     });
     crate::inference::governed_budget::install(|daemon| {
         crate::modules::serving_daemon::governed_host_budget(daemon).usable_bytes
@@ -185,6 +183,10 @@ pub fn start_server(
         }
     };
     stretch_mark("enter", "resident_roles_and_overlay");
+    let node: crate::code::ports::NodeIdentity = {
+        let attached = Arc::clone(&airc_interceptor_cell);
+        Arc::new(move || attached.get().map(|core| core.peer_id()))
+    };
     if let Some(daemon_socket) = persona_bootstrap_deps {
         let instance_manager = persona_registry_modules::register_persona_registry_modules(
             &runtime,
@@ -193,6 +195,7 @@ pub fn start_server(
             &pressure_monitor,
             daemon_socket,
             discovered_default_room,
+            Arc::clone(&node),
         );
         persona_supervisor_executor_ready_tx = Some(persona_hosting::start_persona_host(
             &runtime,
@@ -222,7 +225,7 @@ pub fn start_server(
             &gpu_manager,
             &serving_daemon,
             &resource_daemon,
-            &airc_interceptor_cell,
+            node,
             &trainer_models,
             trainer_tx,
         );

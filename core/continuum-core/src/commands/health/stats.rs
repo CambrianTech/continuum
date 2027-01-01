@@ -46,6 +46,7 @@ crate::action_command! {
     pub struct GetStats;
     name: "get-stats",
     access: AiSafe,
+    effect: Observes,
     params: GetStatsParams,
     output: GetStatsReport,
     run(_this, _ctx, _p) => {

@@ -374,18 +374,32 @@ impl ToolSurface {
             .collect()
     }
 
-    /// This surface as a later build would offer it: `changed` with one more optional parameter, `removed` gone.
+    /// Whether the head `sent` holds is why a call of hers was refused: `unmet` names a verb of it and a field this
+    /// build requires that the text she was sent never declared. Every level keeps every parameter's name
+    /// (`tool_surface::levels`), so a name the held text lacks is one she was never shown.
+    pub(crate) fn never_declared(&self, held: &HeldTools, sent: &SentHead, unmet: &crate::cognition::tool_head::Unmet) -> bool {
+        held.names.iter().zip(sent.specs.iter()).any(|(name, was)| {
+            *name == unmet.verb
+                && was.input_schema.properties.get(&unmet.field).is_none()
+                && self.offered(name).is_some_and(|now| now.input_schema.required.iter().flatten().any(|required| *required == unmet.field))
+        })
+    }
+
+    /// This surface as a later build would offer it: `changed` with one more parameter (`added`), `removed` gone.
     #[cfg(test)]
-    pub(crate) fn rebuilt_for_test(&self, changed: &str, removed: &str) -> Self {
+    pub(crate) fn rebuilt_for_test(&self, changed: &str, removed: Option<&str>, added: AddedByBuild) -> Self {
         let rebuild = |names: &[String], offer: &Offer| {
             let kept: Vec<(String, NativeToolSpec)> = names
                 .iter()
                 .zip(offer.specs.iter())
-                .filter(|(name, _)| name.as_str() != removed)
+                .filter(|(name, _)| Some(name.as_str()) != removed)
                 .map(|(name, spec)| {
                     let mut spec = spec.clone();
                     if name == changed {
                         spec.input_schema.properties["added_by_this_build"] = serde_json::json!({ "type": "string" });
+                        if added == AddedByBuild::Required {
+                            spec.input_schema.required.get_or_insert_with(Vec::new).push("added_by_this_build".into());
+                        }
                     }
                     (name.clone(), spec)
                 })
@@ -530,6 +544,14 @@ impl SelectedSurface {
     }
 }
 
+/// What a later build's new parameter is to a call ([`ToolSurface::rebuilt_for_test`]).
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AddedByBuild {
+    Optional,
+    Required,
+}
+
 /// One verb of her held head this build changed ([`ToolSurface::changes_since`]).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum VerbChange {
@@ -646,6 +668,23 @@ mod tests {
         assert_eq!(surface.vocabulary().expect("vocabulary").len(), authorized.len());
     }
 
+    // what this catches: a verb her activity held or loaded staying on her surface after her authorization for it
+    // was withdrawn while she was in another activity: on her return it is neither in the head nor on the tail.
+    #[test]
+    fn a_verb_no_longer_authorized_is_gone_from_the_hold_she_returns_to() {
+        let before = [("code/read", Disclosure::Core), ("commands/help", Disclosure::Always), ("work/note", Disclosure::Core), ("work/submit", Disclosure::Core)];
+        let (held, loaded) = (["work/note".to_owned()], ["work/submit".to_owned()]);
+        let names = |surface: &SelectedSurface| (surface.specs.iter().flat_map(|specs| specs.iter()).map(|spec| spec.name.as_str()).filter(|name| name.starts_with("work")).count(), surface.tail.len());
+        let surface = built(before.iter());
+        let floor = surface.select(&["code/**".to_string()], &[]);
+        let floor = floor.specs.as_deref().unwrap_or(&[]); // JUSTIFIED: test fixture
+        assert_eq!(names(&surface.learned(floor, &held, &loaded)), (1, 1), "precondition: her hold adds one verb to the head and one to the tail");
+        let withdrawn = built(before[..2].iter());
+        let floor = withdrawn.select(&["code/**".to_string()], &[]);
+        let floor = floor.specs.as_deref().unwrap_or(&[]); // JUSTIFIED: test fixture
+        assert_eq!(names(&withdrawn.learned(floor, &held, &loaded)), (0, 0), "her hold names them still; her surface offers neither");
+    }
+
     // what this catches: a refusal telling her to make a call her surface does not offer, so she
     // repeats the refused one (Aiko on the M5, 2026-11-13 22:40-23:26Z: 8 `work/submit` calls refused
     // with a sentence naming `work/note` and `work/state`). The commands a refusal's typed next moves
@@ -666,8 +705,8 @@ mod tests {
             next: NextMoves::calls(call("work/note"), Vec::new()),
         };
         let head = crate::cognition::tool_head::ToolHead::default();
-        head.load(&refused.next.commands().map(str::to_owned).collect::<Vec<_>>());
-        let next = surface.learned(&floor, &[], &head.loaded());
+        head.load(continuum_base::time::EpochMs::from_millis(0), None, &refused.next.commands().map(str::to_owned).collect::<Vec<_>>());
+        let next = surface.learned(&floor, &[], &head.hold_at(continuum_base::time::EpochMs::from_millis(0), None).tail);
         assert_eq!(next.tail.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["work/note"], "the move it names is callable");
         assert_eq!(NextMoves::None(NoMove::NothingMoreExists).commands().count(), 0, "a refusal with no move names none");
     }
@@ -721,6 +760,24 @@ mod tests {
         let floor = surface.select(&[], &[]);
         let learned = surface.learned(floor.specs.as_deref().unwrap_or(&[]), &["code/rare".to_string()], &[]); // JUSTIFIED: test fixture
         assert_eq!(learned.tokens, tool_surface_tokens_of(&[spec("code/read"), spec("mail/send"), spec("code/rare")]));
+    }
+
+    // what this catches: a face on a call named beside a look she does not hold (Sahar on the 5090, 2026-12-29: asked
+    // four times what the camera showed, no verb to look with), or a look that takes any other verb out of her hands.
+    #[test]
+    fn a_camera_before_her_adds_the_look_and_takes_nothing() {
+        use crate::cognition::workspace::{Burst, InView, Workspace};
+        let look = ("perception/look", Disclosure::OnDemand);
+        let surface = built(REGISTRY.iter().chain([&look]));
+        let workspace = |in_view| Workspace::new(Burst::from_turns(crate::identity::ActivityRoom::mint(), Vec::new())).in_view(in_view);
+        for declared in [Vec::new(), vec!["code/**".to_string()]] {
+            let names = |in_view| surface.names_of(&surface.select(&declared, &workspace(in_view).moves()));
+            let (without, mut with) = (names(InView::Nothing), names(InView::Camera));
+            assert!(!without.is_empty() && !without.iter().any(|name| name == look.0));
+            assert_eq!(with.len(), without.len() + 1);
+            with.retain(|name| name != look.0);
+            assert_eq!(with, without, "every verb she held, in the same order");
+        }
     }
 
     fn wire(selected: &SelectedSurface) -> String {
