@@ -189,6 +189,40 @@ slower than real time, so a CPU-only node like the IntelMac asks the grid for sp
 floor and says so. **To measure before deciding:** the 0.6B's real-time factor (Q4 and
 Q8) on the IntelMac and the M5, and time to first audio on the M5 and the 5090.
 
+### The talker in the one engine (2027-01-01, agreed Fable and Codex; supersedes step 4's home)
+
+The work order below was written when serving was `llama-server`. Serving now runs in process
+(plan line 3b), so the talker is not an endpoint on a second server. It is this:
+
+- **A priced, evictable shared resource of the one engine process**, inside the existing memory
+  ceiling; never a second full resident model and never a second server. Its admission counts
+  everything it holds: weights, peak KV and workspace, the audio ring, the codec, and each
+  sequence's voice adapter.
+- **Scheduled by the lane in bounded GPU units.** A whole utterance is never queued on the lane;
+  a mind's step is never starved by speech. Text preparation and playback are SAGE workers off
+  the lane.
+- **A voice is a LoRA on the talker base, applied per sequence**, the way a mind's genes are, so
+  every resident shares the talker's weights.
+- **Streamed.** Codec frames leave as typed audio chunks on the existing voice ring as they
+  decode. Every chunk carries room, stream, resident, utterance generation, sequence and sample
+  clock, so an interruption or a room exit discards stale audio by identity, never by time.
+- **Kokoro stays the floor** (PROVISIONING-SYSTEM.md, "A node's voice is a provisioned artifact")
+  for a node that cannot hold the talker. Its number to beat, measured on the M5 2027-01-01:
+  18.95 s of audio synthesized in 16.4 s and heard only after the whole line.
+
+**Validator first, offline, on a stopped node** (`voice/selftest --adapter qwen3tts`), before any
+resident is co-resident with it:
+
+1. The native codec-to-waveform path produces audio at all, on a fixed sentence.
+2. Time to first playable PCM, and time to first audible sample, reported separately.
+3. Real-time factor and peak memory, with and without one voice LoRA.
+4. Interruption timing and cancellation on room exit: no chunk of a discarded generation is played.
+5. A/B/A isolation: two voices on overlapping streams, then the first again, each chunk attributed
+   to the right resident and the first voice unchanged.
+
+Live co-residency waits for that proof and a budget review. Owners: Fable (adapter, validator,
+stream identity), Codex (admission, lane units, budget review).
+
 ### The work, in order
 
 1. **ab567967 (P0):** remove Edge. Kokoro becomes the floor. Gate: `otool -L` shows no
