@@ -51,6 +51,35 @@ async fn each_region_is_a_lease_on_the_fastest_tier_the_board_has_room_on_now() 
     Ok(())
 }
 
+// what this catches: the M5 2027-01-01 08:36Z, forms of 39,898 and 45,888 bytes refused for an hour because the
+// drive's last bytes went to files that never asked. A working form's measured peak is a floor a named file's
+// growth stops short of, a refused form's request counts at once, and the floor is gone a window after the need.
+#[tokio::test]
+async fn working_forms_keep_a_measured_floor_that_named_files_stop_short_of() {
+    const K: usize = 1024;
+    let disk = ResourceKind::Disk(crate::system_resources::volume::Volume::temp());
+    let board = daemon(1 << 20, 64 * K as u64);
+    let (Ok(dir), Ok(named)) = (tempfile::tempdir(), tempfile::tempdir()) else { panic!("test: two temp dirs") };
+    let topology = Topology::new(Arc::clone(&board), TierKind::Ram, &[super::scratch::Scratch::of_test_dir(dir.path())]);
+    let Ok(form) = topology.region(48 * K) else { panic!("test: the volume has room for a form") };
+    drop(form);
+    assert_eq!(granted(&board, disk), 0, "the form is gone");
+    assert!(matches!(topology.create_named(&named.path().join("a"), 32 * K), Err(RegionRefusal::NoRoom { tier: TierKind::Flash, .. })), "the peak is still kept for the next form");
+    let Ok(small) = topology.create_named(&named.path().join("b"), 16 * K) else { panic!("test: room beside the floor") };
+    let Ok(again) = topology.region(48 * K) else { panic!("test: the floor is the form's own") };
+    drop(again);
+    // A form larger than any before it, refused: its request is the floor before anything is granted.
+    assert!(matches!(topology.region(56 * K), Err(RegionRefusal::NoRoom { tier: TierKind::Flash, .. })));
+    drop(small);
+    assert!(matches!(topology.create_named(&named.path().join("c"), 16 * K), Err(RegionRefusal::NoRoom { tier: TierKind::Flash, .. })), "the bytes a named file gave back are the refused form's");
+    let Ok(large) = topology.region(56 * K) else { panic!("test: the refused form finds its room") };
+    drop(large);
+    // Two windows with nothing held: the floor follows the need down.
+    close_working_window(&board);
+    close_working_window(&board);
+    assert!(topology.create_named(&named.path().join("d"), 60 * K).is_ok(), "no form needed the volume for a window: it is anyone's");
+}
+
 // what this catches: the 5090 on 2026-12-14, C: past its line refusing every region 1,238 times
 // (`settle.inference_failed Region(NoRoom)`) while D: had 7.9 TB free. Each volume is its own disk axis:
 // a region's backing goes to the first volume in placement order whose axis has room, and is refused only

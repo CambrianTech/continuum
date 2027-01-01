@@ -15,6 +15,19 @@ use super::lease::{LeaseRequest, ReclaimPolicy, ResourceKind};
 /// The consumer every blocks' region is leased to on the board.
 pub const BLOCKS_CONSUMER_ID: &str = "blocks";
 
+/// The consumer a working form's drive backing is leased to: a turn's forms, a frame's rows, anything made in a scratch
+/// file by [`Regions::region`]. Apart from [`BLOCKS_CONSUMER_ID`] on the disk axis so it can hold a floor there
+/// ([`working_floor`]) that a named file's growth stops short of.
+pub const WORKING_CONSUMER_ID: &str = "blocks.working";
+
+/// The consumer a region refused on `tier` was asking as: what a turn parked on that refusal reads [`room_for`] with.
+pub fn region_consumer(tier: TierKind) -> &'static str {
+    match tier {
+        TierKind::Flash => WORKING_CONSUMER_ID,
+        TierKind::Unified | TierKind::Vram | TierKind::Pinned | TierKind::Ram => BLOCKS_CONSUMER_ID,
+    }
+}
+
 /// A region's leases, held by the region and released when it drops (after its memory is returned). A region is a
 /// file mapping, so its backing can hold every byte on the drive wherever it is: that lease is held for its life
 /// (Codex's review of 33c0c6503f). While it is resident it also holds memory: reserved before a link brings it
@@ -26,6 +39,16 @@ struct Leased {
     _backing: Option<LeaseGuard>,
     memory: Option<LeaseGuard>,
     bytes: u64,
+    /// The volume a working form's backing is counted on, so its bytes leave the floor's count when it drops.
+    working_on: Option<crate::system_resources::volume::Volume>,
+}
+
+impl Drop for Leased {
+    fn drop(&mut self) {
+        if let Some(volume) = self.working_on {
+            self.daemon.working_floor().released(volume, self.bytes);
+        }
+    }
 }
 
 impl Claim for Leased {
@@ -85,7 +108,21 @@ fn lease(kind: ResourceKind, bytes: u64) -> LeaseRequest {
     LeaseRequest { consumer_id: BLOCKS_CONSUMER_ID.to_owned(), kind, bytes, ttl_ms: u64::MAX, reclaim_policy: ReclaimPolicy::Pinned }
 }
 
+/// A working form's drive backing: pinned for the region's life like any region's lease, on its own consumer.
+fn working(volume: crate::system_resources::volume::Volume, bytes: u64) -> LeaseRequest {
+    LeaseRequest { consumer_id: WORKING_CONSUMER_ID.to_owned(), kind: ResourceKind::Disk(volume), bytes, ttl_ms: u64::MAX, reclaim_policy: ReclaimPolicy::Pinned }
+}
+
+/// Close the working forms' service window on `daemon`'s board: each volume's floor becomes the most they held over
+/// the window that closed and what they hold now, so a floor nobody needs any more is gone one window later.
+pub fn close_working_window(daemon: &ResourceDaemon) {
+    for (volume, floor) in daemon.working_floor().close_window() {
+        daemon.reserve(WORKING_CONSUMER_ID, ResourceKind::Disk(volume), floor);
+    }
+}
+
 pub mod scratch;
+pub mod working_floor;
 pub use scratch::{scratches, NoScratch, Scratch};
 
 /// Why the node's regions could not be reached.
@@ -133,13 +170,16 @@ impl Regions for Topology {
         // the board can change between reading it and leasing: a lease refused here is the same refusal, its room gone
         let no_room = |tier: TierKind| move |_: super::lease::LeaseError| RegionRefusal::NoRoom { bytes, tier };
         // the backing on the first volume, in placement order, whose axis grants it
+        let floor = self.daemon.working_floor();
         let Some((scratch, backing)) = self.flash.iter().find_map(|scratch| {
             let disk = ResourceKind::Disk(scratch.volume);
-            match self.room(disk, wanted) {
-                // refused between reading the board and leasing: that volume's room is gone, the next is asked
-                true => self.daemon.acquire_guarded(&lease(disk, wanted)).ok().map(|backing| (scratch, backing)),
-                false => None,
-            }
+            // The floor holds this request before it is asked for: a named file growing beside it reads the board
+            // short of these bytes, so two claims on a volume's last bytes cannot both be told there is room.
+            self.daemon.reserve(WORKING_CONSUMER_ID, disk, floor.asking(scratch.volume, wanted));
+            // refused between reading the board and leasing: that volume's room is gone, the next is asked
+            let backing = self.daemon.acquire_guarded(&working(scratch.volume, wanted)).ok()?;
+            self.daemon.reserve(WORKING_CONSUMER_ID, disk, floor.granted(scratch.volume, wanted));
+            Some((scratch, backing))
         }) else {
             continuum_base::probe!(class = "blocks.region.no_flash", bytes = wanted, volumes = ?self.flash.iter().map(|s| s.volume).collect::<Vec<_>>(),
                 "no volume the flash tier is on has room for a region's backing");
@@ -151,7 +191,7 @@ impl Regions for Topology {
             false => None,
         };
         let tier = if memory.is_some() { self.memory } else { TierKind::Flash };
-        Ok(Region::scratch(tier, &scratch.dir, bytes)?.claimed(Box::new(Leased { daemon: Arc::clone(&self.daemon), _backing: Some(backing), memory, bytes: wanted })))
+        Ok(Region::scratch(tier, &scratch.dir, bytes)?.claimed(Box::new(Leased { daemon: Arc::clone(&self.daemon), _backing: Some(backing), memory, bytes: wanted, working_on: Some(scratch.volume) })))
     }
 
     fn create_named(&self, path: &std::path::Path, bytes: usize) -> Result<Region, RegionRefusal> {
@@ -168,7 +208,7 @@ impl Regions for Topology {
             .map_err(|_| RegionRefusal::NoRoom { bytes, tier: self.memory })?;
         let mapping = MappedRegion::create_new(path, bytes)?;
         Ok(Region::opened(self.memory, mapping).claimed(Box::new(Leased {
-            daemon: Arc::clone(&self.daemon), _backing: Some(backing), memory: Some(memory), bytes: wanted,
+            daemon: Arc::clone(&self.daemon), _backing: Some(backing), memory: Some(memory), bytes: wanted, working_on: None,
         })))
     }
 
@@ -178,7 +218,7 @@ impl Regions for Topology {
         let (bytes, kind) = (mapping.len(), memory_kind(self.memory));
         // the refusal is typed and its one caller reports it (`live.media_channel.rejected`): no second line here
         let memory = self.daemon.acquire_guarded(&lease(kind, bytes as u64)).map_err(|_| RegionRefusal::NoRoom { bytes, tier: self.memory })?;
-        Ok(Region::opened(self.memory, mapping).claimed(Box::new(Leased { daemon: Arc::clone(&self.daemon), _backing: None, memory: Some(memory), bytes: bytes as u64 })))
+        Ok(Region::opened(self.memory, mapping).claimed(Box::new(Leased { daemon: Arc::clone(&self.daemon), _backing: None, memory: Some(memory), bytes: bytes as u64, working_on: None })))
     }
 
     /// Memory a device adapter allocates itself has no scratch to start on and nowhere to be demoted to: it is

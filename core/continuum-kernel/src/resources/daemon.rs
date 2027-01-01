@@ -184,6 +184,8 @@ pub struct ResourceDaemon {
     /// what it decides. Grows after startup (no restart), like `consumers`; each observer is
     /// panic-isolated so one broken consumer can't abort the reconcile tick.
     tick_observers: RwLock<Vec<Arc<dyn Fn(&LeaseBoard) + Send + Sync>>>,
+    /// What working forms hold on each volume and the floor that measures (`topology::working_floor`).
+    working_floor: super::topology::working_floor::WorkingFloor,
     /// The holders of elastic leases, by their lease's core entry, with what each declared: who the law's shrinks
     /// and offers of room are delivered to.
     holders: Mutex<std::collections::HashMap<continuum_sage::place::AskId, (Arc<dyn shrink::Holder>, super::ledger::Elastic)>>,
@@ -240,6 +242,7 @@ impl ResourceDaemon {
             channel,
             evict_tx,
             evict_rx: Mutex::new(evict_rx),
+            working_floor: Default::default(),
             config,
             last_account_shapes: Mutex::new(std::collections::BTreeMap::new()),
             tick_observers: RwLock::new(Vec::new()),
@@ -374,6 +377,11 @@ impl ResourceDaemon {
     pub fn reserve(&self, consumer_id: impl Into<String>, kind: ResourceKind, min_bytes: u64) {
         let mut g = self.governor.lock();
         g.reserve(consumer_id, kind, min_bytes);
+    }
+
+    /// The one count of working forms on this board's volumes.
+    pub fn working_floor(&self) -> &super::topology::working_floor::WorkingFloor {
+        &self.working_floor
     }
 
     /// This consumer's plannable headroom: global available minus every OTHER
