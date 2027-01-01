@@ -40,7 +40,7 @@ pub use kv_home::{KvCopied, KvHome, LiveFiles};
 pub use lesson::Learns;
 use graphs::{KeptGraphs, Resident};
 use kv_home::KvMemory;
-pub use kept::{HandedOver, KeptAt, KeptKey, KeptRefusal, KeptTake, Leaving, Lost, Restored, SealedName, TakenBack};
+pub use kept::{HandOverCost, HandedOver, KeptAt, KeptKey, KeptRefusal, KeptTake, Leaving, Lost, Restored, SealedName, TakenBack};
 pub use seal::{KeptContent, KeptSeal, RowsDigest, Seal};
 pub use learn::LearnReply;
 

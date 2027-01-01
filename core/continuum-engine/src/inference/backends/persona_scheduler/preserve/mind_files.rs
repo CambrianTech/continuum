@@ -395,6 +395,7 @@ impl Preserved {
         let syncing = std::time::Instant::now();
         let handed = blocks.hand_over_kept(sealed, &self.dir, generation_number); // cold: a hand-over to disk at a stop or fault
         cost.slabs = syncing.elapsed();
+        let within = handed.cost;
         let pairing = std::time::Instant::now();
         for at in handed.kept {
             let Some(slot) = CheckpointSlot::from_index(at.slot) else { continue }; // a number we did not issue is not ours — cold: never today
@@ -420,7 +421,7 @@ impl Preserved {
             continuum_base::probe!(class = "persona.engine.checkpoint_not_preserved", persona = %persona, end = end, slot = ?slot, why = %why, "a checkpoint of hers was not handed over; a rewind past it after the restart re-prefills from the one below"); // cold: a stop-time loss, once per point
         }
         let checkpoints = crossed; // cold: every point the manifest will name is durable beside its header before it can
-        continuum_base::probe!(class = "persona.engine.checkpoints_preserved", persona = %persona, count = checkpoints.len() as u64, bytes, took_ms = began.elapsed().as_millis() as u64, warm_attempted = cost.warm_attempted, warm_crossed = cost.warm_crossed, warm_bytes = cost.warm_bytes, warm_ms = cost.warm.as_millis() as u64, sealed_attempted = cost.sealed_attempted, sealed_crossed = cost.sealed_crossed, sealed_fresh = cost.sealed_fresh, sealed_known = cost.sealed_known, sealed_claimed = cost.sealed_claimed, proved_at_rewind = proved, sealed_header_ms = cost.sealed_headers.as_millis() as u64, slab_ms = cost.slabs.as_millis() as u64, companion_ms = cost.companions.as_millis() as u64, "her checkpoints handed over with her blocks");
+        continuum_base::probe!(class = "persona.engine.checkpoints_preserved", persona = %persona, count = checkpoints.len() as u64, bytes, took_ms = began.elapsed().as_millis() as u64, warm_attempted = cost.warm_attempted, warm_crossed = cost.warm_crossed, warm_bytes = cost.warm_bytes, warm_ms = cost.warm.as_millis() as u64, sealed_attempted = cost.sealed_attempted, sealed_crossed = cost.sealed_crossed, sealed_fresh = cost.sealed_fresh, sealed_known = cost.sealed_known, sealed_claimed = cost.sealed_claimed, proved_at_rewind = proved, sealed_header_ms = cost.sealed_headers.as_millis() as u64, slab_ms = cost.slabs.as_millis() as u64, slab_digest_ms = within.digested.as_millis() as u64, slab_digest_bytes = within.digested_bytes, slab_flush_ms = within.flushed.as_millis() as u64, slab_name_ms = within.named.as_millis() as u64, companion_ms = cost.companions.as_millis() as u64, "her checkpoints handed over with her blocks");
         let (record, kv) = (generation.record(persona), generation.kv(persona));
         let in_kv = blocks.hand_over(&self.path(&record), &self.path(&kv), generation.number())?;
         Ok(PreservedMind {
