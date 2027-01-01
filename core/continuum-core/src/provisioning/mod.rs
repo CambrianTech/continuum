@@ -24,6 +24,7 @@ pub mod model_source;
 pub mod placement_planner;
 pub mod provisioner;
 pub mod scaling;
+pub mod voice_source;
 
 pub use avatar_source::AvatarSource;
 pub use cache::{reconcile, CacheDecision, CacheEntry, ProvisionPlan};
@@ -38,6 +39,7 @@ pub use placement_planner::{
     grid_has_fit, resolve_from_footprint, resolve_placement, PlacementResolution,
 };
 pub use provisioner::{EvictionReport, Provisioner};
+pub use voice_source::VoiceSource;
 pub use scaling::{DefaultScalingPolicy, DemandContext, ScalingPolicy};
 
 /// What kind of artifact this is — for routing + human-readable provisioning reports.

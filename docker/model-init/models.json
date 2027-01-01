@@ -77,14 +77,6 @@
       "size_gb": 0.063,
       "description": "Piper TTS — high-quality voice synthesis."
     },
-    "kokoro-82m": {
-      "kind": "tts",
-      "hf_repo": "onnx-community/Kokoro-82M-v1.0-ONNX",
-      "format": "onnx",
-      "files": ["onnx/model_q8f16.onnx", "voices.bin"],
-      "size_gb": 0.08,
-      "description": "Kokoro 82M ONNX TTS — high quality, lightweight."
-    },
     "silero-vad": {
       "kind": "vad",
       "hf_repo": "onnx-community/silero-vad",
@@ -156,7 +148,7 @@
 
   "auto_download": {
     "_doc": "Models that model-init container should pre-pull at first compose-up. Runs on every host (Mac/Linux/Windows) — replaces the Mac-only `docker model pull` flow which had no Linux equivalent.",
-    "always": ["AllMiniLML6V2", "whisper-base-en", "piper-libritts-r-medium", "kokoro-82m", "silero-vad"],
+    "always": ["AllMiniLML6V2", "whisper-base-en", "piper-libritts-r-medium", "silero-vad"],
     "by_tier": {
       "mba":  ["qwen3.5-0.8b-general"],
       "mid":  ["qwen3.5-2b-general"],

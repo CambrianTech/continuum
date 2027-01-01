@@ -122,7 +122,7 @@ LABEL org.opencontainers.image.source=https://github.com/CambrianTech/continuum
 # which cover AMD, virtio-GPU (krunkit), and software fallback. Nvidia
 # proprietary users mount their own ICD via docker run --device/--gpus.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates libssl3t64 libpq5 curl netcat-openbsd \
+    ca-certificates libssl3t64 libpq5 curl netcat-openbsd espeak-ng \
     libglib2.0-0t64 libgomp1 \
     libvulkan1 mesa-vulkan-drivers vulkan-tools \
     && rm -rf /var/lib/apt/lists/*

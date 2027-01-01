@@ -57,6 +57,9 @@ async fn synthesize_speech_impl(
         Some(name) => tts::synthesize_with(text, voice_id, name, gender_hint).await,
         None => {
             if !tts::is_initialized() {
+                if tts::none_here() {
+                    return Err(TTSError::ModelNotLoaded("no voice model is on this node yet".into()));
+                }
                 tts::initialize().await?;
             }
             tts::synthesize(text, voice_id, gender_hint).await
@@ -109,60 +112,6 @@ mod tests {
             msg.contains("not found") || msg.contains("Adapter"),
             "Error should mention adapter not found: {}",
             msg
-        );
-    }
-
-    /// Full Kokoro integration test — requires model files and espeak-ng
-    #[test]
-    #[ignore] // Run with: cargo test --package continuum-core -- --ignored tts_service
-    fn test_synthesize_kokoro_full() {
-        // Set CWD to jtag root so model paths resolve
-        let original_cwd = std::env::current_dir().unwrap();
-        let candidates = [
-            crate::live::audio::model_root::voice_model_path("kokoro"),
-            std::path::PathBuf::from("../../models/kokoro"),
-        ];
-        if let Some(models_dir) = candidates.into_iter().find(|p| p.is_dir()) {
-            let jtag_root = models_dir.parent().unwrap().parent().unwrap();
-            std::env::set_current_dir(jtag_root).unwrap();
-        }
-
-        // This test exercises the full path: tts_service -> registry -> kokoro adapter
-        // -> espeak-ng phonemize -> vocab tokenize -> ONNX inference -> resample
-        let result = synthesize_speech_sync(
-            "This is a full integration test of the Kokoro TTS pipeline.",
-            Some("af"),
-            Some("kokoro"),
-            None,
-        );
-
-        std::env::set_current_dir(original_cwd).unwrap();
-
-        let synthesis = result.expect("Kokoro synthesis should succeed");
-        assert!(
-            synthesis.samples.len() > 1000,
-            "Should produce >1000 samples"
-        );
-        assert_eq!(
-            synthesis.sample_rate,
-            continuum_base::audio_constants::AUDIO_SAMPLE_RATE
-        );
-        assert!(synthesis.duration_ms > 500, "Sentence should be >500ms");
-
-        // Audio should not be silence
-        let max_amplitude = synthesis.samples.iter().map(|s| s.abs()).max().unwrap_or(0);
-        assert!(
-            max_amplitude > 100,
-            "Audio should not be silence, max: {}",
-            max_amplitude
-        );
-
-        println!(
-            "Kokoro TTS service: {} samples, {}Hz, {}ms, max amp: {}",
-            synthesis.samples.len(),
-            synthesis.sample_rate,
-            synthesis.duration_ms,
-            max_amplitude
         );
     }
 

@@ -118,7 +118,31 @@ for weights/avatars/voices, the way the ResourceGovernor owns VRAM ([[resource-a
 So `provision(plan)` is really `reconcile(plan, disk_budget)`: ensure the pinned set
 is on disk, evicting unpinned cache as needed, refusing loudly if impossible.
 
-## A node's voice is a provisioned artifact (Proposed, card 197dc8b9)
+## A node's voice is a provisioned artifact (slice 1 built, cards 197dc8b9 and 034d4067)
+
+**Slice 1, 2027-01-01.** Kokoro's three files are `live/audio/voice_catalog.rs` entries, each pinned;
+`provisioning::VoiceSource` projects them; `modules/floor_fetch.rs` brings the absent ones (`Missing::Voice`,
+after a mind, her sight and her embedder) through the room-checked placement models use
+(`model_catalog::place_with_room`), then starts the speech engine. The adapter opens the catalogued files
+under `genome/models/kokoro-82m`; its nine-name ladder, its legacy `vocab.json` reader and the tests that
+changed the working directory are gone, as are Kokoro's stanza in `download-voice-models.sh` and its entry
+in `docker/model-init/models.json`. A node that tried every adapter and started none remembers it until a
+voice file arrives, instead of walking the adapters again for each line said. Found on the M5 the same day:
+its checkout held voice files under `tools/models` that the service-started core, running from its home,
+never looked at. Still to do: hearing and the VAD through the source (slice 2, which deletes
+`model_root.rs`), the typed cause of "no voice here" in `Channels`, and pinning the set in the
+`ProvisionPlan`. The tokenizer's and speaker's digests were measured on files the old script fetched, not
+read from the host's listing: the first live fetch is their check.
+
+**What a fresh clone gets, with no step by hand** (2027-01-01). A voice has two kinds of parts and each has one owner:
+
+| Part | Owner | How it arrives |
+|---|---|---|
+| Kokoro's model, tokenizer and eleven speakers (thirteen pinned files; one speaker per voice id, so two residents given two voices sound like two people, and a speaker not fetched yet is reported, never replaced by another's) | `live/audio/voice_catalog.rs`, projected by `provisioning::VoiceSource` | `modules/floor_fetch.rs` fetches the absent ones into `~/.continuum/genome/models/kokoro-82m`, verifies each sha256 and length, then starts the speech engine; no restart, no command, no working directory involved |
+| `espeak-ng`, the phonemizer Kokoro calls | `tools/scripts/install-manifest.toml`, module `espeak-ng` | `tools/scripts/install.sh` installs it (Homebrew, apt); the three core runtime images carry it; on Windows the manifest's winget row (machine scope; install not yet run-verified) |
+
+A node without the phonemizer says so when the adapter starts ("Failed to run espeak-ng", in the adapter's start line), never at a resident's first line. `ESPEAK_NG_BIN` names the program when it is not on the service's `PATH`. Measured on the M5 (build a92cc19691, service working directory `~/.continuum`, which is not the repository): first tick 04:39:42Z named the three files as lacking, second tick 04:41:45Z placed all three (`provisioning.fetched`, no error), the adapter was serving at 04:41:47Z (`provisioning.voice started=true`).
+
 
 **Measured, 2026-12-28.** No node of ours can speak. At boot each of the three logs the same lines
 (the M5 14:22:31Z on canary d90e9b6257, the Intel Mac 15:04:42Z, the 5090 14:30:47Z): `kokoro`,
