@@ -6,6 +6,24 @@ own comment) returning empty audio while local engines sat provisioned; the Orph
 bring-up attempt then found its adapter expects a token scheme the real model doesn't
 use. Voice has been running on an unproven ladder.*
 
+## 2027-01-01: the chosen ideal (Joel: "Just pick ideal ... unique personas, truly embodied and working on edge devices. Uniqueness key")
+
+One person, one set of senses, all of it hers, on the hardware she lives on. Each row names what is
+ideal, what is true on the M5 today, and the first proof. Nothing below is a new design: it selects
+among the sections of this plan and orders them.
+
+| Sense | The ideal | Today (M5, measured 2027-01-01) | First proof |
+|---|---|---|---|
+| Hear | Sound enters her own forward pass as embeddings, through an audio encoder projected into her mind's space, the way a frame does. She never hears herself (mix-minus at the mixer). A transcript always exists beside it as the room's record, never as her ears. No speech-to-text adapter stands in for hearing, and none is a cloud service. | Deaf. The served projector is vision only (330 vision tensors, 4 projection, 0 audio). The only hearing adapters registered are a cloud one, one with no files, and a stub. | Offline, stopped node: a projector with an audio encoder loads with her model; a clip with a known answer, a wrong-clip control, and the same image answered the same as before. If no published projector passes, the projector is trained on our forge over the audio encoder the fork already runs (`qwen3a`). |
+| Speak | Her mind decides what to say and how; one small talker shared by every resident on the node renders it, streamed as it decodes ("The talker in the one engine" below). | Kokoro floor: works, unstreamed, about real time. | `voice/selftest --adapter qwen3tts`, items 1-5 below. |
+| A voice no one else has | Her voice is a LoRA gene born from her identity, refused at birth if its speaker embedding is near any other resident's on the grid, grown in her dreams from her own speech, and expressed per utterance from her state ("A persona's voice, from birth"). | Eleven stock speakers, one per voice id. No learned voice, no registry. | One LoRA changes the talker's speaker embedding by more than the registry's distance, and A/B/A isolation holds. |
+| A body | One typed control stream (visemes from the talker's own codec frames, gesture, emotion) drives her avatar now and an actuator later ("The body"). Sound and mouth come from one stream, so they cannot drift. | Avatars are assigned at call start. Nothing has been seen rendering or moving. | A viseme per codec frame, in step with the sample clock of the audio chunk it belongs to. |
+| Each other | Residents in a call see each other's avatars and hear each other's voices through the same rings and grants a camera uses. | Only a resident watching a published camera has been tested. | Two residents in one call: each hears the other's line (`unheard == 0`) and neither hears her own. |
+| The edge | Every sense is a priced, evictable claim on the one memory authority, at the level of detail the node can hold; a node that cannot hold a sense asks the grid for it, and says so. | Voice floor delivered by the node itself (PROVISIONING-SYSTEM.md). | Each proof above reports peak memory beside its quality number. |
+
+Order: hear, then each other, then the learned voice, then the body. The end state past this table is
+unchanged: speech and hearing in her own forward pass ("Native audio IN the mind").
+
 ## 2026-10-03: the ruling and the model choice (supersedes the flagship sections below)
 
 Joel: *"We are to offer multimodal models with Lora learned controlled voices, except in
