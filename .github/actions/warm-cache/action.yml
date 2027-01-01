@@ -31,13 +31,19 @@ runs:
         # stream into the log when a build is red (card 760d8496): without it this job's
         # whole receipt on failure was cargo's summary line and nothing else, because
         # --message-format=json sends the diagnostics to warm.jsonl instead of the console.
+        # One invocation for every crate job's tests: cargo unifies features per invocation, so a build per
+        # crate compiled the engine's native tree once per distinct resolution (four trees of 6.5 GB and the
+        # engine crate nine times, 2027-01-01). Each crate's own features are named as crate/feature.
+        packages=(); features=()
         for target in "${targets[@]}"; do
-          IFS=$'\t' read -r crate features <<< "$target"
-          echo "::group::$crate ($features)"
-          bash tools/scripts/ci-cargo-build.sh warm.jsonl -- \
-            cargo test --locked -p "$crate" --lib --profile dev-fast --features "$features" --no-run --message-format=json
-          echo "::endgroup::"
+          IFS=$'\t' read -r crate crate_features <<< "$target"
+          packages+=(-p "$crate")
+          IFS=',' read -ra each <<< "$crate_features"
+          for feature in "${each[@]}"; do features+=("$crate/$feature"); done
         done
+        joined=$(IFS=,; echo "${features[*]}")
+        bash tools/scripts/ci-cargo-build.sh warm.jsonl -- \
+          cargo test --locked "${packages[@]}" --lib --profile dev-fast --features "$joined" --no-run --message-format=json
         core_features=$(node -p 'require("./tools/scripts/ci-change-scope.cjs").TEST_FEATURES["continuum-core"]')
         bash tools/scripts/ci-cargo-build.sh warm.jsonl -- \
           cargo test --locked -p continuum-core --bin continuum --profile dev-fast --features "$core_features" --no-run --message-format=json
