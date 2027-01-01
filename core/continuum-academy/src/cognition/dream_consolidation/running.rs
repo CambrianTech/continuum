@@ -217,15 +217,30 @@ pub(super) struct Passes {
     minds: Arc<Mutex<Minds>>,
     tasks: Mutex<JoinSet<()>>,
     engine: EngineReady,
+    /// Whether the node is stopping: the door every resident turn is admitted through, read here too.
+    stopping: fn() -> bool,
 }
 
 impl Passes {
     pub(super) fn new(engine: EngineReady) -> Self {
-        Self { minds: Arc::default(), tasks: Mutex::new(JoinSet::new()), engine }
+        Self { minds: Arc::default(), tasks: Mutex::new(JoinSet::new()), engine, stopping: crate::cognition::turn_ingress::is_closing }
     }
 
-    /// The one pass `persona` may run now, through selection and inference; `None` while one runs.
+    /// These passes behind `stopping` in place of the process's stop door, which a test cannot close for itself alone.
+    #[cfg(test)]
+    pub(super) fn behind(mut self, stopping: fn() -> bool) -> Self {
+        self.stopping = stopping;
+        self
+    }
+
+    /// The one pass `persona` may run now, through selection and inference; `None` while one runs, and once the
+    /// node is stopping: a pass admitted then asks an engine that is handing its minds over, so its generations only
+    /// queue and end unanswered (the M5, 2027-01-01 13:54Z: four, during a 232 s stop). What it would have asked
+    /// stays where it is: a pass records what it reviewed only as it finishes, so the next core asks it.
     pub(super) fn admit(&self, persona: Uuid, stay: Stay) -> Option<Permit> {
+        if (self.stopping)() {
+            return None;
+        }
         let pass = Uuid::now_v7();
         let mut minds = self.minds.lock();
         if minds.running.contains_key(&persona) {
