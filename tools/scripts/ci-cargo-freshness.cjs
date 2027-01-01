@@ -20,6 +20,13 @@
 // `prune-test-executables` deletes the test binaries a build produced before its target dir is
 // cached. A crate job only runs when that crate or a dependency changed, so its test binary is
 // always rebuilt; caching it only made every restore slower.
+//
+// Our own crates stay in the cache: a job then compiles the crates a pull request changed and their
+// dependents, nothing else. They were dropped while the whole target dir was 12,256,983,763 bytes
+// compressed (warm run 53065897814, 2027-01-01 02:28Z) against a 10 GB repository allowance; with
+// the test executables and the engine's native object files gone it is 2.27 GB without them (run
+// 53107910508), and our crates add 4.27 GB before compression. The warming job's budget step
+// refuses a save that does not fit.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -143,25 +150,35 @@ function settle({ root, prefix, matchedKey, cargoHome, crateDirs, log = console.
   return { settled: true, commit, ...work };
 }
 
-// Test executables named by cargo's --message-format=json compiler-artifact records.
-function testExecutables(jsonl) {
-  const out = new Set();
+// cargo's --message-format=json compiler-artifact records, one per line; anything else is skipped.
+function artifacts(jsonl) {
+  const out = [];
   for (const line of jsonl.split('\n')) {
     if (!line.startsWith('{')) continue;
     let msg; try { msg = JSON.parse(line); } catch { continue; }
-    if (msg.reason === 'compiler-artifact' && msg.profile?.test === true && typeof msg.executable === 'string') out.add(msg.executable);
+    if (msg.reason === 'compiler-artifact') out.push(msg);
   }
-  return [...out];
+  return out;
 }
 
-function pruneTestExecutables(files, log = console.log) {
+// Test executables named by those records.
+function testExecutables(jsonl) {
+  return [...new Set(artifacts(jsonl)
+    .filter(msg => msg.profile?.test === true && typeof msg.executable === 'string')
+    .map(msg => msg.executable))];
+}
+
+// Deletes what `named` reads out of each build stream; reports the count and the bytes.
+function prune(files, named, what, log = console.log) {
   let count = 0; let bytes = 0;
-  for (const file of files) for (const exe of testExecutables(fs.readFileSync(file, 'utf8'))) {
-    try { bytes += fs.statSync(exe).size; fs.unlinkSync(exe); count++; } catch { /* already gone */ }
+  for (const file of files) for (const artifact of named(fs.readFileSync(file, 'utf8'))) {
+    try { bytes += fs.statSync(artifact).size; fs.unlinkSync(artifact); count++; } catch { /* already gone */ }
   }
-  log(`Pruned ${count} test executables (${(bytes / 1e9).toFixed(2)} GB) from the cached target dir.`);
+  log(`Pruned ${count} ${what} (${(bytes / 1e9).toFixed(2)} GB) from the cached target dir.`);
   return { count, bytes };
 }
+
+const pruneTestExecutables = (files, log) => prune(files, testExecutables, 'test executables', log);
 
 if (require.main === module) {
   const [command, ...args] = process.argv.slice(2);
