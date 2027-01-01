@@ -254,9 +254,8 @@ impl Preserved {
                 // the one these values, this extent's length and the recorded rows digest give, so a record carrying
                 // another point's values is lost here and never sealed again at a later stop (Codex, 2027-01-01). A
                 // point a stop of the first layout left is read once and checked as that stop sealed it, so it is
-                // known from its bytes. Nothing is written for it here. By now `tier.restore` and `restore_kept` have
-                // taken her files over: where takeover moves (`Takeover` `Moves`) that stop's generation is already
-                // consumed, exactly as before this layout, and only where it clones does it stand until the next stop.
+                // known from its bytes. Nothing is written for it here, and that stop's generation stands under every
+                // takeover until this core's own stop is published (`takeover.rs`).
                 let content = bound.and_then(|(handle, header)| {
                     let seal = Seal { generation: mind.generation, mind: MindId { persona: PersonaId(mind.persona), epoch: Epoch(mind.epoch) }, slot: record.slot, end: record.end, basis: &mind.basis, header };
                     let content = match point.at.seal {

@@ -471,13 +471,15 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
         let mut memory;
         let mut native = PersonaBlocks::new(self.ctx, owner_of(mind)).ok_or_else(|| refused(mind, "this context's memory has no persona move"))?;
         let bytes = native.file_storage(self.ctx, record, generation).map_err(|e| self::native(mind, "the fork refused her storage layout", e))?;
-        let (mapped, at, len) = KvMemory::restored(mind, kv, files, bytes).map_err(|_| refused(mind, "her KV file is absent or not the length her storage maps"))?;
+        let (mapped, at, len) = KvMemory::restored(mind, kv, files, bytes).map_err(|why| match why {
+            kv_home::TakeoverRefusal::NoGrant { .. } => refused(mind, "the drive has no room for this core's copy of her KV file; the stop's stays as it is"),
+            kv_home::TakeoverRefusal::File(_) => refused(mind, "her KV file is absent or not the length her storage maps"),
+        })?;
         memory = mapped;
         // SAFETY: `memory` owns the mapping and is held in her `Blocks` after `native`, so it outlives the fork
         // blocks that view it; nothing but the fork writes it.
         unsafe { native.attach_storage(self.ctx, at, len) }.map_err(|refusal| self::native(mind, "the fork refused her KV file as her storage", refusal))?;
         native.read_file(record, generation).map_err(|e| self::native(mind, "the fork refused her record", e))?;
-        memory.adopt(mind, files).map_err(|_| refused(mind, "her KV file could not be moved into this core's directory"))?;
         let kept = self.kept_for(mind);
         Ok(Blocks { native, saved: Saved::Restored, sight: visual::Boundary::default(), memory, _resident: self.graphs.resident(), paging: continuum_blocks::Paging::default(), reached: 0, kept })
     }

@@ -65,6 +65,15 @@ pub fn publish_new(from: &Path, to: &Path) -> io::Result<()> {
     fence(&published, to)
 }
 
+/// A second name, `to`, for the file at `from`, durable, refusing (`AlreadyExists`) to replace one there. `from`
+/// keeps its name: a file nobody writes is named by the stop before and the stop after at once, and either name's
+/// removal leaves the other whole. Both names are on one volume.
+pub fn link_new(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::hard_link(from, to)?;
+    let linked = OpenOptions::new().read(true).write(true).open(to)?;
+    fence(&linked, to)
+}
+
 /// Completes the durability fence of the opened file at `path`: its contents and its name. A
 /// visible name alone is not a durable receipt: a competing publisher may have created it but not
 /// yet fenced it. `file` must be writable (Windows flushes through the handle).

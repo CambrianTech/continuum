@@ -37,6 +37,10 @@ pub(super) enum StoreError {
     SecondWriter { dir: PathBuf },
     #[error(transparent)]
     Save(#[from] SaveError),
+    /// The node's grant owner is not reachable: where the drive makes no clones, a restored mind's own copy of her
+    /// KV file is granted there, so no mind is taken over without it.
+    #[error("minds' live files need the node's resource board: {0}")]
+    Node(#[from] continuum_kernel::resources::topology::NoNode),
 }
 
 /// One preserved mind: who she is, her genes, the stop that handed her over, and her three files in
@@ -396,7 +400,9 @@ impl Preserved {
         if reclaimed.instances > 0 {
             continuum_base::probe!(class = "persona.kv_home.reclaimed", instances = reclaimed.instances as u64, bytes = reclaimed.bytes, "live KV of copies that are gone was reclaimed");
         }
-        continuum_persona_llama::LiveFiles::over(instance).map_err(|source| StoreError::Dir { dir: root, source })
+        // only the drive is asked of these regions (`Regions::backed`): her mapping is charged where it is mapped
+        let regions = continuum_kernel::resources::topology::Topology::node(continuum_blocks::TierKind::Ram)?;
+        continuum_persona_llama::LiveFiles::over(instance, std::sync::Arc::new(regions)).map_err(|source| StoreError::Dir { dir: root, source })
     }
 
     /// This node's directory for what outlives its engine: minds' files and the lane's learned state.

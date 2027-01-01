@@ -10,7 +10,7 @@ use std::sync::{Arc, Weak};
 use continuum_blocks::slab::{Extent, Place, Reserved, Slab, SlabRefusal};
 use continuum_blocks::{Region, RegionRefusal, TierKind};
 use continuum_persona_engine::persona::MindId;
-use super::kv_home::{KvFile, KvMemory, Takeover};
+use super::kv_home::{KvFile, KvMemory, Takeover, TakeoverRefusal, Use};
 use super::seal::{KeptContent, KeptSeal, RowsDigest, Seal};
 
 /// Which of a stream's slabs an extent lies in. Ids only grow, so a slab's file is never another's by name.
@@ -36,7 +36,7 @@ pub enum KeptTake {
 pub(super) enum KeptHome {
     /// Sparse files in this core's directory of live files, mapped: an untouched page costs neither memory nor drive.
     /// A file a stop left is taken over the way her KV file is (`takeover`).
-    Mapped { dir: PathBuf, takeover: &'static dyn Takeover },
+    Mapped { dir: PathBuf, takeover: Arc<dyn Takeover> },
     /// Host memory (a context that is not the Core's shape; examples).
     Native,
 }
@@ -56,6 +56,8 @@ pub enum KeptRefusal {
     Outlived { slab: u32 },
     #[error("her kept points' file: {0}")]
     File(#[from] std::io::Error),
+    #[error("no room on the drive for a copy of the {bytes} bytes her kept points' file holds")]
+    NoGrant { bytes: u64 },
     #[error("slab {slab} is recorded as {recorded} bytes and its file holds {found}")]
     Length { slab: u32, recorded: u64, found: u64 },
     #[error("a stop recorded kept points for a stream whose points are host memory, which crosses no stop")]
@@ -126,11 +128,9 @@ impl Restored {
 
     /// A point a stop of the first layout left, brought to this one: its rows are read once, checked against the
     /// digest that stop recorded under `seal`, and hashed alone, so they are known from the bytes. This writes
-    /// nothing; this core's own stop publishes the next generation in this layout. Whether a core that dies before
-    /// then finds that stop's files again is the takeover's doing, not this function's: under `Clones` they are still
-    /// where the stop left them and the next start converts again; under `Moves` the start took them before this
-    /// ran, as it takes her KV file, and she starts cold. `None` is that rung lost; a point already of this layout
-    /// is not one to convert.
+    /// nothing; this core's own stop publishes the next generation in this layout. A core that dies before then leaves
+    /// that stop's files where they were (`takeover.rs`), and the next start converts again. `None` is that rung
+    /// lost; a point already of this layout is not one to convert.
     pub fn converted(&self, seal: &Seal<'_>) -> Option<RowsDigest> {
         let KeptSeal::First(first) = self.at.seal else { return None };
         self.rows.read(|rows| (seal.first_digest(rows) == first).then(|| RowsDigest::of(rows))) // cold: once per point, at a start on what a stop of the first layout left
@@ -334,7 +334,10 @@ impl KeptSlabs {
             return Err(KeptRefusal::Length { slab: id, recorded, found });
         };
         let live = dir.join(live_name(self.mind, id));
-        let mut file = takeover.open(kept, &live)?;
+        let file = takeover.open(kept, &live, Use::Read).map_err(|why| match why {
+            TakeoverRefusal::File(why) => KeptRefusal::File(why),
+            TakeoverRefusal::NoGrant { bytes } => KeptRefusal::NoGrant { bytes },
+        })?;
         let region = Region::opened(TierKind::Unified, continuum_blocks::MappedRegion::open_exact(file.path(), len)?);
         let slab = Slab::new(KeptKey { mind: self.mind, slab: id }, region);
         let mut taken = Vec::new();
@@ -343,7 +346,11 @@ impl KeptSlabs {
             let rows = slab.adopt(at.place, self.align).map_err(KeptRefusal::Slab)?;
             taken.push(Restored { at: *at, rows });
         }
-        takeover.keep(&mut file, &live)?;
+        if file.published() {
+            // the stop's own file, mapped where it lies: it is the last good generation until the next manifest, so
+            // no run of it is ever written again, whichever points are dropped; new points open another slab
+            slab.seal();
+        }
         let file = Some(LiveFile::of(&slab, file));
         self.slabs.push(Held { slab, file });
         self.next_id = self.next_id.max(id.saturating_add(1));
@@ -435,9 +442,25 @@ mod tests {
         KeptSlabs::new(mind, home, ROWS, 64)
     }
 
+    /// Every way a file is taken over that this filesystem allows: the copy-and-read adapter everywhere, clones
+    /// where it makes them. A test of what crosses a stop runs under each.
+    fn takeovers() -> Vec<Arc<dyn Takeover>> {
+        let probe = tempfile::tempdir().expect("a directory to ask the filesystem in");
+        let regions: Arc<dyn continuum_blocks::Regions> = Arc::new(continuum_blocks::fixtures::Pages(TierKind::Ram));
+        let mut every: Vec<Arc<dyn Takeover>> = vec![Arc::new(super::super::kv_home::Granted { regions })];
+        if matches!(continuum_host::cow_clone::clones_files(probe.path()), Ok(true)) {
+            every.push(Arc::new(super::super::kv_home::Clones));
+        }
+        every
+    }
+
+    fn mapped_by(dir: &Path, takeover: &Arc<dyn Takeover>) -> KeptHome {
+        KeptHome::Mapped { dir: dir.to_path_buf(), takeover: Arc::clone(takeover) }
+    }
+
+    /// A home for a stream that takes nothing over (its slabs are all new).
     fn mapped(dir: &Path) -> KeptHome {
-        let Ok(takeover) = super::super::kv_home::takeover_on(dir) else { panic!("test: how files in {} are taken over", dir.display()) };
-        KeptHome::Mapped { dir: dir.to_path_buf(), takeover }
+        mapped_by(dir, &(Arc::new(super::super::kv_home::Clones) as Arc<dyn Takeover>))
     }
 
     fn header(pos: i32) -> CheckpointHeader {
@@ -502,12 +525,18 @@ mod tests {
     // or stop accepted as hers, and a point's handle left outstanding unmapping a slab under it.
     #[test]
     fn kept_points_cross_a_stop_bound_to_their_rung_basis_header_and_stop() {
+        for takeover in &takeovers() {
+            kept_points_cross_a_stop_bound_to_their_rung_basis_header_and_stop_under(takeover);
+        }
+    }
+
+    fn kept_points_cross_a_stop_bound_to_their_rung_basis_header_and_stop_under(takeover: &Arc<dyn Takeover>) {
         let live = tempfile::tempdir().expect("this core's directory");
         let left = tempfile::tempdir().expect("where the stop leaves them");
         let next = tempfile::tempdir().expect("the next core's directory");
         let seal_of = |mind: MindId, slot: u32, end: u64| Seal { generation: 7, mind, slot, end, basis: "gene:1.0", header: header_of(mind, end as i32 - 1) };
         // a handle the ladder kept back views the slab: it is never unmapped, its points are lost, the handle reads on
-        let mut viewed = stream(mapped(live.path()));
+        let mut viewed = stream(mapped_by(live.path(), takeover));
         let (gone, held_back) = (keep(&mut viewed, 2), keep(&mut viewed, 3));
         let refused = viewed.hand_over([Leaving { seal: seal_of(viewed.mind, 1, 200), rows: gone, content: KeptContent::Fresh }], left.path(), 7);
         assert!(refused.kept.is_empty());
@@ -516,7 +545,7 @@ mod tests {
         drop(held_back);
         assert_eq!(std::fs::read_dir(left.path()).expect("read").count(), 0, "nothing of that slab was left for a start");
 
-        let mut hers = stream(mapped(live.path()));
+        let mut hers = stream(mapped_by(live.path(), takeover));
         let mind = hers.mind;
         let seal = |slot: u32, end: u64| seal_of(mind, slot, end);
         let (a, b) = (keep(&mut hers, 1), keep(&mut hers, 2));
@@ -525,7 +554,7 @@ mod tests {
         assert_eq!(done.kept.len(), 2);
         assert_eq!(std::fs::read_dir(left.path()).expect("read").count(), 1, "one file, named for the stop");
 
-        let start = || KeptSlabs::new(mind, mapped(next.path()), ROWS, 64);
+        let start = || KeptSlabs::new(mind, mapped_by(next.path(), takeover), ROWS, 64);
         // another stop's generation names another file: nothing is found, the points are lost, none is invented
         let wrong_stop = start().restored(&done.kept, left.path(), 8);
         assert!(wrong_stop.points.is_empty());
@@ -569,8 +598,8 @@ mod tests {
 
         // another stream's point (its slab has the same number), and points sealed for another mind, owner or stop:
         // each is reported lost by name, none is recorded against this stream's file, and her own point still goes
-        let mut mine = stream(mapped(live.path()));
-        let mut theirs = stream(mapped(live.path()));
+        let mut mine = stream(mapped_by(live.path(), takeover));
+        let mut theirs = stream(mapped_by(live.path(), takeover));
         let (own, foreign) = (keep(&mut mine, 5), keep(&mut theirs, 6));
         let (other_mind, other_stop, other_owner) = (keep(&mut mine, 7), keep(&mut mine, 8), keep(&mut mine, 9));
         let me = mine.mind;
@@ -610,9 +639,15 @@ mod tests {
     // was proved is sealed unread and proves again; rows altered in the file are refused at that rewind too.
     #[test]
     fn a_claim_carried_across_two_stops_is_never_blessed_until_its_bytes_prove_it() {
+        for takeover in &takeovers() {
+            a_claim_carried_across_two_stops_is_never_blessed_until_its_bytes_prove_it_under(takeover);
+        }
+    }
+
+    fn a_claim_carried_across_two_stops_is_never_blessed_until_its_bytes_prove_it_under(takeover: &Arc<dyn Takeover>) {
         let dirs: [tempfile::TempDir; 5] = std::array::from_fn(|_| tempfile::tempdir().expect("a directory"));
         let [live, left, next, left_again, last] = &dirs;
-        let mut hers = stream(mapped(live.path()));
+        let mut hers = stream(mapped_by(live.path(), takeover));
         let mind = hers.mind;
         let seal = |generation: u64, slot: u32, end: u64| Seal { generation, mind, slot, end, basis: "gene:1.0", header: header_of(mind, end as i32 - 1) };
         let rows = [keep(&mut hers, 1), keep(&mut hers, 2), keep(&mut hers, 3)];
@@ -623,7 +658,7 @@ mod tests {
         // between the stops: a's record is made to name where b's rows lie, and b's where a's do; c is left as it was
         let exchanged = [KeptAt { slab: b.slab, slab_bytes: b.slab_bytes, place: b.place, ..a }, KeptAt { slab: a.slab, slab_bytes: a.slab_bytes, place: a.place, ..b }, c];
 
-        let mut second = KeptSlabs::new(mind, mapped(next.path()), ROWS, 64);
+        let mut second = KeptSlabs::new(mind, mapped_by(next.path(), takeover), ROWS, 64);
         let back = second.restored(&exchanged, left.path(), 7);
         assert!(back.lost.is_empty(), "{:?}", back.lost);
         let mut leaving = Vec::new();
@@ -646,7 +681,7 @@ mod tests {
             assert_ne!(now_outer, then_outer, "under its own generation's seal");
         }
 
-        let mut third = KeptSlabs::new(mind, mapped(last.path()), ROWS, 64);
+        let mut third = KeptSlabs::new(mind, mapped_by(last.path(), takeover), ROWS, 64);
         let back = third.restored(&again.kept, left_again.path(), 8);
         assert!(back.lost.is_empty(), "{:?}", back.lost);
         for point in &back.points {
@@ -663,8 +698,14 @@ mod tests {
     // core dying mid-way would leave half done. It reads and returns: what that stop left is as it was.
     #[test]
     fn a_point_of_the_first_layout_is_read_once_and_known_or_lost() {
+        for takeover in &takeovers() {
+            a_point_of_the_first_layout_is_read_once_and_known_or_lost_under(takeover);
+        }
+    }
+
+    fn a_point_of_the_first_layout_is_read_once_and_known_or_lost_under(takeover: &Arc<dyn Takeover>) {
         let (live, left, next) = (tempfile::tempdir().expect("live"), tempfile::tempdir().expect("left"), tempfile::tempdir().expect("next"));
-        let mut hers = stream(mapped(live.path()));
+        let mut hers = stream(mapped_by(live.path(), takeover));
         let mind = hers.mind;
         let seal = |slot: u32| Seal { generation: 7, mind, slot, end: 100, basis: "gene:1.0", header: header_of(mind, 99) };
         let rows = keep(&mut hers, 4);
@@ -672,29 +713,93 @@ mod tests {
         let done = hers.hand_over([Leaving { seal: seal(0), rows, content: KeptContent::Fresh }], left.path(), 7);
         let [at] = done.kept.as_slice() else { panic!("test: the point crosses: {:?}", done.lost) };
         let old = [KeptAt { seal: KeptSeal::First(first_digest), ..*at }]; // as the stop before this layout recorded it
-        let mut start = KeptSlabs::new(mind, mapped(next.path()), ROWS, 64);
+        let mut start = KeptSlabs::new(mind, mapped_by(next.path(), takeover), ROWS, 64);
         let back = start.restored(&old, left.path(), 7);
         let [point] = back.points.as_slice() else { panic!("test: the point is taken back: {:?}", back.lost) };
         assert!(point.claim(&seal(0)).is_none(), "one digest over everything is no claim to carry unread");
         assert!(point.converted(&seal(1)).is_none(), "her rows under another rung are not that point");
         assert_eq!(point.converted(&seal(0)), Some(point.rows.read(RowsDigest::of)), "read once, known from the bytes");
         assert_eq!(point.at, old[0], "and nothing of what that stop recorded was rewritten");
-        // this core dies here, after converting and before any stop of its own (its points and slabs go with it).
-        // What the next start finds is the takeover's doing: a clone left the stop's file where it was and the point
-        // converts again; a move consumed it, with either layout, and the point is lost by name, never invented.
+        // this core dies here, after converting and before any stop of its own (its points and slabs go with it):
+        // the stop's file is where it was, under every takeover, and the point converts again
         drop(back);
         drop(start);
         let after = tempfile::tempdir().expect("the start after the death");
-        let found = KeptSlabs::new(mind, mapped(after.path()), ROWS, 64).restored(&old, left.path(), 7);
-        let Ok(clones) = continuum_host::cow_clone::clones_files(left.path()) else { panic!("test: what this filesystem can do") };
-        if clones {
-            let [again] = found.points.as_slice() else { panic!("test: a clone left the stop's generation whole: {:?}", found.lost) };
-            assert_eq!(again.converted(&seal(0)), Some(again.rows.read(RowsDigest::of)));
-        } else {
-            assert!(found.points.is_empty() && matches!(found.lost.as_slice(), [Lost { why: KeptRefusal::File(_), .. }]), "{:?}", found.lost);
-        }
+        let found = KeptSlabs::new(mind, mapped_by(after.path(), takeover), ROWS, 64).restored(&old, left.path(), 7);
+        let [again] = found.points.as_slice() else { panic!("test: the stop's generation is whole after a core died on it: {:?}", found.lost) };
+        assert_eq!(again.converted(&seal(0)), Some(again.rows.read(RowsDigest::of)));
         let now = Restored { at: *at, rows: keep(&mut stream(KeptHome::Native), 4) };
         assert!(now.converted(&seal(0)).is_none() && now.claim(&seal(0)).is_some(), "a point of this layout is claimed, never converted");
+    }
+
+    // what this catches (Codex on #6797 and card 6be564b2): a start that takes a stop's slab files in a way a dying core
+    // carries off or changes. The core is interrupted after taking a slab back, after every one, after live use (a
+    // restored point dropped and a new one kept, which must not land in the bytes a stop published), and as a stop
+    // that named its files for the next generation but never published its manifest; it is reopened each time. After
+    // each, a fresh start from the SAME manifest finds every recorded point, and each one's bytes prove its claim.
+    #[test]
+    fn a_stops_kept_points_outlive_every_death_of_the_core_that_took_them() {
+        for takeover in &takeovers() {
+            a_stops_kept_points_outlive_every_death_under(takeover);
+        }
+    }
+
+    fn a_stops_kept_points_outlive_every_death_under(takeover: &Arc<dyn Takeover>) {
+        let (first, left) = (tempfile::tempdir().expect("the first core's directory"), tempfile::tempdir().expect("the store"));
+        let mut hers = stream(mapped_by(first.path(), takeover));
+        let mind = hers.mind;
+        let seal = |generation: u64, slot: u32| Seal { generation, mind, slot, end: 100 + u64::from(slot), basis: "gene:1.0", header: header_of(mind, 99 + slot as i32) };
+        let (a, b, c) = (keep(&mut hers, 1), keep(&mut hers, 2), keep(&mut hers, 3));
+        let leaving = [(0, a), (1, b), (2, c)].map(|(slot, rows)| Leaving { seal: seal(7, slot), rows, content: KeptContent::Fresh });
+        let stop = hers.hand_over(leaving, left.path(), 7);
+        assert!(stop.lost.is_empty() && stop.kept.len() == 3, "{:?}", stop.lost);
+        let whole = |taken: &TakenBack, why: &str| {
+            assert!(taken.lost.is_empty() && taken.points.len() == 3, "{why}: {:?}", taken.lost);
+            for point in &taken.points {
+                let claimed = point.claim(&seal(7, point.at.slot));
+                assert!(claimed.is_some_and(|claimed| KeptContent::Claimed(claimed).proved_by(&point.rows)), "{why}: slot {} no longer proves", point.at.slot);
+            }
+        };
+        // the core dies with every slab taken back (one slab here: after the first and after every one are the same
+        // moment), holding its points: nothing of it is dropped, as nothing of a dead process is
+        let died = tempfile::tempdir().expect("a core that dies");
+        let mut dying = KeptSlabs::new(mind, mapped_by(died.path(), takeover), ROWS, 64);
+        let taken = dying.restored(&stop.kept, left.path(), 7);
+        whole(&taken, "the start itself");
+        std::mem::forget((dying, taken));
+
+        // reopened; this one lives a while: it drops a restored point and keeps a new one, then dies
+        let used = tempfile::tempdir().expect("a core that runs, then dies");
+        let mut running = KeptSlabs::new(mind, mapped_by(used.path(), takeover), ROWS, 64);
+        let mut taken = running.restored(&stop.kept, left.path(), 7);
+        whole(&taken, "after a core died holding every slab");
+        let dropped = taken.points.swap_remove(1);
+        let (was_in, was_at) = (dropped.at.slab, dropped.at.place);
+        drop(dropped);
+        let new = keep(&mut running, 9);
+        std::mem::forget((running, taken, new));
+
+        // reopened again, and stopped: its files carry the next generation's names, and it dies before a manifest
+        let stopped = tempfile::tempdir().expect("a core whose stop is never published");
+        let mut stopping = KeptSlabs::new(mind, mapped_by(stopped.path(), takeover), ROWS, 64);
+        let taken = stopping.restored(&stop.kept, left.path(), 7);
+        whole(&taken, "after a core dropped a restored point and kept a new one");
+        let at_the_dropped = taken.points.iter().find(|point| point.at.slab == was_in && point.at.place == was_at);
+        assert!(at_the_dropped.is_some_and(|point| point.rows.read(|rows| rows.iter().all(|byte| *byte == 2))), "a new point was written over a published one");
+        let leaving: Vec<Leaving<'_>> = taken.points.into_iter().map(|point| Leaving { seal: seal(8, point.at.slot), content: KeptContent::Fresh, rows: point.rows }).collect();
+        let unpublished = stopping.hand_over(leaving, left.path(), 8);
+        assert!(unpublished.lost.is_empty() && unpublished.kept.len() == 3, "{:?}", unpublished.lost);
+        drop(stopping);
+
+        // the manifest of stop 7 is still the published one, and it is whole
+        let again = tempfile::tempdir().expect("the start after the unpublished stop");
+        let mut last = KeptSlabs::new(mind, mapped_by(again.path(), takeover), ROWS, 64);
+        whole(&last.restored(&stop.kept, left.path(), 7), "after a stop that never published");
+        // and had stop 8 published, its own record would have been whole too
+        let next = tempfile::tempdir().expect("the start stop 8 would have had");
+        let published = KeptSlabs::new(mind, mapped_by(next.path(), takeover), ROWS, 64).restored(&unpublished.kept, left.path(), 8);
+        assert!(published.lost.is_empty() && published.points.len() == 3, "{:?}", published.lost);
+        assert!(published.points.iter().all(|point| point.claim(&seal(8, point.at.slot)).is_some_and(|claimed| KeptContent::Claimed(claimed).proved_by(&point.rows))));
     }
 
     // what this catches: a working slab's file (four parts), a staging file, a companion record or an altered number

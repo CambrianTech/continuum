@@ -48,6 +48,7 @@ uuid.workspace = true
 sha2 = { workspace = true, features = ["asm"] }
 
 [dev-dependencies]
+continuum-blocks = { workspace = true, features = ["test-fixtures"] } # fixtures::Drive: the grant a takeover copy asks
 tempfile = { workspace = true } # the persona_switch bench maps each mind's KV file in a temp directory
 
 [features]

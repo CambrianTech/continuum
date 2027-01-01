@@ -135,6 +135,9 @@ mod tests {
         fn held(&self, bytes: usize) -> Result<continuum_blocks::Hold, RegionRefusal> {
             Pages(TierKind::Ram).held(bytes)
         }
+        fn backed(&self, dir: &Path, bytes: usize) -> Result<continuum_blocks::Hold, RegionRefusal> {
+            Pages(TierKind::Ram).backed(dir, bytes)
+        }
     }
 
     fn wanted(generation: u32) -> Result<Wanted, &'static str> {

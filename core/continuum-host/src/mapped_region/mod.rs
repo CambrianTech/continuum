@@ -124,6 +124,29 @@ impl MappedRegion {
         Self::over(tempfile::tempfile_in(dir)?, len)
     }
 
+    /// The bytes the drive holds of the file at `path` below `len`: what [`Self::copy_written`] would write of it. A
+    /// sparse file (a mind's KV over her whole window) is far shorter here than its length.
+    pub fn written_bytes(path: &Path, len: usize) -> io::Result<u64> {
+        Ok(os::written(&File::open(path)?, sized(len)?)?.iter().map(|range| range.len() as u64).sum())
+    }
+
+    /// A NEW file at `to` holding what the file at `from` holds below `len`, sparse where it is: each written range is
+    /// copied by the file system's own calls, never through a mapping, so a drive that fills refuses with an error
+    /// where a mapped write would fault. A name that exists is refused (`AlreadyExists`) and left as it was; a copy
+    /// that stops part way is removed, so `to` is whole or absent. `from` is only read. Returns the bytes copied.
+    pub fn copy_written(from: &Path, to: &Path, len: usize) -> io::Result<u64> {
+        let len = sized(len)?;
+        let source = File::open(from)?;
+        let ranges = os::written(&source, len)?;
+        let copy = OpenOptions::new().read(true).write(true).create_new(true).open(to)?;
+        let copied = os::extend(&copy, len as u64).and_then(|()| copy_ranges(&source, &copy, &ranges));
+        if copied.is_err() {
+            drop(copy); // Windows refuses to remove an open file
+            std::fs::remove_file(to)?;
+        }
+        copied
+    }
+
     fn over(file: File, len: usize) -> io::Result<Self> {
         if file.metadata()?.len() < len as u64 {
             os::extend(&file, len as u64)?;
@@ -232,9 +255,52 @@ impl Drop for MappedRegion {
     }
 }
 
+/// `ranges` of `from` into the same places of `to`, each as one streamed copy.
+fn copy_ranges(mut from: &File, mut to: &File, ranges: &[Range<usize>]) -> io::Result<u64> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut copied = 0;
+    for range in ranges {
+        let (at, bytes) = (range.start as u64, range.len() as u64);
+        from.seek(SeekFrom::Start(at))?;
+        to.seek(SeekFrom::Start(at))?;
+        let moved = io::copy(&mut from.take(bytes), &mut to)?;
+        if moved != bytes {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the file ended inside a range it reported as written"));
+        }
+        copied += moved;
+    }
+    Ok(copied)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // what this catches: a takeover copy that fills a sparse file's holes (a mind's whole window allocated on a drive
+    // that held only her rows), copies other bytes than the source's, writes into the source, or leaves a torn or
+    // replaced file where it was refused.
+    #[test]
+    fn a_copy_holds_the_written_ranges_and_stays_sparse() {
+        let dir = tempfile::tempdir().expect("test: a temp dir");
+        let (from, to, len) = (dir.path().join("kept.kv"), dir.path().join("live.kv"), 64 * 1024 * 1024);
+        {
+            let mut region = MappedRegion::create(&from, len).expect("test: a named region");
+            region.as_mut_slice()[0] = 7;
+            region.as_mut_slice()[len - 1] = 9;
+            region.flush().expect("test: flush");
+        }
+        let written = MappedRegion::written_bytes(&from, len).expect("test: what the drive holds");
+        assert!(written > 0 && written < len as u64 / 64, "two touched pages: {written} bytes written of {len}");
+        assert_eq!(MappedRegion::copy_written(&from, &to, len).expect("test: copied"), written);
+        let copy = MappedRegion::open_exact(&to, len).expect("test: the copy, mapped");
+        assert_eq!((copy.as_slice()[0], copy.as_slice()[1], copy.as_slice()[len - 1]), (7, 0, 9));
+        assert!(os::allocated(&copy.file).expect("test: allocation") < len as u64 / 64, "the copy is sparse where its source is");
+        let refused = MappedRegion::copy_written(&from, &to, len).expect_err("test: a name that exists");
+        assert_eq!(refused.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(copy.as_slice()[len - 1], 9, "the file a refused copy found is as it was");
+        assert!(MappedRegion::copy_written(&dir.path().join("none"), &dir.path().join("never"), len).is_err(), "no source");
+        assert!(!dir.path().join("never").exists(), "nothing is made for a source that is not there");
+    }
 
     // what this catches: a mapped region that is not the file's own bytes (a copy, or a private
     // mapping), a demote that loses dirty pages, and a promote or reopen that reads anything but what
