@@ -83,18 +83,6 @@ pub(in crate::inference::backends::persona_scheduler) enum CheckpointBody {
     },
 }
 
-impl CheckpointBody {
-    /// This body as a reusable take buffer: only a warm one is. A sealed point's rows lie in its extent and the next
-    /// take writes there again; dropping this body gives its run back to her slab.
-    pub(super) fn into_warm_or_none(self) -> Option<llama::PersonaCheckpoint> {
-        match self {
-            Self::Warm(blocks) => Some(blocks),
-            Self::Sealed { .. } => None, // her extent goes back to the slab with the body
-        }
-    }
-
-}
-
 /// The proof a restored sealed point carries until its first rewind pays for it (§548, lazy in production per Codex
 /// on #6502): the seal her stop signed and the digest it committed over these rows. Boot reads no row for it — the
 /// bytes are read when, and if, she rewinds here first; a match clears the proof so no later rewind pays again, and
@@ -434,14 +422,12 @@ impl History {
             Boundary::Learned => learned,
         }
     }
-    /// The buffer her next `kind` checkpoint at `end` is taken into. A view end past her current one keeps the current
-    /// one as her previous view end and moves the one before it onto her ladder; a learned prefix past the latest
-    /// keeps the latest as the earliest while it is the earlier of the two.
-    pub(super) fn capture_buffer(
-        &mut self,
-        kind: Boundary,
-        end: usize,
-    ) -> Option<llama::PersonaCheckpoint> {
+    /// Keep her `kind` checkpoint, taken at `end` under `basis`, in its place. A view end past her current one keeps
+    /// the current one as her previous view end and moves the one before it onto her ladder; a settled front that
+    /// moved leaves its checkpoint on her ladder, never dropped; a learned prefix past the latest keeps the latest as
+    /// the earliest while it is the earlier of the two. Called once the take has succeeded: a refused take changes
+    /// nothing she keeps, so the point it would have replaced still rewinds her (card 27fa2c58).
+    pub(super) fn keep_at(&mut self, kind: Boundary, body: CheckpointBody, end: usize, basis: &Basis) {
         match kind {
             Boundary::View => {
                 let [view, previous, ..] = &mut self.kept;
@@ -452,7 +438,6 @@ impl History {
                     }
                 }
             }
-            // a settled front that moved leaves its checkpoint on her ladder, never dropped
             Boundary::Settled => {
                 let [.., settled] = &mut self.kept;
                 if settled.as_ref().is_some_and(|current| current.end != end) {
@@ -463,30 +448,13 @@ impl History {
             }
             Boundary::Learned => {
                 let [_, _, latest, earliest, _] = &mut self.kept;
-                if latest.as_ref().is_some_and(|prior| {
-                    prior.end < end && earliest.as_ref().is_none_or(|s| prior.end < s.end)
-                }) {
+                if latest.as_ref().is_some_and(|prior| prior.end < end && earliest.as_ref().is_none_or(|s| prior.end < s.end)) {
                     std::mem::swap(latest, earliest);
                 }
             }
         }
-        self.slot(kind)
-            .take()
-            .and_then(|s| s.body.into_warm_or_none())
-            .or_else(llama::PersonaCheckpoint::new)
-    }
-    pub(super) fn save(
-        &mut self,
-        kind: Boundary,
-        body: CheckpointBody,
-        end: usize,
-        basis: &Basis,
-    ) {
-        *self.slot(kind) = Some(KeptCheckpoint {
-            body,
-            end,
-            basis: basis.clone(),
-        });
+        // what stood in the slot goes with this assignment: a sealed point's run returns to her slab with its body
+        *self.slot(kind) = Some(KeptCheckpoint { body, end, basis: basis.clone() }); // cold: a boundary is kept once a turn, not per step
     }
 }
 pub(super) struct Snapshot {
@@ -532,6 +500,11 @@ pub(super) struct MarkPastHeld {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A point never taken through the fork: its handle alone, as a context without recurrent rows keeps it.
+    fn warm() -> CheckpointBody {
+        CheckpointBody::Warm(llama::PersonaCheckpoint::new().expect("a handle"))
+    }
 
     // what this catches (Codex on ed01c69eec): a history rewritten to the same length read as unchanged, so a back
     // buffer built for the old tokens would be swapped onto the new ones. Every write advances the revision; a cut and
@@ -596,24 +569,20 @@ mod tests {
     // what this catches (the M5, 2026-11-30 03:15:35Z): a rewrite just before her newest view end rewinding her past
     // every act to her head, because only the newest view end was kept (Atlas: 991 tokens rewritten, 168k re-prefilled).
     // Two view ends are kept: a change between them rewinds to the earlier, a cut below both keeps neither, and a third
-    // view end reuses the oldest buffer, so she never holds more than two.
+    // view end moves the oldest onto her ladder, so she never holds more than two as view ends.
     #[test]
     fn a_rewrite_before_her_newest_view_end_rewinds_one_act_not_to_her_head() {
         let basis = Basis::default();
         let mut history = History::from((0..100).collect::<Vec<i32>>());
         let view_at = |history: &mut History, end: usize| {
-            let captured = history.capture_buffer(Boundary::View, end);
-            assert!(captured.is_some(), "a checkpoint buffer for her view end at {end}");
-            if let Some(blocks) = captured {
-                history.save(Boundary::View, CheckpointBody::Warm(blocks), end, &basis);
-            }
+            history.keep_at(Boundary::View, warm(), end, &basis);
         };
         view_at(&mut history, 40);
         view_at(&mut history, 80);
         assert_eq!(history.deepest_at_or_below(usize::MAX), Some(80));
         assert_eq!(history.deepest_at_or_below(60), Some(40), "a rewrite at 60 rewinds to her previous view end");
         view_at(&mut history, 90);
-        assert!(history.kept[..2].iter().flatten().map(|kept| kept.end).eq([90, 80]), "the newest and the one before it, the oldest's buffer reused");
+        assert!(history.kept[..2].iter().flatten().map(|kept| kept.end).eq([90, 80]), "the newest and the one before it");
         history.withdraw_view(85);
         assert_eq!(history.view_end(), Some(90), "another turn's view end is left as it is");
         history.withdraw_view(90);
@@ -631,8 +600,7 @@ mod tests {
         let basis = Basis::default();
         let mut history = History::from((0..100).collect::<Vec<i32>>());
         let keep = |history: &mut History, kind: Boundary, end: usize| {
-            let Some(blocks) = history.capture_buffer(kind, end) else { panic!("a checkpoint buffer at {end}") };
-            history.save(kind, CheckpointBody::Warm(blocks), end, &basis);
+            history.keep_at(kind, warm(), end, &basis);
         };
         keep(&mut history, Boundary::Settled, 20);
         keep(&mut history, Boundary::View, 60);
@@ -656,11 +624,7 @@ mod tests {
         history.took_checkpoint(Duration::from_millis(30));
         assert!(!history.rung_due(100, Duration::from_millis(2_999), false), "under 100 takes of prefill: not yet");
         assert!(history.rung_due(100, Duration::from_millis(3_000), false), "at 100 takes of prefill: due");
-        let captured = history.capture_buffer(Boundary::View, 100);
-        assert!(captured.is_some(), "a checkpoint buffer for her view end");
-        if let Some(blocks) = captured {
-            history.save(Boundary::View, CheckpointBody::Warm(blocks), 100, &Basis::default());
-        }
+        history.keep_at(Boundary::View, warm(), 100, &Basis::default());
         assert!(!history.rung_due(100, Duration::from_secs(60), false), "never where she already keeps one");
     }
 
@@ -676,11 +640,7 @@ mod tests {
         for n in 1..=77 {
             let end = n * act;
             history.append(&vec![0; act]);
-            let captured = history.capture_buffer(Boundary::View, end);
-            assert!(captured.is_some(), "a checkpoint buffer for her view end at {end}");
-            if let Some(blocks) = captured {
-                history.save(Boundary::View, CheckpointBody::Warm(blocks), end, &basis);
-            }
+            history.keep_at(Boundary::View, warm(), end, &basis);
         }
         let end = history.tokens().len();
         let rungs = history.rungs.ends();
@@ -716,11 +676,7 @@ mod tests {
         for n in 1..=77 {
             let end = n * act;
             history.append(&vec![0; act]);
-            let captured = history.capture_buffer(Boundary::View, end);
-            assert!(captured.is_some(), "a checkpoint buffer for her view end at {end}");
-            if let Some(blocks) = captured {
-                history.save(Boundary::View, CheckpointBody::Warm(blocks), end, &basis);
-            }
+            history.keep_at(Boundary::View, warm(), end, &basis);
         }
         // what the stop must not change, captured while her ladder still stands: leaving takes the bodies out whole
         let end = history.tokens().len();
@@ -780,5 +736,63 @@ mod tests {
         history.cut(40);
         assert_eq!(history.rungs.ends().len(), 0, "and a cut below it leaves the ladder");
         assert!(slab.empty(), "every exit returned its run: nothing outlives the rung");
+    }
+
+    // what this catches (card 27fa2c58 — the M5, 2027-01-01: 230 boundary points written whole at a stop, 15 GB): a
+    // boundary sealed into her slab behaving differently from a rung. A second take at the same end replaces the first
+    // and returns its run; a take that is refused (its reservation dropped, `keep_at` never called) leaves the point
+    // it would have replaced standing with its bytes as they were; and a sealed boundary leaves at a stop in its own
+    // place and comes back to it, rewinding every change as before.
+    #[test]
+    fn a_sealed_boundary_is_replaced_whole_survives_a_refused_take_and_crosses_a_stop_in_its_place() {
+        use continuum_blocks::{slab::Slab, Region, TierKind};
+        use continuum_persona_engine::persona::{Epoch, MindId, PersonaId};
+        let (rows, align) = (128, llama::PersonaCheckpoint::ROWS_ALIGN);
+        let key = continuum_persona_llama::KeptKey { mind: MindId { persona: PersonaId(uuid::Uuid::new_v4()), epoch: Epoch(1) }, slab: 0 };
+        let slab = Slab::new(key, Region::host(TierKind::Unified, rows * 4, align).expect("a host region"));
+        let sealed_with = |fill: u8| {
+            let mut room = slab.reserve(rows, align).expect("room for one point");
+            room.bytes_mut().fill(fill);
+            CheckpointBody::Sealed { blocks: llama::PersonaCheckpoint::new().expect("a handle"), rows: room.commit(), pending: None }
+        };
+        let view_bytes = |history: &History| {
+            let [view, ..] = &history.kept;
+            match view.as_ref().map(|kept| &kept.body) {
+                Some(CheckpointBody::Sealed { rows, .. }) => rows.read(|bytes| bytes.to_vec()), // cold: a test reading one point back
+                _ => Vec::new(),
+            }
+        };
+        let basis = Basis::default();
+        let mut history = History::from(vec![0; 100]);
+
+        history.keep_at(Boundary::Settled, sealed_with(1), 20, &basis);
+        history.keep_at(Boundary::View, sealed_with(2), 40, &basis);
+        history.keep_at(Boundary::View, sealed_with(3), 40, &basis);
+        assert_eq!(history.checkpoints().count(), 2, "a take at the end she already keeps replaces it: no previous view end, no rung");
+        assert_eq!(view_bytes(&history), vec![3; rows], "the later take is the one she keeps");
+
+        // a refused take: its room was reserved and written, then dropped without a commit; nothing of hers was told
+        {
+            let mut refused = slab.reserve(rows, align).expect("room beside the point it would replace");
+            refused.bytes_mut().fill(9);
+        }
+        assert_eq!(history.view_end(), Some(40), "the point a refused take would have replaced still stands");
+        assert_eq!(view_bytes(&history), vec![3; rows], "with its rows as they were");
+
+        let expected: Vec<Option<usize>> = (0..100).step_by(7).map(|changed| history.deepest_at_or_below(changed)).collect(); // cold: test bookkeeping
+        let leaving = history.leaving_checkpoints(&basis);
+        let mut places: Vec<(usize, u32)> = leaving.iter().map(|kept| (kept.end, kept.slot.index())).collect(); // cold: test bookkeeping
+        places.sort_unstable();
+        assert_eq!(places, vec![(20, preserve::CheckpointSlot::Settled.index()), (40, preserve::CheckpointSlot::View.index())], "each boundary leaves in its own place");
+        assert!(leaving.iter().all(|kept| matches!(kept.body, CheckpointBody::Sealed { .. })), "as its extent, never a copy");
+        let restored = leaving.into_iter().map(|kept| preserve::RestoredCheckpoint { end: kept.end, slot: kept.slot, body: kept.body });
+        let back = History::from(history.tokens().to_vec()).with_checkpoints(restored, &basis);
+        assert_eq!(back.view_end(), Some(40), "her view end comes back as her view end");
+        assert_eq!(view_bytes(&back), vec![3; rows], "holding the rows it left with");
+        for (changed, before) in (0..100).step_by(7).zip(expected) {
+            assert_eq!(back.deepest_at_or_below(changed), before, "a change at {changed} rewinds as before the stop");
+        }
+        drop(back);
+        assert!(slab.empty(), "every point returned its run: nothing outlives her ladder");
     }
 }
