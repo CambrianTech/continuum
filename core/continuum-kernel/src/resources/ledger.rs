@@ -83,6 +83,10 @@ pub struct KindLedger {
     /// Of `measured`, what nothing can demote while its owner stays loaded (weights).
     #[ts(type = "number")]
     pub fixed_bytes: u64,
+    /// Sum of the floors consumers reserved of this kind ([`ResourceLeaseLedger::reserve`]): room kept for its
+    /// reserver alone, resident or not. A row short of `available` with no lease to show for it reads why here.
+    #[ts(type = "number")]
+    pub reserved_bytes: u64,
     /// The most one wait could be granted now with everything demotable demoted
     /// ([`ResourceLeaseLedger::ceiling`]): what a lesson is sized within.
     #[ts(type = "number")]
@@ -433,6 +437,11 @@ impl ResourceLeaseLedger {
     /// What of `kind` nothing can demote, across every consumer.
     fn fixed(&self, kind: ResourceKind) -> u64 {
         self.fixed.iter().filter(|((at, _), _)| *at == kind).map(|(_, bytes)| *bytes).fold(0, u64::saturating_add)
+    }
+
+    /// Every consumer's reserved floor of `kind`, summed.
+    fn reserved(&self, kind: ResourceKind) -> u64 {
+        self.reservations.iter().filter(|((at, _), _)| *at == kind).map(|(_, bytes)| *bytes).fold(0, u64::saturating_add)
     }
 
     /// The most one wait could be granted of `kind` with everything demotable demoted. A physical pool
@@ -873,6 +882,7 @@ impl ResourceLeaseLedger {
                 // Bytes resident that no consumer of ours claims — the external floor.
                 external_bytes: physical_used_bytes.saturating_sub(measured_bytes),
                 fixed_bytes: self.fixed(kind),
+                reserved_bytes: self.reserved(kind),
                 ceiling_bytes: self.ceiling(kind),
                 lease_count,
             });

@@ -22,7 +22,7 @@ pub mod fault_injection;
 mod held_open;
 pub use held_open::keep_newest_beside;
 mod staging;
-pub use staging::{fence_existing, is_staging_name, lock, lock_existing, lock_path, Lock, Staging};
+pub use staging::{fence_existing, is_staging_name, lock, lock_existing, lock_path, lock_standing, Lock, Staging};
 mod partial;
 pub use partial::{is_partial_name, sweep as sweep_partials, Extents, Identity as PartialIdentity, Partial, PartialError};
 
@@ -77,6 +77,29 @@ pub fn publish_new(from: &Path, to: &Path) -> io::Result<()> {
     os::create_new(from, to)?;
     let published = OpenOptions::new().read(true).write(true).open(to)?;
     fence(&published, to)
+}
+
+/// A second name, `to`, for the file at `from`, durable, refusing (`AlreadyExists`) to replace one there. `from`
+/// keeps its name: a file nobody writes is named by the stop before and the stop after at once, and either name's
+/// removal leaves the other whole. Both names are on one volume.
+pub fn link_new(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::hard_link(from, to)?;
+    let linked = OpenOptions::new().read(true).write(true).open(to)?;
+    fence(&linked, to)
+}
+
+/// Whether files in `dir` can be given a second name ([`link_new`]), as its filesystem answers: one small file of ours
+/// is linked there and both names are removed. Asked once by whoever picks how to take files over by it; `dir` is the
+/// caller's own, so the names are free. Which errors mean "this filesystem has no links" is each OS's to say.
+pub fn links_files(dir: &Path) -> io::Result<bool> {
+    let trial = tempfile::tempdir_in(dir)?;
+    let (from, to) = (trial.path().join("from"), trial.path().join("to"));
+    std::fs::write(&from, b"a link's trial")?;
+    match std::fs::hard_link(&from, &to) {
+        Ok(()) => Ok(true),
+        Err(why) if os::links_unsupported(&why) => Ok(false),
+        Err(why) => Err(why),
+    }
 }
 
 /// Completes the durability fence of the opened file at `path`: its contents and its name. A

@@ -1,0 +1,139 @@
+name: Build and measure the shared Rust caches
+description: >
+  Builds what every crate job and the CLI job build, cold, at one commit; drops what a job always
+  rebuilds; measures what is left against the repository's cache allowance; and saves it when
+  `save` is true. One set of steps for the canary push that saves and the pull request that only
+  measures, so a change to the cache is tried on exactly what will run.
+
+inputs:
+  save:
+    description: "'true' on the canary push: replace the older entries and save. Otherwise measure only."
+    required: true
+  token:
+    description: A token that reads the repository's cache list, and deletes entries when save is true.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/rust-ci-setup
+      id: setup
+      with:
+        restore-target: 'false'
+        save-apt: 'true'
+    - name: Build every crate job's tests and the CLI's (no run)
+      shell: bash
+      run: |
+        mapfile -t targets < <(node -e '
+          const { TEST_FEATURES } = require("./tools/scripts/ci-change-scope.cjs");
+          for (const [crate, features] of Object.entries(TEST_FEATURES)) console.log(`${crate}\t${features}`);')
+        # ci-cargo-build.sh renders every error-level compiler-message record from the
+        # stream into the log when a build is red (card 760d8496): without it this job's
+        # whole receipt on failure was cargo's summary line and nothing else, because
+        # --message-format=json sends the diagnostics to warm.jsonl instead of the console.
+        # One invocation for every crate job's tests: cargo unifies features per invocation, so a build per
+        # crate compiled the engine's native tree once per distinct resolution (four trees of 6.5 GB and the
+        # engine crate nine times, 2027-01-01). Each crate's own features are named as crate/feature.
+        packages=(); features=()
+        for target in "${targets[@]}"; do
+          IFS=$'\t' read -r crate crate_features <<< "$target"
+          packages+=(-p "$crate")
+          IFS=',' read -ra each <<< "$crate_features"
+          for feature in "${each[@]}"; do features+=("$crate/$feature"); done
+        done
+        joined=$(IFS=,; echo "${features[*]}")
+        bash tools/scripts/ci-cargo-build.sh warm.jsonl -- \
+          cargo test --locked "${packages[@]}" --lib --profile dev-fast --features "$joined" --no-run --message-format=json
+        core_features=$(node -p 'require("./tools/scripts/ci-change-scope.cjs").TEST_FEATURES["continuum-core"]')
+        bash tools/scripts/ci-cargo-build.sh warm.jsonl -- \
+          cargo test --locked -p continuum-core --bin continuum --profile dev-fast --features "$core_features" --no-run --message-format=json
+        node tools/scripts/ci-cargo-freshness.cjs prune-test-executables warm.jsonl
+        du -sh "$CARGO_TARGET_DIR"
+        # The engine's native build trees were most of what was left (26 of 35 GB on 2027-01-01: four
+        # feature sets at 6.5 GB each). A later job links their static libraries; the object files those
+        # were archived from are never read again, and the compiler cache rebuilds them if a build script reruns.
+        objects=$(find "$CARGO_TARGET_DIR"/*/build/llama-*/out -type f \( -name '*.o' -o -name '*.obj' \) -print -delete | wc -l)
+        echo "Pruned $objects object files of the engine's native builds."
+        du -sm "$CARGO_TARGET_DIR"/*/build/llama-*/out/* | sort -rn | sed -n "1,8p"
+        du -sh "$CARGO_TARGET_DIR" ~/.cargo/registry ~/.cargo/git ~/.cache/native-cc
+        # What is left, by place and by kind of file: where the next gigabyte to drop is.
+        du -sm "$CARGO_TARGET_DIR"/*/* | sort -rn | sed -n "1,12p"
+        du -sm "$CARGO_TARGET_DIR"/*/build/* | sort -rn | sed -n "1,12p"
+        du -sm "$CARGO_TARGET_DIR"/*/deps/* | sort -rn | sed -n "1,15p"
+        find "$CARGO_TARGET_DIR" -type f -printf '%s %f\n' \
+          | awk '{ kind = $2; sub(/.*\./, "", kind); bytes[kind] += $1 } END { for (kind in bytes) printf "%8.2f GB  .%s\n", bytes[kind] / 1e9, kind }' \
+          | sort -rn | head -10
+        df -h / "$CARGO_TARGET_DIR"
+    - name: Retain warm-cache build evidence
+      # The raw compiler stream of a RED warm-up is the only place its diagnostics live;
+      # upload it unconditionally so a reader can always get the full picture.
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: warm-cache-build-evidence
+        path: warm.jsonl
+        if-no-files-found: ignore
+        retention-days: 1
+    # Compressed as the cache action compresses, before anything is saved: a cache that cannot
+    # stay is not saved, and the job fails here instead of evicting every other cache.
+    - name: The caches fit the repository's allowance together
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        SAVE: ${{ inputs.save }}
+        TARGET_KEY: ${{ steps.setup.outputs.cache-prefix }}${{ github.sha }}
+        NATIVE_KEY: ${{ steps.setup.outputs.native-cache-key }}
+      run: |
+        set -euo pipefail
+        # As the cache action packs: a path that does not exist is left out, and a failure of
+        # tar or zstd is a failure here, never a short count.
+        packed() {
+          local present=()
+          for path in "$@"; do if [ -e "$path" ]; then present+=("$path"); fi; done
+          [ "${#present[@]}" -gt 0 ] || { echo "nothing to cache among: $*" >&2; return 1; }
+          tar --posix -cf - -P "${present[@]}" | zstd -T0 --long=30 | wc -c
+        }
+        target=$(packed /ci-target ~/.cargo/registry/index ~/.cargo/registry/cache ~/.cargo/git/db)
+        native=$(packed ~/.cache/native-cc)
+        saving=(--ref refs/heads/canary --unsaved "$TARGET_KEY=$target" --unsaved "$NATIVE_KEY=$native")
+        gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100" > caches.json
+        node tools/scripts/ci-cache-budget.cjs "${saving[@]}" < caches.json
+        # The entries this save replaces go first, so the peak is the one the budget counted. A key
+        # that is already saved (the compiler cache's is the same on every push) replaces nothing.
+        if [ "$SAVE" = true ]; then
+          for id in $(node tools/scripts/ci-cache-budget.cjs "${saving[@]}" --superseded < caches.json); do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id"
+          done
+        fi
+
+    # The compiler cache is saved last: the least recently used cache is the first evicted.
+    - name: Save the shared target cache
+      if: inputs.save == 'true' && github.event_name != 'pull_request'
+      uses: actions/cache/save@v4
+      with:
+        path: |
+          /ci-target
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+        key: ${{ steps.setup.outputs.cache-prefix }}${{ github.sha }}
+
+    - name: Save the engine's native compiler cache
+      if: inputs.save == 'true' && github.event_name != 'pull_request'
+      uses: actions/cache/save@v4
+      with:
+        path: ~/.cache/native-cc
+        key: ${{ steps.setup.outputs.native-cache-key }}
+
+    # What the cache buys a crate job: its own crates compiled on dependencies and a native
+    # build it no longer builds. From nothing, this crate's tests took 393, 489 and 557 s to
+    # build in three pull-request jobs on 2027-01-01.
+    # Timed even when the caches do not fit: a trial that refuses still says what the cache would buy.
+    - name: A crate job on what would be cached
+      if: ${{ !cancelled() && inputs.save != 'true' }}
+      shell: bash
+      run: |
+        features=$(node -p 'require("./tools/scripts/ci-change-scope.cjs").TEST_FEATURES["continuum-genome"]')
+        start=$SECONDS
+        cargo test --locked -p continuum-genome --lib --profile dev-fast --features "$features" --no-run
+        echo "::notice title=crate job on the cache::continuum-genome's tests built in $((SECONDS - start)) s"

@@ -39,7 +39,17 @@ tracing.workspace = true # probe! expands to tracing
 thiserror.workspace = true
 uuid.workspace = true
 
+# SHA-256 on arm64 runs the CPU's SHA instructions only with the crate's `asm` feature (sha2 0.10: src/sha256.rs picks
+# `soft` otherwise; x86 detects SHA-NI without it). Measured on the M5, 2027-01-01: 1 GiB in 2.106 s software, 0.389 s
+# hardware, same digest. A stop seals every kept point's rows with this digest (30.6 GB at the 18:16Z stop). Cargo
+# unifies features, so every sha2 user in the same build gets the hardware path. Never on Windows: the feature pulls
+# sha2-asm, whose src/lib.rs refuses to compile there (Codex on #6795), and aarch64 includes Windows on ARM.
+[target.'cfg(all(target_arch = "aarch64", not(target_os = "windows")))'.dependencies]
+sha2 = { workspace = true, features = ["asm"] }
+
 [dev-dependencies]
+continuum-blocks = { workspace = true, features = ["test-fixtures"] } # fixtures::Drive: the grant a takeover copy asks
+continuum-host = { workspace = true, features = ["test-fixtures"] } # durable::fault_injection: a drive that fills inside a takeover copy
 tempfile = { workspace = true } # the persona_switch bench maps each mind's KV file in a temp directory
 
 [features]

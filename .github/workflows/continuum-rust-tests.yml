@@ -24,18 +24,22 @@ jobs:
       crates: ${{ steps.select.outputs.crates }}
       features: ${{ steps.select.outputs.features }}
       lib_tests: ${{ steps.select.outputs.lib_tests }}
+      restores_target: ${{ steps.select.outputs.restores_target }}
       cli: ${{ steps.select.outputs.cli }}
       bins: ${{ steps.select.outputs.bins }}
       examples: ${{ steps.select.outputs.examples }}
+      windows_legs: ${{ steps.select.outputs.windows_legs }}
+      windows_seed: ${{ steps.select.outputs.windows_seed }}
     steps:
       - uses: actions/checkout@v4
-      - run: node --test tools/scripts/tests/ci-change-scope.test.cjs tools/scripts/tests/ci-cargo-freshness.test.cjs
+      - run: node --test tools/scripts/tests/ci-change-scope.test.cjs tools/scripts/tests/ci-cargo-freshness.test.cjs tools/scripts/tests/ci-cache-budget.test.cjs
       - uses: actions/github-script@v7
         id: select
         with:
           script: |
-            const { selectChecks, readWorkspace, TEST_FEATURES, LIB_TESTS } = require('./tools/scripts/ci-change-scope.cjs');
+            const { selectChecks, readWorkspace, windowsSeedLegs, WINDOWS_LEGS, TEST_FEATURES, LIB_TESTS, RESTORES_TARGET } = require('./tools/scripts/ci-change-scope.cjs');
             let selection = selectChecks(null);
+            let seed = [];
             try {
               let files;
               if (context.eventName === 'pull_request') {
@@ -54,6 +58,7 @@ jobs:
               // The crate graph is read from this checkout's Cargo.toml files, so the
               // dependents of a changed crate are whatever the manifests say today.
               selection = selectChecks(files, { eventName: context.eventName, workspace: readWorkspace('.') });
+              seed = windowsSeedLegs(files, { eventName: context.eventName, ref: context.ref });
             } catch (error) {
               core.warning(`Cannot classify changes; running all checks: ${error.message}`);
             }
@@ -63,9 +68,13 @@ jobs:
             core.setOutput('crates', JSON.stringify(selection.crates));
             core.setOutput('features', JSON.stringify(TEST_FEATURES));
             core.setOutput('lib_tests', JSON.stringify(LIB_TESTS));
+            core.setOutput('restores_target', JSON.stringify(RESTORES_TARGET));
             core.setOutput('cli', String(selection.cli));
             core.setOutput('bins', JSON.stringify(selection.bins));
             core.setOutput('examples', JSON.stringify(selection.examples));
+            // A seeding canary push builds only the legs it saves; every other event that runs Windows runs both.
+            core.setOutput('windows_seed', String(seed.length > 0));
+            core.setOutput('windows_legs', JSON.stringify(seed.length > 0 ? seed : WINDOWS_LEGS));
 
   # One job per affected crate, in parallel (card 44a3c460). The selector derives the set:
   # every crate a changed path lies in plus all of its dependents, from the Cargo.toml graph.
@@ -98,6 +107,10 @@ jobs:
           submodules: recursive
 
       - uses: ./.github/actions/rust-ci-setup
+        with:
+          # The crates above the engine take the shared target cache; one below it builds cold (the
+          # selector's restoresTarget says why).
+          restore-target: ${{ fromJSON(needs.changes.outputs.restores_target)[matrix.crate] }}
 
       # Integration targets, not part of --lib, in one invocation sharing one build: the signed-grant
       # loop, and the engine log relay as the real `continuum-core-server --log-relay` binary
@@ -295,6 +308,10 @@ jobs:
           submodules: recursive
 
       - uses: ./.github/actions/rust-ci-setup
+        with:
+          # The crates above the engine take the shared target cache; one below it builds cold (the
+          # selector's restoresTarget says why).
+          restore-target: ${{ fromJSON(needs.changes.outputs.restores_target)[matrix.crate] }}
 
       # Phase 3 locks (CLAUDE.md), on every crate, alone (--no-deps: its dependencies' lints are
       # their own crate's job). Two kinds of lint run here:
@@ -425,14 +442,16 @@ jobs:
     needs: changes
     # Windows runs where it pays: pushes to main, PRs into main, or a PR labelled 'windows'.
     # Canary PRs skip it (39-44 min, billed 2x; Joel 2026-10-22: CI must test in minutes).
-    if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.base_ref == 'main' || contains(github.event.pull_request.labels.*.name, 'windows')) }}
+    # A canary push runs it only to save the cache those pull requests restore, and only when a cache
+    # input changed (`windowsSeedLegs`): a pull request can restore from its base branch alone.
+    if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.base_ref == 'main' || contains(github.event.pull_request.labels.*.name, 'windows') || needs.changes.outputs.windows_seed == 'true') }}
     runs-on: windows-latest
     # Run 53047165452 exhausted 60 minutes in the last fixture. Keep the engine and
     # serving fixtures together while the integration and core targets build alongside.
     strategy:
       fail-fast: false
       matrix:
-        contract: [custody, core]
+        contract: ${{ fromJSON(needs.changes.outputs.windows_legs) }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -448,11 +467,13 @@ jobs:
         if: needs.changes.outputs.rust != 'false'
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: continuum-rust-windows-1.95-workspace-v2
+          # One key per leg: `core` type-checks and `custody` builds test binaries, so neither's units serve
+          # the other. Dependencies only: the workspace's own crates change with every pull request.
+          shared-key: continuum-rust-windows-1.95-deps-v1-${{ matrix.contract }}
           # PR runs restore canary's cache and never save their own: the repo's 10 GB cache
           # quota is nearly filled by canary's caches, and one PR save evicted core-binaries.
           save-if: ${{ github.event_name != 'pull_request' }}
-          cache-workspace-crates: true
+          cache-workspace-crates: false
           cache-on-failure: true
       - name: Run Windows cache custody fixtures (engine, machine and kernel crates)
         if: needs.changes.outputs.rust != 'false' && matrix.contract == 'custody'

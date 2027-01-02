@@ -368,6 +368,10 @@ impl Regions for Mapped {
     fn held(&self, bytes: usize) -> Result<continuum_blocks::Hold, continuum_blocks::RegionRefusal> {
         Ok(continuum_blocks::Hold::of(continuum_blocks::TierKind::Ram, bytes, ()))
     }
+
+    fn backed(&self, _dir: &std::path::Path, bytes: usize) -> Result<continuum_blocks::Hold, continuum_blocks::RegionRefusal> {
+        Ok(continuum_blocks::Hold::of(continuum_blocks::TierKind::Flash, bytes, ()))
+    }
 }
 
 // what this catches: a file's spans scattered over the heap so its subtree cannot move as one, or forms lost or

@@ -127,6 +127,14 @@ impl<K> Slab<K> {
         Ok(Items { extent: reserved.commit(), kind: PhantomData })
     }
 
+    /// Seal it: no run is given out again, so every byte its region holds now stays as it is for as long as the region
+    /// does, whichever extents are dropped. For a slab over a file a stop published and this core did not copy: the
+    /// file is the last good generation until the next one is published, so a point dropped here must not lend its
+    /// bytes to a new one (`Full` from here on, and the owner opens another slab, as for any full one).
+    pub fn seal(&self) {
+        self.space.lock().seal();
+    }
+
     /// The bytes its region holds.
     pub fn capacity(&self) -> usize {
         self.held.read().region().len()

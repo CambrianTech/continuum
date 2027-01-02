@@ -431,6 +431,25 @@
         assert_eq!(board.leases.len(), 1);
     }
 
+    // what this catches (the M5, 2026-12-31: a disk row at zero available with no lease to explain it): a floor a
+    // consumer reserved that the published row does not show, or one that is charged as a grant. Floors of one
+    // kind sum across consumers, another kind's floor stays on its own row, and a cleared floor leaves the row.
+    #[test]
+    fn a_reserved_floor_shows_on_its_kinds_row_and_is_no_grant() {
+        let mut ledger = ResourceLeaseLedger::new();
+        ledger.set_capacity(ResourceKind::Vram, 8_000);
+        ledger.set_capacity(ResourceKind::Ram, 4_000);
+        ledger.reserve("call", ResourceKind::Vram, 1_000);
+        ledger.reserve("voice", ResourceKind::Vram, 500);
+        ledger.reserve("call", ResourceKind::Ram, 300);
+        let board = ledger.board();
+        let row = |kind| board.kinds.iter().find(|row| row.kind == kind).map(|row| (row.reserved_bytes, row.granted_bytes, row.lease_count));
+        assert_eq!(row(ResourceKind::Vram), Some((1_500, 0, 0)));
+        assert_eq!(row(ResourceKind::Ram), Some((300, 0, 0)));
+        ledger.reserve("voice", ResourceKind::Vram, 0);
+        assert_eq!(ledger.board().kinds.iter().find(|row| row.kind == ResourceKind::Vram).map(|row| row.reserved_bytes), Some(1_000));
+    }
+
     // what this catches: the measurement axis is REPORTING-ONLY and never
     // corrupts the available math. A consumer that holds 18GB resident with NO
     // lease (serving's real posture) must surface on the board as measured_bytes

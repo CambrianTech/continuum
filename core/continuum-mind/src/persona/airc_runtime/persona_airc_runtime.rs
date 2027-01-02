@@ -246,9 +246,37 @@ impl PersonaAircRuntime {
             // loop below resurrected already-lapsed claims faster than the 180s
             // lapsed-claim sweeper could observe them — an entire overnight round
             // (2026-08-16) sat "actively held" with zero turns because of it.
-            // Never-stamped ⇒ `idle_ms` is None ⇒ renewal denied ⇒ holds lapse
-            // within one TTL of boot unless she actually thinks. A citizen who
-            // wakes later can re-claim; a finished artifact gets swept and graded.
+            // No fresh disk evidence within one lease-length of boot (the bounded
+            // successor below) ⇒ never-stamped ⇒ `idle_ms` is None ⇒ renewal denied
+            // ⇒ holds lapse within one TTL of boot unless she actually thinks. A citizen
+            // who wakes later can re-claim; a finished artifact gets swept and graded.
+            let claims = crate::persona::held_claims::held(hb_airc.peer_id().as_uuid());
+            if !claims.is_empty() {
+                // What her disk still knows about work THIS process died mid-doing: each
+                // recorded held claim's checkout read for its OWN commits past the anchor,
+                // off the async thread. An untouched fresh branch vouches nothing (ce8b9074).
+                // The evidence read is bounded blocking IO: it rides the crate's one shared
+                // blocking worker rather than adding its own spawn site — no new worker, and the
+                // outside-sage count stays where base left it (card a83f3ad1, send-back on 7371c3ca).
+                let stamped_at = continuum_host::blocking::on_blocking_worker(
+                    "held-claim commit evidence",
+                    move || {
+                        let times = crate::persona::bootstrap_grace::held_claim_commit_times(&claims);
+                        crate::persona::bootstrap_grace::grace_stamp(
+                            &times,
+                            EpochMs::now().millis(),
+                            crate::cognition::card_facts::DEFAULT_CLAIM_TTL_MS,
+                        )
+                    },
+                )
+                .await
+                .ok()
+                .flatten(); // a check that never ran vouches nothing — exactly the unstamped posture
+                if let Some(ts) = stamped_at {
+                    crate::persona::cognition_pulse::touch_from_evidence(hb_persona, ts);
+                    // No dedicated row for this stamp — nothing reads it standalone: record_loaded already says her record arrived at bootstrap, and a hold that still lapses fires the denial/lapse rows below. v1's grace_stamped row tripped the statement ratchet for exactly this reason (e1c52354).
+                }
+            }
             let handle = tokio::spawn(async move {
                 let mut ticker = tokio::time::interval(DEFAULT_HEARTBEAT_INTERVAL);
                 let mut last: Option<airc_lib::AgentAvailabilityState> = None;

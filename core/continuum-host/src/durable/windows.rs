@@ -55,3 +55,10 @@ pub(super) fn allocated(_: &Path) -> io::Result<u64> {
 pub(super) fn links(_: &Path) -> io::Result<u64> {
     Err(io::Error::new(io::ErrorKind::Unsupported, "link count is not measured on this OS yet"))
 }
+
+/// A filesystem with no hard links (FAT, exFAT) answers `CreateHardLinkW` with ERROR_INVALID_FUNCTION (1) or
+/// ERROR_NOT_SUPPORTED (50, which the standard library names `Unsupported`). From Microsoft's documentation of
+/// CreateHardLinkW ("supported only on NTFS"), not measured on such a volume here.
+pub(super) fn links_unsupported(why: &io::Error) -> bool {
+    why.kind() == io::ErrorKind::Unsupported || why.raw_os_error() == Some(1)
+}

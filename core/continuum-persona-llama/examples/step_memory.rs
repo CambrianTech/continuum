@@ -69,7 +69,7 @@ fn main() -> Result<(), String> {
     let mut ctx = model.new_context(params())?;
     let kv_dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let (kv_home, _) = continuum_blocks::Instance::join(kv_dir.path(), "step-memory").map_err(|e| e.to_string())?;
-    let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped(LiveFiles::over(kv_home).map_err(|e| e.to_string())?));
+    let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped(LiveFiles::over(kv_home, std::sync::Arc::new(continuum_blocks::fixtures::Pages(continuum_blocks::TierKind::Ram))).map_err(|e| e.to_string())?));
     said(&tier, "created");
     let token = model.tokenize(" the", false, false)?.first().copied().ok_or("no token")?;
     let mut held: Vec<(MindId, Blocks, Pos)> = Vec::with_capacity(minds);
@@ -178,7 +178,7 @@ fn main() -> Result<(), String> {
     drop(ctx);
     let mut ctx = model.new_context(params())?;
     let (home, _) = continuum_blocks::Instance::join(kv_dir.path(), "step-memory-restored").map_err(|e| e.to_string())?;
-    let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped(LiveFiles::over(home).map_err(|e| e.to_string())?));
+    let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped(LiveFiles::over(home, std::sync::Arc::new(continuum_blocks::fixtures::Pages(continuum_blocks::TierKind::Ram))).map_err(|e| e.to_string())?));
     said(&tier, "a new context");
     let mut blocks = tier.restore(id, &record, in_kv.then_some(kv.as_path()), generation).map_err(|e| e.to_string())?;
     said(&tier, "she is restored from her files");

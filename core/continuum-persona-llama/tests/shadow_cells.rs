@@ -67,7 +67,7 @@ fn a_private_update_must_not_change_the_next_unlabelled_decode(
             ..ContextParams::default()
         })?;
         let (home, _lease) = continuum_blocks::Instance::join(instance.path(), "shadow-cells")?;
-        let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped(LiveFiles::over(home)?));
+        let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped(LiveFiles::over(home, std::sync::Arc::new(continuum_blocks::fixtures::Pages(continuum_blocks::TierKind::Ram)))?));
         let id = MindId {
             persona: PersonaId(uuid::Uuid::new_v4()),
             epoch: Epoch(1),

@@ -81,6 +81,11 @@ pub trait Regions: Send + Sync {
     /// and nothing is held. `Empty` for zero bytes.
     fn held(&self, bytes: usize) -> Result<crate::Hold, RegionRefusal>;
 
+    /// A claim of `bytes` on the drive that holds `dir`, with no memory behind it, for a file its holder writes there
+    /// itself (a copy of a mind's KV file where the file system cannot clone). Asked before the first byte is written:
+    /// `NoRoom` on `Flash` means nothing was written and nothing is held. `Empty` for zero bytes.
+    fn backed(&self, dir: &Path, bytes: usize) -> Result<crate::Hold, RegionRefusal>;
+
     /// Working memory: at least `bytes`, page-aligned and whole pages, charged to this tier like any region, and with
     /// nothing on the drive, because what is in it is made again rather than kept (a frame's rows, a layout's tables): a
     /// full drive takes nobody's sight. When the tier has no room now, the same bytes lie on the drive as a region's

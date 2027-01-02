@@ -155,6 +155,25 @@ fn a_read_copy_is_every_byte_once_and_never_replaces() {
 // what this catches (regression for card 18b9fe3f, CI job 161128322521): a dropped lock that stays held while a copy
 // of its open file description lives, as a child forked on another thread has until it execs. The store that just
 // closed was then refused its own directory as a second writer.
+// what this catches (Codex on #6806): a never-creating lock that opens by another route than the creating
+// one. It is the same open: an absent name is None and is not made, a name that is not a regular file is
+// refused and never handed to a reader, and a standing file is held against a second holder.
+#[test]
+fn a_standing_lock_never_makes_its_file_and_refuses_what_is_not_one() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let absent = dir.path().join("absent");
+    assert!(lock_standing(&absent).expect("an absent name is an answer").is_none());
+    assert!(!absent.exists(), "looking for a lock did not make it");
+    let folder = dir.path().join("folder");
+    std::fs::create_dir(&folder).expect("a directory");
+    assert!(lock_standing(&folder).is_err(), "a directory is not a file to lock");
+    let standing = dir.path().join("standing");
+    std::fs::write(&standing, b"x").expect("a file");
+    let held = lock_standing(&standing).expect("locked").expect("it stands");
+    assert_eq!(lock_path(&standing, false).err().map(|refused| refused.kind()), Some(std::io::ErrorKind::WouldBlock));
+    drop(held);
+}
+
 #[test]
 fn a_dropped_lock_is_free_at_once_though_a_copy_of_its_description_lives() -> std::io::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -188,4 +207,18 @@ fn physical_accounting_sees_holes_and_links() {
     assert_eq!(link_count(&linked).expect("test: the count reads"), 2, "two names link one content");
     let held = allocated_len(&linked).expect("test: it measures");
     assert!(held >= 512, "written bytes hold at least their blocks: {held}");
+}
+
+// what this catches: a takeover that adopts a stop's slab files on a drive where the next stop cannot give them a
+// second name (they would be lost at that stop instead of refused at the start), or a trial that leaves its names.
+#[test]
+fn a_drive_that_links_says_so_and_the_trial_leaves_nothing() {
+    let dir = tempfile::tempdir().expect("a directory");
+    assert!(links_files(dir.path()).expect("the filesystem answers"), "this test's own volume gives second names");
+    assert_eq!(std::fs::read_dir(dir.path()).expect("listed").count(), 0, "the trial's names are gone");
+    let (from, to) = (dir.path().join("from"), dir.path().join("to"));
+    std::fs::write(&from, b"one file").expect("written");
+    link_new(&from, &to).expect("a second name");
+    std::fs::remove_file(&from).expect("the first name removed");
+    assert_eq!(std::fs::read(&to).expect("the second name"), b"one file", "either name's removal leaves the other whole");
 }

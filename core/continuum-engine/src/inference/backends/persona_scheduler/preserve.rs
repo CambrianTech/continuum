@@ -37,6 +37,10 @@ pub(super) enum StoreError {
     SecondWriter { dir: PathBuf },
     #[error(transparent)]
     Save(#[from] SaveError),
+    /// The node's grant owner is not reachable: where the drive makes no clones, a restored mind's own copy of her
+    /// KV file is granted there, so no mind is taken over without it.
+    #[error("minds' live files need the node's resource board: {0}")]
+    Node(#[from] continuum_kernel::resources::topology::NoNode),
 }
 
 /// One preserved mind: who she is, her genes, the stop that handed her over, and her three files in
@@ -83,44 +87,11 @@ pub(super) struct PreservedCheckpoint {
     pub slot: CheckpointSlot,
 }
 
-/// Where a checkpoint lives in her history (driver/history.rs): one of her kept boundaries, or a rung of her ladder.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(super) enum CheckpointSlot {
-    View,
-    PreviousView,
-    Learned,
-    EarliestLearned,
-    Settled,
-    Rung,
-}
-
-impl CheckpointSlot {
-    /// The number a seal carries for this place (card ef91d28c): declaration order, and once issued never renumbered —
-    /// a digest covers it, so an existing number keeps its meaning across versions.
-    pub(super) fn index(self) -> u32 {
-        match self {
-            Self::View => 0,
-            Self::PreviousView => 1,
-            Self::Learned => 2,
-            Self::EarliestLearned => 3,
-            Self::Settled => 4,
-            Self::Rung => 5,
-        }
-    }
-
-    /// The place a seal's number names, when it is one of ours.
-    pub(super) fn from_index(index: u32) -> Option<Self> {
-        match index {
-            0 => Some(Self::View),
-            1 => Some(Self::PreviousView),
-            2 => Some(Self::Learned),
-            3 => Some(Self::EarliestLearned),
-            4 => Some(Self::Settled),
-            5 => Some(Self::Rung),
-            _ => None,
-        }
-    }
-}
+/// Where a checkpoint lives in her history, and the ONE owner of a checkpoint file's name (#6791): both live below
+/// engine — continuum_blocks::checkpoint — so production's hand-over and every exercise of it (the persona-llama
+/// example) share one typed helper and cannot drift apart (Codex on #6794). Re-exported here because every site that
+/// names, seals or restores a place speaks through this module.
+pub(super) use continuum_blocks::checkpoint::CheckpointSlot;
 
 /// The name of a sealed point's companion record (card ef91d28c, Codex's Q2 ruling on #6451): derived from the `.ckp`
 /// header file's name through this one file owner — no second pathname embedded anywhere, and nothing parsed out of a
@@ -138,10 +109,15 @@ pub(super) fn companion_name(checkpoint_file: &str) -> String {
 /// rows lie in, that file's exact length, where the run is inside it, and the digest they must hash to. Fixed-layout
 /// little-endian bytes under their own format number, written beside her `.ckp` header file (the manifest's FORMAT 11
 /// struct stays as Codex ruled); never rows — a start reads them back into `Blocks::restore_kept`.
-const COMPANION_FORMAT: u32 = 1;
+/// 2 (2027-01-01): the rows' own digest, then the seal over it (`KeptSeal::Rows`). 1 held one digest over both.
+const COMPANION_FORMAT: u32 = 2;
+/// What the stops before 2 wrote: read into `KeptSeal::First`, which only the one conversion at a start accepts.
+const FIRST_COMPANION_FORMAT: u32 = 1;
 
-pub(super) fn companion_bytes(at: &continuum_persona_llama::KeptAt) -> Vec<u8> {
-    let mut out = Vec::with_capacity(76);
+/// The record a stop writes. `None` for a point of the first layout: nothing writes that layout again.
+pub(super) fn companion_bytes(at: &continuum_persona_llama::KeptAt) -> Option<Vec<u8>> {
+    let continuum_persona_llama::KeptSeal::Rows { rows, outer } = at.seal else { return None };
+    let mut out = Vec::with_capacity(108);
     out.extend_from_slice(&COMPANION_FORMAT.to_le_bytes());
     out.extend_from_slice(&at.slot.to_le_bytes());
     out.extend_from_slice(&at.end.to_le_bytes());
@@ -149,8 +125,9 @@ pub(super) fn companion_bytes(at: &continuum_persona_llama::KeptAt) -> Vec<u8> {
     out.extend_from_slice(&at.slab_bytes.to_le_bytes());
     out.extend_from_slice(&(at.place.at as u64).to_le_bytes());
     out.extend_from_slice(&(at.place.len as u64).to_le_bytes());
-    out.extend_from_slice(&at.digest);
-    out
+    out.extend_from_slice(rows.bytes());
+    out.extend_from_slice(&outer);
+    Some(out)
 }
 
 /// Her companion record back: `None` when the bytes are not one of ours (length or format), which loses the point —
@@ -162,16 +139,19 @@ pub(super) fn companion_record(bytes: &[u8]) -> Option<continuum_persona_llama::
     fn u64_at(bytes: &[u8], at: usize) -> Option<u64> {
         bytes[at..at + 8].try_into().ok().map(u64::from_le_bytes)
     }
-    if bytes.len() != 76 || u32_at(bytes, 0)? != COMPANION_FORMAT {
-        return None;
-    }
+    use continuum_persona_llama::{KeptSeal, RowsDigest};
+    let seal = match (bytes.len(), u32_at(bytes.get(..4)?, 0)?) {
+        (108, COMPANION_FORMAT) => KeptSeal::Rows { rows: RowsDigest::recorded(bytes[44..76].try_into().ok()?), outer: bytes[76..108].try_into().ok()? },
+        (76, FIRST_COMPANION_FORMAT) => KeptSeal::First(bytes[44..76].try_into().ok()?),
+        _ => return None,
+    };
     Some(continuum_persona_llama::KeptAt {
         slot: u32_at(bytes, 4)?,
         end: u64_at(bytes, 8)?,
         slab: u32_at(bytes, 16)?,
         slab_bytes: u64_at(bytes, 20)?,
         place: continuum_blocks::slab::Place { at: u64_at(bytes, 28)? as usize, len: u64_at(bytes, 36)? as usize },
-        digest: bytes[44..76].try_into().ok()?,
+        seal,
     })
 }
 
@@ -249,9 +229,14 @@ impl Generation {
         format!("{persona}.{:016x}.tok", self.0)
     }
 
-    /// Her checkpoint ending at `end`'s name in this generation: one file per checkpoint, each named by its end.
-    pub(super) fn checkpoint(self, persona: uuid::Uuid, end: usize) -> String {
-        format!("{persona}.{:016x}.{end}.ckp", self.0)
+    /// Her checkpoint's name in this generation: one file per checkpoint, named by its end and the place it is kept
+    /// in. Two places can hold the same end (her settled front standing where a view end does, a view end aged onto
+    /// her ladder), and named by end alone they were one file and one companion: the second hand-over replaced the
+    /// first, and a sealed point's companion then named only one of the two places (Codex on #6791). The convention
+    /// itself lives in continuum_blocks::checkpoint — ONE typed helper through which production AND every exercise of
+    /// it name, so reverting this to end-only fails the engine test and the example together (Codex on #6794).
+    pub(super) fn checkpoint(self, persona: uuid::Uuid, end: usize, slot: CheckpointSlot) -> String {
+        continuum_blocks::checkpoint::checkpoint_file_name(persona, self.0, end, slot)
     }
 }
 
@@ -415,7 +400,9 @@ impl Preserved {
         if reclaimed.instances > 0 {
             continuum_base::probe!(class = "persona.kv_home.reclaimed", instances = reclaimed.instances as u64, bytes = reclaimed.bytes, "live KV of copies that are gone was reclaimed");
         }
-        continuum_persona_llama::LiveFiles::over(instance).map_err(|source| StoreError::Dir { dir: root, source })
+        // only the drive is asked of these regions (`Regions::backed`): her mapping is charged where it is mapped
+        let regions = continuum_kernel::resources::topology::Topology::node(continuum_blocks::TierKind::Ram)?;
+        continuum_persona_llama::LiveFiles::over(instance, std::sync::Arc::new(regions)).map_err(|source| StoreError::Dir { dir: root, source })
     }
 
     /// This node's directory for what outlives its engine: minds' files and the lane's learned state.
@@ -703,6 +690,23 @@ mod tests {
         assert_eq!(cleanup.len(), 1, "the listing failure is reported as cleanup: {cleanup:?}");
         assert_eq!(preserved.last(), manifest.as_slice(), "last is the committed generation");
     }
+
+    // what this catches (Codex on #6791): two of her kept points at one end handed over under one name, so the second
+    // write replaced the first's file and a sealed point's companion named only one of the two places. Every place
+    // names its own file and its own companion at the same end, and one place names the same file every time.
+    #[test]
+    fn two_places_holding_one_end_are_two_files_and_two_companions() {
+        let (generation, persona) = (Generation(7), uuid::Uuid::new_v4());
+        let places = [CheckpointSlot::View, CheckpointSlot::PreviousView, CheckpointSlot::Learned, CheckpointSlot::EarliestLearned, CheckpointSlot::Settled, CheckpointSlot::Rung];
+        let names: HashSet<String> = places.iter().map(|slot| generation.checkpoint(persona, 40, *slot)).collect(); // cold: a test's six names
+        assert_eq!(names.len(), places.len(), "a file for each place at the same end");
+        let companions: HashSet<String> = names.iter().map(|name| companion_name(name)).collect(); // cold: a test's six names
+        assert_eq!(companions.len(), places.len(), "and a companion for each");
+        assert!(names.is_disjoint(&companions), "a companion is never a checkpoint's own file");
+        assert_eq!(generation.checkpoint(persona, 40, CheckpointSlot::View), generation.checkpoint(persona, 40, CheckpointSlot::View));
+        assert_ne!(generation.checkpoint(persona, 40, CheckpointSlot::View), generation.checkpoint(persona, 41, CheckpointSlot::View), "and its end still names it");
+    }
+
 
     // what this catches: publishing removing a file the manifest names (her record, KV file or history),
     // removing a custody lock (deleting a lock file races the next locker), or leaving a file it no

@@ -131,14 +131,8 @@ enum CheckpointBoundary {
     Shutdown,
 }
 
-/// The node state this module reads and writes (residents' checkpoints, the call history) is file IO: it runs on a
-/// blocking worker, never an async one, through this one place.
-async fn on_blocking_worker<R: Send + 'static>(what: &str, work: impl FnOnce() -> R + Send + 'static) -> Result<R, String> {
-    tokio::task::spawn_blocking(work).await.map_err(|error| format!("{what} task failed: {error}"))
-}
-
 async fn checkpoint_residents(boundary: CheckpointBoundary) -> Result<(), String> {
-    let (outcomes, history) = on_blocking_worker("volatile checkpoint", move || {
+    let (outcomes, history) = continuum_host::blocking::on_blocking_worker("volatile checkpoint", move || {
         let registry = crate::cognition::persona_workspace::global();
         let outcomes = match boundary {
             CheckpointBoundary::Periodic => registry.checkpoint_volatile_all(),
@@ -148,7 +142,8 @@ async fn checkpoint_residents(boundary: CheckpointBoundary) -> Result<(), String
         // the node's call history is learned state kept with every checkpoint the node takes (MIND-PARTS §8d slice 1)
         (outcomes, crate::cognition::mind_parts::call_history::keep())
     })
-    .await?;
+    .await
+    .map_err(|lost| lost.to_string())?; // cold: a checkpoint whose worker was lost, once
     let history = history.map_err(|error| format!("call history save failed: {error:?}"));
     let total = outcomes.len();
     let failed: Vec<_> = outcomes
@@ -274,7 +269,7 @@ impl ServiceModule for CognitionModule {
     /// The node's call history comes back before any of her calls run, so a verb she ran before the restart can stall
     /// and release her act (MIND-PARTS §8d slice 1); read on a blocking worker like every checkpoint.
     async fn initialize(&self, _ctx: &ModuleContext) -> Result<(), String> {
-        let restored = on_blocking_worker("call history restore", crate::cognition::mind_parts::call_history::restore).await?;
+        let restored = continuum_host::blocking::on_blocking_worker("call history restore", crate::cognition::mind_parts::call_history::restore).await.map_err(|lost| lost.to_string())?; // cold: once at start
         continuum_base::probe!(class = "sage.call.history_restored", restored = ?restored, "the node's call history at start");
         Ok(())
     }

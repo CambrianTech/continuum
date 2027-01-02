@@ -1,0 +1,107 @@
+{
+  "forge-alloy": "1",
+  "is": "recipe",
+  "recipe": "question",
+  "title": "A question about {subject}, {span}",
+  "objective": {
+    "question": "{question}",
+    "audience": "whoever asked, who has not seen the records",
+    "purpose": "answer in one or two sentences, with the figures behind the answer",
+    "deliverables": "one page",
+    "acceptance": "the answer is to the question as asked; every figure is from the records; what the records cannot say is said"
+  },
+  "team": [
+    {
+      "seat": "analyst",
+      "does": [
+        "inquire",
+        "make"
+      ],
+      "brief": "answer.md",
+      "may": {
+        "sources": [
+          "orders-db"
+        ],
+        "paths": [
+          "run/"
+        ]
+      },
+      "never": [
+        "write to the source"
+      ]
+    },
+    {
+      "seat": "reviewer",
+      "does": [
+        "review"
+      ],
+      "brief": "reviewer.md",
+      "required": true,
+      "prefers": {
+        "unlike": "analyst"
+      }
+    },
+    {
+      "seat": "owner",
+      "does": [
+        "decide"
+      ],
+      "required": true
+    }
+  ],
+  "stages": [
+    "intake",
+    {
+      "stage": "inquire",
+      "kind": "work",
+      "seats": [
+        "analyst"
+      ],
+      "to": "make",
+      "rounds": 2,
+      "next": "to review when a page exists; back here when the reviewer returns it"
+    },
+    {
+      "stage": "review",
+      "kind": "work",
+      "seats": [
+        "reviewer"
+      ]
+    },
+    {
+      "stage": "accept",
+      "kind": "gate",
+      "seats": [
+        "owner"
+      ],
+      "choices": [
+        {
+          "choice": "accept",
+          "means": "the page is taken as the answer"
+        },
+        {
+          "choice": "return",
+          "means": "it goes back with a reason"
+        },
+        {
+          "choice": "stop",
+          "means": "the order is closed unanswered"
+        }
+      ]
+    }
+  ],
+  "references": [
+    {
+      "name": "a-good-answer",
+      "match": [
+        "layout",
+        "voice"
+      ],
+      "description": "The first sentence answers the question in its own terms."
+    }
+  ],
+  "budgets": {
+    "tokens": 400000,
+    "seconds": 1800
+  }
+}
