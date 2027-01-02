@@ -16,6 +16,6 @@ pub(super) fn create_private(_dir: &Dir, _name: &str) -> io::Result<File> {
     Err(io::Error::new(io::ErrorKind::Unsupported, "no verified owner-only file on Windows yet"))
 }
 
-pub(super) fn open_private(_dir: &Dir, _name: &Path) -> Result<Option<File>, PrivateRefusal> {
+pub(super) fn open_private(_dir: &Dir, _name: &Path) -> Result<Option<(File, u64)>, PrivateRefusal> {
     Err(PrivateRefusal::Unsupported)
 }

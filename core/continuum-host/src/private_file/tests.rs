@@ -39,6 +39,26 @@ mod unix {
         assert_eq!(format!("{first:?}"), "Secret(..)", "a secret prints nothing of itself");
     }
 
+    // what this catches (Codex on #6802): a maker that died after the key got its name and before its staging name
+    // was removed. The key then has two names for ever, and a reader that refuses every linked file would refuse a
+    // good identity permanently. The next use finishes that publication; a second name that is not a staging name
+    // is still refused and left alone.
+    #[test]
+    fn a_publication_its_maker_died_in_is_finished_by_the_next_use() {
+        let root = tempfile::tempdir().expect("a directory");
+        let path = root.path().join("keys");
+        let keys = PrivateDir::open_or_make(&path).expect("made");
+        drop(keys.held_or_made(Path::new(NAME), || [3u8; 32]).expect("made"));
+        let never = || -> [u8; 32] { unreachable!("the key is there") };
+        std::fs::hard_link(path.join(NAME), path.join(".4242-0.staging")).expect("the staging name a dead maker left");
+        let held = keys.held_or_made(Path::new(NAME), never).expect("the next use finishes it");
+        assert!(held.expose() == &[3u8; 32] && !path.join(".4242-0.staging").exists(), "the same key, under one name again");
+
+        std::fs::hard_link(path.join(NAME), path.join("copy-of-the-key")).expect("a second name nobody publishing would leave");
+        assert!(matches!(keys.held_or_made(Path::new(NAME), never), Err(PrivateRefusal::NotPrivate(Why::Linked))));
+        assert!(path.join("copy-of-the-key").exists(), "and it is not ours to remove");
+    }
+
     // what this catches: two makers at first use ending with different keys (Codex on the signer design, 2027-01-02).
     // The order is exact, not a sleep: the second maker starts while the first is making, so it waits on the key's
     // lock, then finds the first's key and never makes its own.

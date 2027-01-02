@@ -5,7 +5,8 @@
 //! ([`PrivateDir`]), and in it a file of exactly the secret's length ([`PrivateDir::held_or_made`]). The file is
 //! private before a byte of the secret is written (its staging file is created owner-only), it is published
 //! whole or not at all, and two makers racing end with one file and the same bytes (each use holds the key's own
-//! lock file, so nobody reads while a publication holds its second name). A file already at the name that is
+//! lock file, so nobody reads while a publication holds its second name, and a publisher that died holding it
+//! is finished by the next use). A file already at the name that is
 //! not ours alone, not a plain file under one name, or not the right length is refused and never replaced: a
 //! key that cannot be read is a fault someone must look at, not a reason to mint another identity.
 //!
@@ -117,7 +118,14 @@ impl PrivateDir {
     }
 
     fn held<const N: usize>(&self, name: &Path) -> Result<Option<Secret<N>>, PrivateRefusal> {
-        let Some(mut file) = os::open_private(&self.dir, name)? else { return Ok(None) };
+        let Some((mut file, names)) = os::open_private(&self.dir, name)? else { return Ok(None) };
+        if names != 1 {
+            self.end_dead_publication(name, file)?;
+            file = match os::open_private(&self.dir, name)? {
+                Some((alone, 1)) => alone,
+                _ => return Err(Why::Linked.into()),
+            };
+        }
         let found = file.metadata()?.len();
         if found != N as u64 {
             return Err(Why::Length { found }.into());
@@ -125,6 +133,23 @@ impl PrivateDir {
         let mut secret = Secret([0; N]);
         file.read_exact(&mut secret.0)?;
         Ok(Some(secret))
+    }
+
+    /// A publisher that died between giving the key its name and removing its staging name left the key with
+    /// two (Codex on #6802). We hold the key's lock, so no publisher lives: a staging name in this directory that
+    /// is this very file is that leftover and nothing else, and it is removed, durably. Any other second name
+    /// is left where it is, and the caller still refuses the key as linked.
+    fn end_dead_publication(&self, name: &Path, key: cap_std::fs::File) -> Result<(), PrivateRefusal> {
+        let key = crate::file_identity::of(&key.into_std())?;
+        for entry in self.dir.entries()? {
+            let entry = entry?;
+            let alias = entry.file_name();
+            if crate::durable::is_staging_name(&alias) && crate::file_identity::of(&entry.open()?.into_std())? == key {
+                self.dir.remove_file(&alias)?;
+            }
+        }
+        crate::durable::fence_existing(&self.dir, name)?;
+        Ok(())
     }
 }
 
