@@ -108,7 +108,7 @@ runs:
 
     # The compiler cache is saved last: the least recently used cache is the first evicted.
     - name: Save the shared target cache
-      if: inputs.save == 'true'
+      if: inputs.save == 'true' && github.event_name != 'pull_request'
       uses: actions/cache/save@v4
       with:
         path: |
@@ -119,7 +119,7 @@ runs:
         key: ${{ steps.setup.outputs.cache-prefix }}${{ github.sha }}
 
     - name: Save the engine's native compiler cache
-      if: inputs.save == 'true'
+      if: inputs.save == 'true' && github.event_name != 'pull_request'
       uses: actions/cache/save@v4
       with:
         path: ~/.cache/native-cc
