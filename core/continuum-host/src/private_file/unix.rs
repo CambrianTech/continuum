@@ -43,7 +43,8 @@ pub(super) fn create_private(dir: &Dir, name: &str) -> io::Result<File> {
     dir.open_with(name, OpenOptions::new().write(true).create_new(true).mode(0o600))
 }
 
-pub(super) fn open_private(dir: &Dir, name: &Path) -> Result<Option<File>, PrivateRefusal> {
+/// The private file at `name` and how many names it has, or `None` when nothing is there.
+pub(super) fn open_private(dir: &Dir, name: &Path) -> Result<Option<(File, u64)>, PrivateRefusal> {
     let named = match dir.symlink_metadata(name) {
         Ok(named) => named,
         Err(absent) if absent.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -58,8 +59,5 @@ pub(super) fn open_private(dir: &Dir, name: &Path) -> Result<Option<File>, Priva
         return Err(Why::NotAFile.into());
     }
     ours_alone(held.mode(), held.uid())?;
-    if held.nlink() != 1 {
-        return Err(Why::Linked.into());
-    }
-    Ok(Some(file))
+    Ok(Some((file, held.nlink())))
 }
