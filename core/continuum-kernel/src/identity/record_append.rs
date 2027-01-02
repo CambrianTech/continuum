@@ -238,14 +238,26 @@ mod tests {
         assert!(matches!(one.append(&record, beginning()), Err(AppendRefusal::NotAdmitted(Why::Refused(Refused::OpenedAgain)))));
         assert_eq!(std::fs::read(&record).expect("unchanged"), begun);
         // another holder empties the record while the append waits: what the append reads is the file it locked
+        // the record is emptied and only then released, so whenever the append arrives it takes the lock after
+        // the emptying and must judge the file it then holds. It says when it starts so that it usually arrives
+        // first; no event tells a holder that another is waiting on its lock, so that order is not forced here
         let holder = durable::lock_path(&record, true).expect("held by another");
+        let (started, start) = std::sync::mpsc::channel();
         std::thread::scope(|waiting| {
-            let append = waiting.spawn(|| one.append(&record, Entry { run: "r.1", kind: "noted", body: noted(0) }));
+            let append = waiting.spawn(|| {
+                started.send(()).expect("the holder listens");
+                one.append(&record, Entry { run: "r.1", kind: "noted", body: noted(0) })
+            });
+            start.recv().expect("the append started");
             holder.file().set_len(0).expect("emptied under the lock");
             drop(holder);
             assert!(matches!(append.join().expect("joined"), Err(AppendRefusal::NoRecord)));
         });
         assert_eq!(std::fs::metadata(&record).expect("still there").len(), 0);
+        // a name that is not a regular file is refused by the lock and never read
+        let folder = home.path().join("folder");
+        std::fs::create_dir(&folder).expect("a directory");
+        assert!(matches!(one.append(&folder, Entry { run: "r.1", kind: "noted", body: noted(0) }), Err(AppendRefusal::Io(_))));
     }
 
     #[test]

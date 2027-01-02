@@ -183,10 +183,24 @@ impl Drop for Locked {
     }
 }
 
-/// Lock `name` in `dir` exclusively, waiting for a holder when `wait`, else refusing with
-/// `WouldBlock`.
-pub fn lock(dir: &Dir, name: &Path, wait: bool) -> io::Result<Lock> {
-    let file = dir.open_with(name, OpenOptions::new().read(true).write(true).create(true).truncate(false))?;
+/// Whether a lock may make the file it locks.
+enum Standing {
+    /// The file is made when it is not there.
+    OrMade,
+    /// The file must already stand: its absence is `None`.
+    Only,
+}
+
+/// The one open every lock here takes: relative to the held directory, a regular file or refused, then held
+/// exclusively. Only [`Standing::Only`] answers `None`, for a file that is not there.
+fn lock_in(dir: &Dir, name: &Path, wait: bool, standing: Standing) -> io::Result<Option<Lock>> {
+    let mut how = OpenOptions::new();
+    how.read(true).write(true).truncate(false).create(matches!(standing, Standing::OrMade));
+    let file = match (dir.open_with(name, &how), standing) {
+        (Ok(file), _) => file,
+        (Err(gone), Standing::Only) if gone.kind() == io::ErrorKind::NotFound => return Ok(None),
+        (Err(other), _) => return Err(other),
+    };
     if !file.metadata()?.is_file() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("lock {} is not a regular file", name.display())));
     }
@@ -194,7 +208,13 @@ pub fn lock(dir: &Dir, name: &Path, wait: bool) -> io::Result<Lock> {
         true => Locked::wait(file.into_std())?,
         false => Locked::try_hold(file.into_std())?.ok_or_else(|| io::Error::from(io::ErrorKind::WouldBlock))?,
     };
-    Ok(Lock { file })
+    Ok(Some(Lock { file }))
+}
+
+/// Lock `name` in `dir` exclusively, waiting for a holder when `wait`, else refusing with
+/// `WouldBlock`.
+pub fn lock(dir: &Dir, name: &Path, wait: bool) -> io::Result<Lock> {
+    lock_in(dir, name, wait, Standing::OrMade)?.ok_or_else(|| io::Error::other("a lock that makes its file found none"))
 }
 
 /// Lock an existing lock file at `path` exclusively, without waiting and without ever creating it:
@@ -215,13 +235,11 @@ pub fn lock_existing(path: &Path) -> io::Result<Option<Lock>> {
 
 /// Lock the file standing at `path` exclusively, waiting for a holder, without ever creating it: `None` when
 /// no file is there. For a writer that continues what another began: looking first and locking after would
-/// let the file go, or be made anew, between the two, and [`lock_path`] would then create it.
+/// let the file go, or be made anew, between the two, and [`lock_path`] would then create it. The same open as
+/// every lock here: relative to its held directory, and a regular file or refused.
 pub fn lock_standing(path: &Path) -> io::Result<Option<Lock>> {
-    match std::fs::OpenOptions::new().read(true).write(true).open(path) {
-        Ok(file) => Ok(Some(Lock { file: Locked::wait(file)? })),
-        Err(gone) if gone.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(other) => Err(other),
-    }
+    let (dir, name) = split(path)?;
+    lock_in(&Dir::open_ambient_dir(dir, cap_std::ambient_authority())?, Path::new(name), true, Standing::Only)
 }
 
 /// Lock the file at `path` (its directory opened and held).
