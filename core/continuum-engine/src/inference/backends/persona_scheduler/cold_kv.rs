@@ -185,14 +185,19 @@ impl Holder for ColdKVRetirement {
 /// adoption cannot land between this world's evidence and its unlink. A store that will not load proves nothing: no
 /// name ranks anything out (fail closed).
 pub struct PersonaBlocks {
-    dir: PathBuf,
-    model: String,
+    /// The owner's store handle, owned once (card 949e0c2d): `Store` is a path plus its medium, and its load
+    /// reads the slot cache keyed by (kind, path) — an owned handle reads exactly what a per-call construction read.
+    store: continuum_saved_state::Store<super::preserve::PreservedMinds>,
+    /// The manifest's contract field, owned once beside it.
+    contract: super::preserve::ServedModel,
 }
 
 impl PersonaBlocks {
     /// The world for the store at `dir`, valid against the model `model` — the manifest's own contract field.
     pub fn at(dir: &Path, model: &str) -> Self {
-        Self { dir: dir.to_path_buf(), model: model.to_owned() } // cold: once per engine start, beside relief's registration
+        let rooted = dir.to_path_buf(); // cold: once per engine start, beside relief's registration — this world's only directory copy
+        let served = super::preserve::ServedModel { model: model.to_owned() }; // cold: as above; her model names the manifest this build may trust
+        Self { store: continuum_saved_state::Store::<super::preserve::PreservedMinds>::at(rooted), contract: served }
     }
 
     /// The published manifest's KV names as the store holds it now. A load that is not `Matched` — absent, diverged,
@@ -200,18 +205,16 @@ impl PersonaBlocks {
     /// Held entries ride every published manifest (`next_manifest` chains them beside their newer ones), so this
     /// fresh read carries the same exclusions `unreferenced()` keeps — held included (Codex 03:14Z).
     fn load_published(&self) -> Vec<String> {
-        // bound before the call: a clone passed into an argument is a contract site the ratchet counts, and this
-        // copy runs once per relief pass, off service
-        let dir = self.dir.clone(); // cold: relief's pressured-volume pass reads the owner's committed manifest fresh — that freshness is the point, and it runs off service
-        let store = continuum_saved_state::Store::<super::preserve::PreservedMinds>::at(dir);
-        let contract = super::preserve::ServedModel { model: self.model.clone() }; // cold: the same pass; her model names the manifest this build may trust
-        let loaded = store.load(&continuum_saved_state::Singleton, &contract);
+        // Fresh at every call through the owned handle: the store's slot cache is keyed by (kind, path), so this
+        // reads exactly what a per-call construction read — whatever the owner committed since the last pass.
+        let loaded = self.store.load(&continuum_saved_state::Singleton, &self.contract);
         let mut names = Vec::new();
         if let continuum_saved_state::Loaded::Matched(minds) = loaded {
+            // The verdict rides an `Arc` shared with the store's judged cache (`PreservedMinds` retains PerKey),
+            // so a name is copied out, never moved: `minds.0.into_iter()` cannot move from behind that Arc and
+            // `try_unwrap` can never own it while the cache holds its clone (measured — card 949e0c2d's PR body).
             for mind in minds.0.iter() {
-                // bound before the push: a clone passed into a call is a contract site the ratchet counts, and this
-                // copy runs once per manifest entry on relief's pass, never in service
-                let kv = mind.kv.clone(); // cold: one KV file name per manifest entry, once per relief pass
+                let kv = mind.kv.clone(); // cold: one KV file name per manifest entry, once per relief pass, never in service
                 if let Some(kv) = kv {
                     names.push(kv);
                 }
@@ -231,14 +234,17 @@ impl ColdKVWorld for PersonaBlocks {
     /// file frees nothing by being gone; an OS this build has not measured refuses here until it can be.
     fn retire_under_custody(&self, key: &str) -> Result<u64, Kept> {
         let Some((stream, generation)) = parse(key) else { return Err(Kept::Changed) };
-        let gate = super::preserve::store_gate(&self.dir);
+        // fail closed when the directory is absent (Benchy, card 949e0c2d): an unrooted store has no manifest to
+        // verify against, and nothing is removed. Production always roots this world; the guard is for shape.
+        let Some(dir) = self.store.dir() else { return Err(Kept::Refused(std::io::ErrorKind::Other)) };
+        let gate = super::preserve::store_gate(dir);
         let _held = gate.lock();
         if !matches!(standing(&self.load_published(), stream, generation, key), Standing::Superseded) {
             // an adoption (Named) or nothing that proves replacement (Unproven): the entry is no longer what relief
             // ranked — Changed, and relief re-ranks from this holder's next list
             return Err(Kept::Changed);
         }
-        let path = self.dir.join(key);
+        let path = dir.join(key);
         let allocated = match continuum_host::durable::allocated_len(&path) {
             Ok(bytes) => bytes,
             Err(refused) if refused.kind() == std::io::ErrorKind::NotFound => return Err(Kept::Gone),
@@ -262,6 +268,7 @@ impl ColdKVWorld for PersonaBlocks {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::inference::backends::persona_scheduler::preserve;
     use std::time::Duration;
 
     use continuum_blocks::life::{worth_of, Worth};
@@ -508,4 +515,60 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// One manifest entry as a stop publishes it: her persona, her generation, her KV name when her storage was one.
+    fn mind(persona: u128, generation: u64, kv: Option<&str>) -> preserve::PreservedMind {
+        let persona = uuid::Uuid::from_u128(persona);
+        preserve::PreservedMind {
+            persona,
+            epoch: 1,
+            basis: "served:1".into(),
+            genes: Vec::new(),
+            generation,
+            record: format!("{persona}.{generation:016x}.cpb"),
+            kv: kv.map(str::to_owned),
+            tokens: preserve::Tokens { name: format!("{persona}.{generation:016x}.tok"), count: 3 },
+            checkpoints: Vec::new(),
+            answered: None,
+        }
+    }
+
+    // what this catches (card 949e0c2d): the production world against a real committed store — the seam no test drove
+    // while its copies were still per call. The owned handle must read exactly what a stop committed and re-read it
+    // fresh after every republish; a diverged contract proves nothing; retirement turns only on names the manifest
+    // carries at that moment, held entries chained back in included.
+    #[test]
+    fn the_production_world_reads_the_committed_manifest_and_retires_under_it() {
+        let dir = temp_store("real-store");
+        let a = persona(21);
+        let (old, current) = (format!("{a}.{}.kv", gen(0x31)), format!("{a}.{}.kv", gen(0x32)));
+        touch(&dir.join(&current), 100);
+        touch(&dir.join(&old), 500);
+        let world = PersonaBlocks::at(&dir, "m"); // her owned handle: the commits below ride it too, so the test drives exactly what published() reads fresh
+
+        // her first stop commits her current generation; the owned handle reads it back fresh
+        world.store.save(&continuum_saved_state::Singleton, &world.contract, &continuum_saved_state::Positional(vec![mind(21, 0x32, Some(&current))])).expect("the fixture manifest saves");
+        assert_eq!(world.published(), vec![current.clone()], "her committed name is the evidence"); // cold: an assertion's own expected value
+
+        // a diverged contract proves nothing: another model reads no names and every file stays unrankable
+        assert!(PersonaBlocks::at(&dir, "other-model").published().is_empty(), "a diverged manifest names nothing");
+
+        // her next stop chains the older generation back in — as `next_manifest` chains held entries. The fresh read
+        // must see it: the adoption dominates wherever it sits, retirement refuses Changed, and both files stand.
+        world.store.save(&continuum_saved_state::Singleton, &world.contract, &continuum_saved_state::Positional(vec![mind(21, 0x32, Some(&current)), mind(21, 0x31, Some(&old))])).expect("the republished manifest saves");
+        assert_eq!(world.published(), vec![current.clone(), old.clone()], "both names ride the republished manifest"); // cold: as above
+        assert_eq!(world.retire_under_custody(&old), Err(Kept::Changed), "the held name protects its file whatever order the manifest lists");
+
+        // the stop after publishes only her current generation: the older one is superseded by committed evidence,
+        // and retirement frees exactly it — allocated bytes as the receipt, under the owner's gate.
+        world.store.save(&continuum_saved_state::Singleton, &world.contract, &continuum_saved_state::Positional(vec![mind(21, 0x32, Some(&current))])).expect("the final manifest saves");
+        assert_eq!(world.published(), vec![current.clone()], "her older name left the published manifest"); // cold: as above
+        let freed = world.retire_under_custody(&old).expect("the superseded file goes under its own gate");
+        assert!(freed >= 500, "what the drive held for that name left the volume: {freed}");
+        assert!(!dir.join(&old).exists(), "only the superseded name is gone");
+        assert!(dir.join(&current).is_file(), "her committed state stands");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }
