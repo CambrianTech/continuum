@@ -35,7 +35,8 @@ pub struct RecordAppendParams {
     pub record: String,
     /// The run this record is, exactly as its first entry names it.
     pub run: String,
-    /// What kind of entry this is (`opened`, `claimed`, `produced`, ...). A new record begins with `opened`.
+    /// What kind of entry this is (`claimed`, `produced`, `submitted`, ...). The record is one its keeper
+    /// opened and vouched you into; this never begins one.
     pub kind: String,
     /// The entry's body: the fields this kind carries.
     #[serde(default)]
@@ -96,8 +97,8 @@ fn refused(cause: NotAppended, asked: RecordAppendParams) -> CommandError {
 
 crate::action_command! {
     /// Append a signed entry to a run record in your workspace: what you did, as the next line of the record.
-    /// Your node signs it as you; the record is checked first and nothing is written if it does not hold or
-    /// is another run.
+    /// Your node signs it as you. The record is checked first and nothing is written if it does not hold, is
+    /// another run, or its keeper has not vouched you to write this.
     pub struct CodeRecordAppend { state: Arc<CodeState> }
     name: "code/record/append",
     access: AiSafe,

@@ -56,6 +56,9 @@ pub enum AppendRefusal {
     Broken { broken: Broken, holds_to: u64 },
     #[error("the record is run `{record}`, not the run this entry names")]
     OtherRun { record: String },
+    /// An entry continues a record its keeper opened ([`RecordSigner::open`]); it never begins one.
+    #[error("there is no record here to continue: its keeper opens it")]
+    NoRecord,
     /// The record holds and this mind may not write this entry to it: its keeper has not vouched her key, or
     /// not for this seat, or the vouch has ended (spec, "Who may write to a record").
     #[error("this entry may not be written here: {0}")]
@@ -69,10 +72,25 @@ pub enum AppendRefusal {
 }
 
 impl RecordSigner {
-    /// Append `entry` to the record at `record` as this mind, waiting for any other writer of it. The first
-    /// entry of a new record must be `opened`; a record whose last line has no line end is continued on a new
-    /// line. A refusal leaves the file's bytes as they were (a record that did not exist is left empty).
+    /// Begin the record at `record` as its keeper: the `opened` entry of `run`, signed by this mind's key,
+    /// which every later writer's admission then rests on. A record already begun is refused.
+    pub fn open(&self, record: &Path, run: &str, body: Map<String, Value>) -> Result<Appended, AppendRefusal> {
+        self.write(record, Entry { run, kind: "opened", body })
+    }
+
+    /// Append `entry` to the record at `record` as this mind, waiting for any other writer of it. The record
+    /// is one its keeper already opened: nothing is made here. A record whose last line has no line end is
+    /// continued on a new line. A refusal leaves the file's bytes as they were.
     pub fn append(&self, record: &Path, entry: Entry<'_>) -> Result<Appended, AppendRefusal> {
+        match record.metadata() {
+            Ok(there) if there.len() > 0 => self.write(record, entry),
+            Ok(_) => Err(AppendRefusal::NoRecord),
+            Err(none) if none.kind() == std::io::ErrorKind::NotFound => Err(AppendRefusal::NoRecord),
+            Err(failed) => Err(failed.into()),
+        }
+    }
+
+    fn write(&self, record: &Path, entry: Entry<'_>) -> Result<Appended, AppendRefusal> {
         // the lock is on the record itself, so its lock and its bytes are one file and nothing is left beside it
         let lock = durable::lock_path(record, true)?;
         let mut file = lock.file();
@@ -158,7 +176,11 @@ mod tests {
         let home = tempfile::tempdir().expect("a home");
         let Some((one, other)) = two(home.path()) else { return };
         let record = home.path().join("run.jsonl");
-        let first = one.append(&record, Entry { run: "r.1", kind: "opened", body: opened() }).expect("opened");
+        // nobody continues a record that was never opened, and asking leaves nothing behind
+        assert!(matches!(one.append(&record, Entry { run: "r.1", kind: "noted", body: noted(0) }), Err(AppendRefusal::NoRecord)));
+        assert!(!record.exists());
+        let first = one.open(&record, "r.1", opened()).expect("opened");
+        assert!(matches!(other.open(&record, "r.1", opened()), Err(AppendRefusal::NotAdmitted(Why::Refused(Refused::OpenedAgain)))));
         assert_eq!((first.head.seq, first.key), (0, Signs::key(&one)));
         // the other mind is not yet in this run: her entry is refused and the record is as it was
         let whole = std::fs::read(&record).expect("one line");
@@ -187,9 +209,9 @@ mod tests {
         let home = tempfile::tempdir().expect("a home");
         let Some((one, _)) = two(home.path()) else { return };
         let record = home.path().join("run.jsonl");
-        assert!(matches!(one.append(&record, Entry { run: "r.1", kind: "noted", body: noted(0) }), Err(AppendRefusal::Broken { holds_to: 0, .. })), "a record begins with opened");
+        assert!(matches!(one.write(&record, Entry { run: "r.1", kind: "noted", body: noted(0) }), Err(AppendRefusal::Broken { holds_to: 0, .. })), "a record begins with opened");
         assert_eq!(std::fs::read(&record).expect("left empty").len(), 0);
-        one.append(&record, Entry { run: "r.1", kind: "opened", body: opened() }).expect("opened");
+        one.open(&record, "r.1", opened()).expect("opened");
 
         let whole = std::fs::read_to_string(&record).expect("one line");
         assert!(matches!(one.append(&record, Entry { run: "r.2", kind: "noted", body: noted(0) }), Err(AppendRefusal::OtherRun { record }) if record == "r.1"));
