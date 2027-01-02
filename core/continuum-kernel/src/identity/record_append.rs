@@ -190,7 +190,9 @@ mod tests {
         std::thread::scope(|both| {
             for who in [&one, &other] {
                 let record = &record;
-                both.spawn(move || (0..20).for_each(|step| drop(who.append(record, Entry { run: "r.1", kind: "noted", body: noted(step) }).expect("appended"))));
+                both.spawn(move || (0..20).for_each(|step| {
+                    let _appended = who.append(record, Entry { run: "r.1", kind: "noted", body: noted(step) }).expect("appended");
+                }));
             }
         });
         let text = std::fs::read_to_string(&record).expect("the record");
