@@ -28,6 +28,20 @@ pub use staging::{fence_existing, is_staging_name, lock, lock_existing, lock_pat
 mod partial;
 pub use partial::{is_partial_name, sweep as sweep_partials, Extents, Identity as PartialIdentity, Partial, PartialError};
 
+/// The bytes this name holds on the drive: its ALLOCATED length, not its logical one. A sparse KV is sized to her
+/// whole window and written only where her rows reached — the M5's store measured 380.8 GB logical against
+/// 110.4 GB allocated, 3.4x (Codex, 2027-01-01 02:20Z) — so relief must price what removal actually returns to
+/// the volume. An OS this crate has not measured refuses here rather than guessing.
+pub fn allocated_len(path: &Path) -> io::Result<u64> {
+    os::allocated(path)
+}
+
+/// How many names link this file's contents. Removing one name of a file others still link frees no blocks, so a
+/// caller is told zero for it and never believes bytes it cannot have back (card c80f527e, Codex 02:20Z).
+pub fn link_count(path: &Path) -> io::Result<u64> {
+    os::links(path)
+}
+
 #[cfg(test)]
 mod tests;
 
