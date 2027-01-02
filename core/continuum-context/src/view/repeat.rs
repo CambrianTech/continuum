@@ -19,8 +19,9 @@
 //! And only within a cycle (Benchy on the M5, 2027-01-02, build 8b14ff5483): the walk back along her chain ends at
 //! the first act that is not itself an observation. She asked `commands/help` for a verb, wrote notes, and asked
 //! again: the second answer arrived as an 89-character repeat of a manual thousands of messages up, and replayed
-//! offline her turn called the verb 1 time in 3 as sent, 0 in 4 with only the repeat line, and 4 in 4 with the
-//! manual as her newest result. An act that changed the world between two equal observations means she is working,
+//! offline her turn as sent (17 messages, the repeat line newest) called the verb 1 time in 3; the same 17 with only
+//! the newest result swapped for the manual, 4 in 4; as sent with its nine middle messages removed, 0 in 4. A
+//! refusal before any effect changed nothing, whatever its tool declares, and does not end the chain. An act that changed the world between two equal observations means she is working,
 //! not circling, and her newest result arrives whole through the one allocation. A cycle of observations alone, of
 //! any period (read A, read B, read A, read B), is still a run of repeats.
 //!

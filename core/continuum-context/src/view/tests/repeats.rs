@@ -131,6 +131,31 @@ fn an_observation_asked_again_after_she_acted_arrives_whole_and_a_cycle_of_obser
     }
 }
 
+// what this catches (Codex on #6821): a refusal that came before any effect changed nothing, whatever its tool
+// declares, so it does not end the chain (she asked, was refused, asked again: still the cycle); and the same rule
+// on the route her newest act actually takes, her tail, where the live fault was.
+#[test]
+fn a_refusal_before_any_effect_keeps_the_chain_and_her_tail_is_judged_by_the_same_rule() {
+    let manual = body("manual");
+    let help = r#"{"name":"code/record/key"}"#;
+    let mut acts = Acts(Vec::new());
+    let (mut view, _) = View::start(&crate::cost::Chars, vec!["identity".into()], &[&acts], all_full).unwrap(); // unwrap: one grant per claim cannot mismatch
+    acts.push("commands/help", help, ToolEffect::Observes, &manual);
+    view.advance(&[&acts]);
+    acts.push_refused(Attempt { verb: "code/github/pr-merge", args: r#"{"number":1707}"#, effect: ToolEffect::Changes }, REFUSED, review_gap(b"87e6bfaa"));
+    view.advance(&[&acts]);
+    acts.push("commands/help", help, ToolEffect::Observes, &manual);
+    let refused_between = view.judge_tail(&Tail(vec![tail_item(&acts, 3)]), &acts.through(2), |_| Level::Full);
+    assert!(refused_between[0].text.contains("repeat of #1"), "nothing changed between them: {}", refused_between[0].text);
+    view.append_tail(refused_between);
+    acts.push("work/note", r#"{"known":["asked"]}"#, ToolEffect::Changes, "OK");
+    view.advance(&[&acts]);
+    acts.push("commands/help", help, ToolEffect::Observes, &manual);
+    let acted_between = view.judge_tail(&Tail(vec![tail_item(&acts, 5)]), &acts.through(4), |_| Level::Full);
+    assert_eq!(acted_between.len(), 1);
+    assert!(acted_between[0].text.contains(&manual), "she acted between them: her tail carries the manual whole");
+}
+
 // what this catches (Codex on #5652): a cause cycle among earlier acts (1 -> 2 -> 1, a malformed
 // chain) looping the ancestor walk forever when a later act arrives under it. Each step must land
 // strictly before the last; the walk runs on a thread so a regression fails instead of hanging.
