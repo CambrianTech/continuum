@@ -406,7 +406,11 @@ mod tests {
         touch(&dir.join(&old), 200);
         let published = vec![current.clone()]; // cold: a test's own manifest name, off every hot path
         let world = Arc::new(TestWorld { dir: dir.clone(), published: Mutex::new(published) }); // cold: the test's own store directory reference
-        let holder = ColdKVRetirement::new(&dir, Arc::clone(&world));
+        // Two-step binding (Codex's rustc-verified form): a single annotated binding still fails E0308
+        // because rustc infers Arc::clone's Self from the expected type; binding concrete first lets the
+        // argument-site coercion in new() fire.
+        let concrete = Arc::clone(&world);
+        let holder = ColdKVRetirement::new(&dir, concrete);
 
         assert!(holder.stored().iter().any(|s| s.key == old && s.remake == Remake::Record), "superseded while relief ranked it");
         // the adoption lands: a held entry re-published, or her state rolled back to this generation
@@ -432,7 +436,11 @@ mod tests {
         touch(&dir.join(&old), 200);
         let published = vec![current.clone()]; // cold: a test's own manifest name, off every hot path
         let world = Arc::new(TestWorld { dir: dir.clone(), published: Mutex::new(published) }); // cold: the test's own store directory reference
-        let holder = ColdKVRetirement::new(&dir, Arc::clone(&world));
+        // Two-step binding (Codex's rustc-verified form): a single annotated binding still fails E0308
+        // because rustc infers Arc::clone's Self from the expected type; binding concrete first lets the
+        // argument-site coercion in new() fire.
+        let concrete = Arc::clone(&world);
+        let holder = ColdKVRetirement::new(&dir, concrete);
 
         assert!(holder.stored().iter().any(|s| s.key == old && s.remake == Remake::Record), "superseded while relief ranked it");
         // her manifest name vanishes: the replacement evidence that made `old` a record is gone with it
