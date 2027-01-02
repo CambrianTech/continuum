@@ -290,6 +290,7 @@ fn main() {
     // when the installer selects the older CUDA-compatible toolchain (#4056).
     let toolchain = if target_env == "msvc" { msvc_cache::environment_identity() } else { String::new() };
     let kept = native_output::Kept::asked(&submodule, &toolchain);
+    let archives_stay = kept.is_some() && target_os == "linux";
     let dst = match &kept {
         Some(kept) => kept
             .output(|dir| cfg.out_dir(dir).build())
@@ -375,10 +376,16 @@ fn main() {
                 .collect::<Vec<_>>()
                 .join("\n"),
         );
-        if whole_archive {
-            println!("cargo:rustc-link-lib=static:+whole-archive={name}");
-        } else {
-            println!("cargo:rustc-link-lib=static={name}");
+        // Bundled (rustc's default), every resolution of this crate archives the same engine libraries into its
+        // own rlib: eight rlibs of 651 MB in one CI target directory (job 164860541682, 2027-01-02). A kept output
+        // stands at one path for as long as anything built against it, so there the rlib names the libraries and
+        // the final link reads them from the search path above. Linux first: Codex's MSVC fixture kept its
+        // whole-archive registration unbundled, and CUDA and Metal links are unproven.
+        match (whole_archive, archives_stay) {
+            (true, true) => println!("cargo:rustc-link-lib=static:+whole-archive,-bundle={name}"),
+            (true, false) => println!("cargo:rustc-link-lib=static:+whole-archive={name}"),
+            (false, true) => println!("cargo:rustc-link-lib=static:-bundle={name}"),
+            (false, false) => println!("cargo:rustc-link-lib=static={name}"),
         }
     };
 

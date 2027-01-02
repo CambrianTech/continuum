@@ -96,6 +96,12 @@ runs:
         echo "CCACHE_DIR=$HOME/.cache/native-cc" >> "$GITHUB_ENV"
         echo "CMAKE_C_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
         echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
+        # The compiled engine is kept by what decides its bytes (core/llama/native_output.rs: the
+        # fork's commit, compilers, flags, features, CPU baseline), inside the shared target, never
+        # by Cargo's unit hash. That hash follows the feature resolution of the invocation, and the
+        # 17 crate jobs over the engine resolve its 111-package closure 8 ways (card c955f641,
+        # 2027-01-02), so each would otherwise compile a native tree of its own (6.5 GB apiece).
+        echo "CONTINUUM_NATIVE_LLAMA=/ci-target/native-llama" >> "$GITHUB_ENV"
 
     # The mirror, not apt, is the cost: in #5330's trials 3 of 13 jobs fetched the same 52.9 MB at
     # 65 kB/s (425-1,177 s; run 40056438743 hands: 13m37s). Cached debs come from the Actions
