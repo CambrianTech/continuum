@@ -70,7 +70,7 @@ fn arms(model: &Model, prompts: &[Vec<i32>], forced: &[i32], wears: &[Genes], mo
     }
     let kv_dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let (kv_home, _) = continuum_blocks::Instance::join(kv_dir.path(), "persona-batch").map_err(|e| e.to_string())?;
-    let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped(LiveFiles::over(kv_home).map_err(|e| e.to_string())?));
+    let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped(LiveFiles::over(kv_home, std::sync::Arc::new(continuum_blocks::fixtures::Pages(continuum_blocks::TierKind::Ram))).map_err(|e| e.to_string())?));
 
     // each mind bound in her own stream, prefilled to her depth once, and checkpointed there for every arm
     let mut held: Vec<(MindId, Blocks, Pos, Genes, llama::PersonaCheckpoint)> = Vec::with_capacity(minds);

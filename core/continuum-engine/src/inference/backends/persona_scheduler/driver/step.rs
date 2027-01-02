@@ -163,8 +163,10 @@ impl Driver<'_, '_> {
         // first rewind reads them. A mismatch loses that rung — this snapshot is dropped, never put back, so her
         // extent's run returns to her slab and her turn degrades through the caller's failed-rewind path; nothing
         // unverified ever serves.
-        if !snapshot.prove_pending() {
-            return Err(TurnError::RungUnverified);
+        match snapshot.prove_pending() {
+            super::history::Proof::Refused => return Err(TurnError::RungUnverified),
+            super::history::Proof::Proved => self.engine.active_mut().ok_or(TurnError::NoneActive)?.parts_mut().tokens.proved_one(),
+            super::history::Proof::NothingToProve => {}
         }
         // The body is never taken out of the snapshot: a refused rewind finds it exactly as it was, and put_back below
         // restores her ladder with it. A sealed point reads its extent's bytes into the engine's rewind-from source;
@@ -207,7 +209,7 @@ impl Driver<'_, '_> {
                         // A sequence that decoded nothing (Stateless) or a context without recurrent rows (Ordinary)
                         // has no rows to seal: its handle is the whole point.
                         let body = match taken {
-                            continuum_persona_llama::KeptTake::Rows(rows) => super::history::CheckpointBody::Sealed { blocks, rows, pending: None }, // a fresh take was taken under this core's hands: nothing to prove
+                            continuum_persona_llama::KeptTake::Rows(rows) => super::history::CheckpointBody::Sealed { blocks, rows, content: continuum_persona_llama::KeptContent::Fresh }, // a fresh take was taken under this core's hands: nothing to prove
                             continuum_persona_llama::KeptTake::Stateless | continuum_persona_llama::KeptTake::Ordinary => super::history::CheckpointBody::Warm(blocks),
                         };
                         self.record(|her| match keep {

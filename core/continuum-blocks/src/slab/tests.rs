@@ -13,6 +13,22 @@ fn host(bytes: usize) -> Region {
     }
 }
 
+// what this catches (Codex on card 6be564b2, slab.rs Extent::drop): a slab over a file a stop published whose dropped
+// point lends its run to a new one, so the last good generation's bytes change under a core that then dies.
+#[test]
+fn a_sealed_slab_gives_no_run_out_again() {
+    let slab = Slab::new(1u32, host(PAGE));
+    let (Ok(a), Ok(b)) = (slab.put(b"abc", 1), slab.put(b"xyz", 1)) else { panic!("test: two extents fit") };
+    slab.seal();
+    drop(a);
+    assert!(matches!(slab.put(b"new", 1), Err(SlabRefusal::Full { free: 0, .. })), "a returned run is not given out");
+    assert!(matches!(slab.adopt(Place { at: 0, len: 3 }, 1), Err(SlabRefusal::Taken(_))), "nor taken back by place");
+    assert_eq!(b.read(|bytes| bytes == b"xyz"), true);
+    assert!(!slab.empty());
+    drop(b);
+    assert!(slab.empty(), "every extent returned: its owner may let the region go");
+}
+
 // what this catches: forms written over each other, or a slab whose dead blocks never return their space. Extents
 // hold what was put, aligned; dropping them returns the space, merged, until the slab is whole again.
 #[test]

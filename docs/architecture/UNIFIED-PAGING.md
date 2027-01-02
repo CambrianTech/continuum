@@ -487,8 +487,24 @@ preserved directory with her record (custody by rename: metadata only, no byte c
 own instance directory (blocks shared until written: 2 ms and no space for a 7.6 GB file on the M5's APFS, 2026-12-17),
 maps the clone and attaches it, so a core that dies costs only what came after the last stop. Before, the file itself
 moved, and the next start reclaimed it with the dead core's directory (the M5, 2026-12-17 14:17Z: 51.7 GB, five minds).
-How a file is taken over is one adapter (`takeover.rs`: `Clones`, `Moves`), picked once by asking this core's own directory
-whether it clones files. NTFS and ext4 do not: there `Moves` renames it, and a crash starts her cold. Measured on the M5 (Metal,
+How a file is taken over is one adapter (`takeover.rs`: `Clones`, `Granted`), picked once by asking this core's own
+directory whether it clones files. Whatever the adapter, what a stop published stays whole under the name its manifest
+gives it until the next manifest is published: a core that dies at any point after taking over, or a stop that dies
+before its manifest, costs only what came after the last stop. NTFS and ext4 make no clones. There `Granted` tells the
+two kinds of file apart by what the core does with them (`Use`). Her KV file, which the engine writes through its
+mapping, is copied into this core's directory: its written ranges only (`MappedRegion::copy_written`, sparse like its
+source), by file calls and never through a mapping, so a full drive is an error and not a fault. The copy holds a claim
+for those bytes on the drive's axis of the one board (`Regions::backed`), asked before the first byte; refused
+(`TakeoverRefusal::NoGrant`), nothing is copied, the stop's file is not opened and she is not taken over. The claim goes
+back when the copy is removed, or when a stop hands the copy to the store as the next generation's file. A slab of kept
+points, which is only read, is mapped where the stop left it and copied nowhere; its owner seals it (`Slab::seal`), so a
+point dropped from it never lends its bytes to a new one and new points open another slab. At the stop such a file gets
+the next generation's name as a second name (`durable::link_new`) and keeps the old one for the sweep that follows the
+published manifest. The move this replaces renamed both kinds of file before anything was verified, and a core that
+died after it started her cold (Codex on #6797, 2027-01-01). Not yet built: the copy on her first demand instead of at
+the start (today every published mind is resumed at the start, so on such a drive every mind is copied then), a refused
+mind's route back to a grant while the core runs, and the copy's measured bytes and time on a node that uses it (the
+copy hands them to her restore's owner as a value, `Blocks::kv_copied`, to report with her restore). Measured on the M5 (Metal,
 fork 62923e28b): Qwen2.5-0.5B at 30k, hand-over 14-16 ms and restore 6.8-9.7 ms, her 371 MB file moved by rename,
 the tokens after restore equal to the control's. Recurrent state by pointer took the 35B's switch from 3.16 ms to
 0.01 ms (fork b46a43f93, a08234c04).
@@ -653,17 +669,34 @@ of those same blocks:
     - *As built* (2026-12-20, #6490, `unified_tier/kept.rs`; agreed with Codex, who owns the ladder and what the
       manifest holds). The block owner keeps no table of its own: the ladder surrenders each point's extent at the
       stop with its `Seal` (generation, mind, slot, end, the basis's exact bytes, the checkpoint's header by value)
-      and gets back one `KeptAt { slot, end, slab, slab_bytes, place, digest }` per point for its manifest.
+      and gets back one `KeptAt { slot, end, slab, slab_bytes, place, seal }` per point for its manifest.
       `Blocks::hand_over_kept` writes each slab's changed pages, drops its mapping, syncs the file and renames it
-      once to `<persona>.<epoch>.kept.<generation>.<slab>`; the caller publishes its manifest after. The digest
-      (SHA-256 over each value in fixed little-endian order, the basis and the rows length-prefixed, never a
-      struct's memory) is taken there, so keeping a point costs no hash. A slab a handle still views is never
+      once to `<persona>.<epoch>.kept.<generation>.<slab>`; the caller publishes its manifest after. The seal
+      has two levels (`unified_tier/seal.rs`, 2027-01-01). A `RowsDigest` is SHA-256 over the rows alone under
+      its own tag; the outer digest is SHA-256 over each bound value in fixed little-endian order, the basis
+      length-prefixed, then the rows' exact length and their `RowsDigest`, never a struct's memory. An extent
+      never changes once committed, so its rows are hashed at most once per process: a point taken under this
+      core is `Fresh` and hashed at the stop, so keeping a point costs no hash; a point whose digest is `Known`
+      or `Claimed` is sealed again over that digest unread. (One digest over everything made each stop re-read
+      every sealed row, most of them of streams that had not run since the stop before: 17 GB and 63 s of a
+      142 s stop on the M5, 2027-01-01, build c3536395ed.) A slab a handle still views is never
       unmapped: its points come back as `Lost` with the reason, and the rest go. At a start
       `Blocks::restore_kept` refuses a slab file that is not exactly the recorded length, takes it over through
-      the same `Takeover` adapter as her KV file (a clone where the filesystem clones, else a move), and adopts
+      the same `Takeover` adapter as her KV file (a clone where the filesystem clones, else in place and sealed), and adopts
       each point at its recorded place (`Slab::adopt`), two never sharing a byte. No row is read then: the ladder
-      calls `Restored::sealed_by` with the header it read back and the basis it matched before a point's first
-      rewind, and a mismatch is that rung lost. A stream whose points are host memory hands nothing over. Not yet
+      calls `Restored::claim` with the seal of the stop that left the point (its generation, the header read
+      back, the basis matched), which returns the recorded rows digest only when the recorded outer digest is
+      the one those values, the extent's exact length and that rows digest give. A record that fails is that
+      rung lost at the start, so a record carrying another point's values never reaches a later stop. A held
+      claim is `Claimed`: it says what a stop recorded, not what the bytes are. Only `KeptContent::proved_by`,
+      which hashes the bytes before the point's first rewind, makes it `Known`; a mismatch there is that rung
+      lost, and a point that is never rewound crosses any number of stops as the same unproved claim. A point
+      a stop before the two levels left (`KeptSeal::First`, a 76-byte companion) cannot be held as a claim: at
+      the start its rows are read once, checked against that stop's digest, and are `Known` or lost. Nothing
+      is written then; the next stop publishes the next generation in the current layout, and nothing writes
+      the first layout again. A core that dies before its own stop finds that generation again, under every
+      takeover (above, "How a file is taken over"), and converts again. Its reader is deleted once every node holding such points has stopped once on a
+      build with two levels. A stream whose points are host memory hands nothing over. Not yet
       built: the wait for transfers in flight (no kept slab is demoted today), and the measured stop time.
   - *What a failure costs.* A kept point is not required for her to come back: one that fails its check is a probe
     (`checkpoint_not_preserved`, as today) and is left out, and her blocks and history still go. A slab whose sync

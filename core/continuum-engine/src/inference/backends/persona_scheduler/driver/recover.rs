@@ -77,8 +77,10 @@ impl Driver<'_, '_> {
                 let mut snapshot = history.take_at(end).ok_or(TurnError::NoneActive)?;
                 // §548's check at her first rewind after a restore: a mismatched proof loses this rung — the snapshot
                 // is dropped, never put back — and fails this recovery as a failed rewind already does.
-                if !snapshot.prove_pending() {
-                    return Err(TurnError::RungUnverified);
+                match snapshot.prove_pending() {
+                    super::history::Proof::Refused => return Err(TurnError::RungUnverified),
+                    super::history::Proof::Proved => history.proved_one(),
+                    super::history::Proof::NothingToProve => {}
                 }
                 // A sealed point's rows are read where they lie (card ef91d28c): the extent pins her slab for the call.
                 // The body is never taken out, so a refusal puts her rung back exactly as it was and fails this

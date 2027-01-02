@@ -220,6 +220,18 @@ impl Regions for Topology {
         let memory = self.daemon.acquire_guarded(&lease(memory_kind(self.memory), bytes as u64)).map_err(|_| RegionRefusal::NoRoom { bytes, tier: self.memory })?;
         Ok(Hold::of(self.memory, bytes, memory))
     }
+
+    /// A file its holder writes itself holds its bytes on that volume's disk axis, like a named region's backing, and
+    /// no memory: the holder's mapping of it is charged where it is mapped.
+    fn backed(&self, dir: &std::path::Path, bytes: usize) -> Result<Hold, RegionRefusal> {
+        if bytes == 0 {
+            return Err(RegionRefusal::Empty);
+        }
+        let volume = crate::system_resources::volume::Volume::of(dir)?;
+        let backing = self.daemon.acquire_guarded(&lease(ResourceKind::Disk(volume), bytes as u64))
+            .map_err(|_| RegionRefusal::NoRoom { bytes, tier: TierKind::Flash })?;
+        Ok(Hold::of(TierKind::Flash, bytes, backing))
+    }
 }
 
 pub mod relief;
