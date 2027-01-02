@@ -451,7 +451,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
     super::engine_started(stop_target);
     let live = files.dir().to_path_buf();
     // cold: once at engine start (card c80f527e) — relief's holder for this store's cold stream KV; hold() replaces by name, so an engine starting again re-registers beside the same directory
-    let cold_kv_world = Arc::new(super::cold_kv::PersonaBlocks::at(store.dir(), &config.model));
+    let cold_kv_world = Arc::new(super::cold_kv::PersonaBlocks::at(store.dir(), &config.model, store.writer()));
     continuum_machine::disk_relief::hold(Arc::new(super::cold_kv::ColdKVRetirement::new(store.dir(), cold_kv_world)));
     // the device at this launch, before any mind binds: a relaunch that kept an earlier context alive shows as
     // `allocated` past this context's own model, context and compute

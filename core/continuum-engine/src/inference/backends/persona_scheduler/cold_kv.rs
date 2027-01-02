@@ -191,14 +191,18 @@ pub struct PersonaBlocks {
     store: continuum_saved_state::Store<super::preserve::PreservedMinds>,
     /// The manifest's contract field, owned once beside it.
     contract: super::preserve::ServedModel,
+    /// The writer lock of the store this world was made for. Relief's holder list is process-wide and outlives
+    /// the store (Codex on ffcca1dc69): once the store is dropped its lock is gone, another writer may hold the
+    /// directory with a custody this process cannot see, and this world then names and removes nothing.
+    writer: std::sync::Weak<continuum_host::durable::Lock>,
 }
 
 impl PersonaBlocks {
     /// The world for the store at `dir`, valid against the model `model` — the manifest's own contract field.
-    pub fn at(dir: &Path, model: &str) -> Self {
+    pub fn at(dir: &Path, model: &str, writer: std::sync::Weak<continuum_host::durable::Lock>) -> Self {
         let rooted = dir.to_path_buf(); // cold: once per engine start, beside relief's registration — this world's only directory copy
         let served = super::preserve::ServedModel { model: model.to_owned() }; // cold: as above; her model names the manifest this build may trust
-        Self { store: continuum_saved_state::Store::<super::preserve::PreservedMinds>::at(rooted), contract: served }
+        Self { store: continuum_saved_state::Store::<super::preserve::PreservedMinds>::at(rooted), contract: served, writer }
     }
 
     /// The published manifest's KV names as the store holds it now. A load that is not `Matched` — absent, diverged,
@@ -206,6 +210,9 @@ impl PersonaBlocks {
     /// Held entries ride every published manifest (`next_manifest` chains them beside their newer ones), so this
     /// fresh read carries the same exclusions `unreferenced()` keeps — held included (Codex 03:14Z).
     fn load_published(&self) -> Vec<String> {
+        if self.writer.strong_count() == 0 {
+            return Vec::new(); // the store this world served is gone: nothing is evidence, nothing ranks
+        }
         // Fresh at every call through the owned handle: the store's slot cache is keyed by (kind, path), so this
         // reads exactly what a per-call construction read — whatever the owner committed since the last pass.
         let loaded = self.store.load(&continuum_saved_state::Singleton, &self.contract);
@@ -244,6 +251,8 @@ impl ColdKVWorld for PersonaBlocks {
         // fail closed when the directory is absent (Benchy, card 949e0c2d): an unrooted store has no manifest to
         // verify against, and nothing is removed. Production always roots this world; the guard is for shape.
         let Some(dir) = self.store.dir() else { return Err(Kept::Refused(std::io::ErrorKind::Other)) };
+        // held through the unlink: while it is, this process is the directory's one writer and `Custody` is whole
+        let Some(_writer) = self.writer.upgrade() else { return Err(Kept::Changed) };
         let custody = super::preserve::Custody::of(dir);
         let held = custody.gate();
         if !matches!(standing(&self.load_published(), stream, held.contains(&generation), key), Standing::Superseded) {
@@ -431,7 +440,8 @@ mod tests {
         let (committed, aborted) = (format!("{a}.{}.kv", gen(0x71)), format!("{a}.{}.kv", gen(0x22)));
         touch(&dir.join(&committed), 100);
         touch(&dir.join(&aborted), 400);
-        let world = PersonaBlocks::at(&dir, "m");
+        let store = preserve::Preserved::at(dir.clone()).expect("test: this process is the store's writer"); // expect: the test's own precondition // cold: a test
+        let world = PersonaBlocks::at(&dir, "m", store.writer());
         world.store.save(&continuum_saved_state::Singleton, &world.contract, &continuum_saved_state::Positional(vec![mind(6, 0x71, Some(&committed))])).expect("the fixture manifest saves"); // expect: the test's own precondition
         let writing = preserve::Generation::reserve(&dir).expect("the store lists"); // expect: the test's own precondition
         let drawn = format!("{a}.{:016x}.kv", writing.generation().number());
@@ -444,6 +454,31 @@ mod tests {
         assert!(!world.writing(number), "and no longer once the stop has ended");
         assert!(world.retire_under_custody(&drawn).is_ok() && world.retire_under_custody(&aborted).is_ok(), "an ended stop's unnamed files are what relief may take");
         assert_eq!(world.retire_under_custody(&committed), Err(Kept::Changed), "her committed state stands");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // what this catches (Codex on ffcca1dc69): relief's holder list is process-wide and keeps this world after its
+    // store is dropped. Another writer then holds the directory, its stop's generation is in a custody this world
+    // cannot see, and the old world would judge that stop's fresh file superseded. Once its store's writer lock is
+    // gone, a retained world names nothing and removes nothing, a key it ranked earlier included.
+    #[test]
+    fn a_world_kept_past_its_store_removes_nothing() {
+        let dir = temp_store("handoff");
+        let a = persona(9);
+        let (committed, next_writers) = (format!("{a}.{}.kv", gen(0x41)), format!("{a}.{}.kv", gen(0x13)));
+        touch(&dir.join(&committed), 100);
+        touch(&dir.join(&next_writers), 300);
+        let store = preserve::Preserved::at(dir.clone()).expect("test: this process is the store's writer"); // expect: the test's own precondition // cold: a test
+        let world = Arc::new(PersonaBlocks::at(&dir, "m", store.writer()));
+        world.store.save(&continuum_saved_state::Singleton, &world.contract, &continuum_saved_state::Positional(vec![mind(9, 0x41, Some(&committed))])).expect("the fixture manifest saves"); // expect: the test's own precondition
+        let concrete: Arc<PersonaBlocks> = Arc::clone(&world);
+        let holder = ColdKVRetirement::new(&dir, concrete);
+        assert!(holder.stored().iter().any(|s| s.key == next_writers && s.remake == Remake::Record), "ranked while its own store stands");
+
+        drop(store);
+        assert!(holder.stored().iter().all(|s| s.remake == Remake::Only), "nothing ranks once the store is gone");
+        assert_eq!(holder.release(&next_writers), Err(Kept::Changed), "and the key ranked before the handoff is refused");
+        assert!(dir.join(&next_writers).is_file() && dir.join(&committed).is_file());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -589,14 +624,15 @@ mod tests {
         let (old, current) = (format!("{a}.{}.kv", gen(0x31)), format!("{a}.{}.kv", gen(0x32)));
         touch(&dir.join(&current), 100);
         touch(&dir.join(&old), 500);
-        let world = PersonaBlocks::at(&dir, "m"); // her owned handle: the commits below ride it too, so the test drives exactly what published() reads fresh
+        let owner = preserve::Preserved::at(dir.clone()).expect("test: this process is the store's writer"); // expect: the test's own precondition // cold: a test
+        let world = PersonaBlocks::at(&dir, "m", owner.writer()); // her owned handle: the commits below ride it too, so the test drives exactly what published() reads fresh
 
         // her first stop commits her current generation; the owned handle reads it back fresh
         world.store.save(&continuum_saved_state::Singleton, &world.contract, &continuum_saved_state::Positional(vec![mind(21, 0x32, Some(&current))])).expect("the fixture manifest saves");
         assert_eq!(world.published(), vec![current.clone()], "her committed name is the evidence"); // cold: an assertion's own expected value
 
         // a diverged contract proves nothing: another model reads no names and every file stays unrankable
-        assert!(PersonaBlocks::at(&dir, "other-model").published().is_empty(), "a diverged manifest names nothing");
+        assert!(PersonaBlocks::at(&dir, "other-model", owner.writer()).published().is_empty(), "a diverged manifest names nothing");
 
         // her next stop chains the older generation back in — as `next_manifest` chains held entries. The fresh read
         // must see it: the adoption dominates wherever it sits, retirement refuses Changed, and both files stand.

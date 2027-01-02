@@ -360,7 +360,7 @@ pub(super) struct Preserved {
     /// process: one OS lock per mind, so two cores never both move her files (mind_files.rs).
     custody: std::collections::HashMap<uuid::Uuid, continuum_host::durable::Lock>,
     /// This process is the store's one writer while this is held (`Preserved::at`); released when the store is dropped.
-    _writer: continuum_host::durable::Lock,
+    writer: std::sync::Arc<continuum_host::durable::Lock>,
     /// Entries this core could not read at its resume (another layout, a smaller window): what each of those minds last
     /// had. Every manifest it publishes carries them as they are, beside her newer entry, so their files are never
     /// swept, and a core that can read one resumes her from it (the M5, 2026-12-12 14:02Z: a build that refused four
@@ -381,7 +381,7 @@ impl Preserved {
     /// one manifest, replaced whole by each publish, and each publish removes what its manifest does not name; two
     /// cores on one store would each publish over the other and sweep its minds (Codex on #6543). A second opener is
     /// refused here, typed, before it reads or renames a file, and its engine does not start (driver.rs).
-    fn at(dir: PathBuf) -> Result<Self, StoreError> {
+    pub(super) fn at(dir: PathBuf) -> Result<Self, StoreError> {
         if let Err(source) = std::fs::create_dir_all(&dir) {
             return Err(StoreError::Dir { dir, source });
         }
@@ -390,7 +390,13 @@ impl Preserved {
             Err(held) if held.kind() == std::io::ErrorKind::WouldBlock => return Err(StoreError::SecondWriter { dir }),
             Err(source) => return Err(StoreError::Dir { dir, source }),
         };
-        Ok(Self { _writer: writer, store: Store::at(dir.to_path_buf()), dir, last: Vec::new(), custody: std::collections::HashMap::new(), held: Vec::new() })
+        Ok(Self { writer: std::sync::Arc::new(writer), store: Store::at(dir.to_path_buf()), dir, last: Vec::new(), custody: std::collections::HashMap::new(), held: Vec::new() })
+    }
+
+    /// This store's writer lock, for a part that outlives the store (relief's holder list is process-wide): while it
+    /// upgrades, this value is the store's one writer; once it does not, another may be, with a custody of its own.
+    pub(super) fn writer(&self) -> std::sync::Weak<continuum_host::durable::Lock> {
+        std::sync::Arc::downgrade(&self.writer)
     }
 
     /// The last complete generation, as loaded at start.
