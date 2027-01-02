@@ -35,7 +35,9 @@ fn a_name_that_is_a_path_is_refused_before_anything_is_made() {
     let keys = PrivateDir::open_or_make(&path).expect("made");
     std::fs::create_dir(path.join("sub")).expect("a child directory nobody judged");
     let never = || -> [u8; 32] { unreachable!("nothing is made for a path") };
-    for name in ["sub/record.key", "../record.key", "/record.key", "", ".", ".."] {
+    // and the names this directory keeps for itself: a key shaped like a staging file could be removed by the
+    // recovery of a dead publication as its own leftover (Codex on #6802)
+    for name in ["sub/record.key", "../record.key", "/record.key", "", ".", "..", ".7-0.staging", "record.key.lock"] {
         assert!(matches!(keys.held_or_made(Path::new(name), never), Err(PrivateRefusal::NotPrivate(Why::NotAName))), "{name:?}");
     }
     assert_eq!(std::fs::read_dir(path.join("sub")).expect("listed").count(), 0, "nothing reached the child directory");
@@ -57,9 +59,11 @@ fn a_publication_its_maker_died_in_is_finished_by_the_next_use() {
     let held = keys.held_or_made(Path::new(NAME), never).expect("the next use finishes it");
     assert!(held.expose() == &[3u8; 32] && !path.join(".4242-0.staging").exists(), "the same key, under one name again");
 
+    // an unpublished staging file of some other maker is not this key and is left exactly where it is
+    std::fs::write(path.join(".4242-1.staging"), [8u8; 32]).expect("another maker's staging file");
     std::fs::hard_link(path.join(NAME), path.join("copy-of-the-key")).expect("a second name nobody publishing would leave");
     assert!(matches!(keys.held_or_made(Path::new(NAME), never), Err(PrivateRefusal::NotPrivate(Why::Linked))));
-    assert!(path.join("copy-of-the-key").exists(), "and it is not ours to remove");
+    assert!(path.join("copy-of-the-key").exists() && path.join(".4242-1.staging").exists(), "neither is ours to remove");
 }
 
 #[cfg(unix)]

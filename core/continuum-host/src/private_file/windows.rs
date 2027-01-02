@@ -4,8 +4,9 @@
 //! inherited by what is made inside. Nothing is assumed from there: the directory's handle is read back and
 //! must be protected and hold exactly that one entry, and every file is read back through its own handle before
 //! a byte of a secret is written to it or read from it. An entry for anyone else, a missing DACL (everyone),
-//! or a second entry is "open to others". Ownership is not judged: an elevated process's files are owned by
-//! the Administrators group by default, and an administrator can take ownership of anything regardless.
+//! or a second entry is "open to others". The owner is judged too, since an owner may rewrite the DACL whatever
+//! it says: it must be this user, or the owner this process's own token gives what it creates (the
+//! Administrators group for an elevated process).
 
 use std::io;
 use std::os::windows::ffi::OsStrExt;
@@ -16,7 +17,7 @@ use std::ptr::{addr_of_mut, null_mut};
 use cap_std::fs::{Dir, File, OpenOptions};
 use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, ERROR_ALREADY_EXISTS, HANDLE};
 use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT};
-use windows_sys::Win32::Security::{EqualSid, GetAce, GetSecurityDescriptorControl, GetTokenInformation, TokenUser, ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, SE_DACL_PROTECTED, TOKEN_QUERY, TOKEN_USER};
+use windows_sys::Win32::Security::{EqualSid, GetAce, GetSecurityDescriptorControl, GetTokenInformation, TokenOwner, TokenUser, ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, SE_DACL_PROTECTED, TOKEN_INFORMATION_CLASS, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER};
 use windows_sys::Win32::Storage::FileSystem::{CreateDirectoryW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -25,9 +26,11 @@ use super::{PrivateRefusal, Why};
 /// `ACCESS_ALLOWED_ACE_TYPE` (winnt.h): the one kind of entry a private DACL holds.
 const ALLOWED: u8 = 0;
 
-/// This process's user as its token names it. The SID lives inside `held`, which is kept whole.
+/// Who this process is, as its token says: its user, and the owner the system gives what it creates (the user,
+/// or the Administrators group for an elevated process). Each SID lives inside its buffer, which is kept whole.
 struct User {
     held: Vec<u64>,
+    owner: Vec<u64>,
 }
 
 impl User {
@@ -37,20 +40,29 @@ impl User {
         if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
             return Err(io::Error::last_os_error());
         }
-        let mut needed = 0u32;
-        // SAFETY: a null buffer of length zero asks only for the length, written to `needed`.
-        unsafe { GetTokenInformation(token, TokenUser, null_mut(), 0, &mut needed) };
-        // u64 cells: TOKEN_USER holds a pointer and must be aligned as one
-        let mut held = vec![0u64; (needed as usize).div_ceil(size_of::<u64>())];
-        // SAFETY: `held` is at least `needed` bytes and aligned for TOKEN_USER; `token` is open.
-        let read = unsafe { GetTokenInformation(token, TokenUser, held.as_mut_ptr().cast(), needed, &mut needed) };
-        let failed = io::Error::last_os_error();
+        let read = Self::told(token, TokenUser).and_then(|held| Ok(Self { held, owner: Self::told(token, TokenOwner)? }));
         // SAFETY: `token` was opened above and is closed once.
         unsafe { CloseHandle(token) };
-        if read == 0 {
-            return Err(failed);
+        read
+    }
+
+    /// One fact of `token`, in a buffer aligned for the structure it holds (a pointer to a SID, then the SID).
+    fn told(token: HANDLE, what: TOKEN_INFORMATION_CLASS) -> io::Result<Vec<u64>> {
+        let mut needed = 0u32;
+        // SAFETY: a null buffer of length zero asks only for the length, written to `needed`.
+        unsafe { GetTokenInformation(token, what, null_mut(), 0, &mut needed) };
+        let mut held = vec![0u64; (needed as usize).div_ceil(size_of::<u64>())];
+        // SAFETY: `held` is at least `needed` bytes and pointer-aligned; `token` is open.
+        if unsafe { GetTokenInformation(token, what, held.as_mut_ptr().cast(), needed, &mut needed) } == 0 {
+            return Err(io::Error::last_os_error());
         }
-        Ok(Self { held })
+        Ok(held)
+    }
+
+    /// The owner new objects of this process get by default.
+    fn default_owner(&self) -> PSID {
+        // SAFETY: `owner` was filled as a TOKEN_OWNER by GetTokenInformation and is never resized.
+        unsafe { (*self.owner.as_ptr().cast::<TOKEN_OWNER>()).Owner }
     }
 
     fn sid(&self) -> PSID {
@@ -83,22 +95,28 @@ fn wide(text: &std::ffi::OsStr) -> Vec<u16> {
 /// Whether the object behind `handle` grants access to this user and nobody else. A directory must also be
 /// `protected`, so nothing above it can add an entry; a file made inside one carries the inherited entry alone.
 fn ours_alone(handle: HANDLE, user: &User, protected: bool) -> Result<(), PrivateRefusal> {
-    let (mut dacl, mut descriptor): (*mut ACL, PSECURITY_DESCRIPTOR) = (null_mut(), null_mut());
+    let (mut owner, mut dacl, mut descriptor): (PSID, *mut ACL, PSECURITY_DESCRIPTOR) = (null_mut(), null_mut(), null_mut());
     // SAFETY: `handle` is an open file or directory handle with READ_CONTROL; the out-pointers are live.
-    let status = unsafe { GetSecurityInfo(handle, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, null_mut(), null_mut(), &mut dacl, null_mut(), &mut descriptor) };
+    let status = unsafe { GetSecurityInfo(handle, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &mut owner, null_mut(), &mut dacl, null_mut(), &mut descriptor) };
     if status != 0 {
         return Err(io::Error::from_raw_os_error(status as i32).into());
     }
-    // SAFETY: `dacl` points into `descriptor`, which stays allocated until the LocalFree below.
-    let judged = unsafe { judged(dacl, descriptor, user, protected) };
+    // SAFETY: `owner` and `dacl` point into `descriptor`, which stays allocated until the LocalFree below.
+    let judged = unsafe { judged(owner, dacl, descriptor, user, protected) };
     // SAFETY: `descriptor` was allocated by GetSecurityInfo and is freed once.
     unsafe { LocalFree(descriptor) };
     Ok(judged?)
 }
 
 /// # Safety
-/// `dacl` is null or points to a valid ACL inside the live `descriptor`.
-unsafe fn judged(dacl: *mut ACL, descriptor: PSECURITY_DESCRIPTOR, user: &User, protected: bool) -> Result<(), Why> {
+/// `owner` and `dacl` are each null or point to a valid SID and ACL inside the live `descriptor`.
+unsafe fn judged(owner: PSID, dacl: *mut ACL, descriptor: PSECURITY_DESCRIPTOR, user: &User, protected: bool) -> Result<(), Why> {
+    // an owner may rewrite the DACL whatever it says (implicit WRITE_DAC), so a foreign owner is not ours however
+    // tight the entries are (Codex on #6803). Ours is this user, or the owner this process's token gives what it
+    // creates: the Administrators group when elevated.
+    if owner.is_null() || (EqualSid(owner, user.sid()) == 0 && EqualSid(owner, user.default_owner()) == 0) {
+        return Err(Why::NotOurs);
+    }
     // no DACL at all grants everyone everything
     if dacl.is_null() || (*dacl).AceCount != 1 {
         return Err(Why::OpenToOthers);
