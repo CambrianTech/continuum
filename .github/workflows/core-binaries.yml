@@ -157,7 +157,8 @@ jobs:
     timeout-minutes: ${{ matrix.platform == 'windows-x86_64' && 240 || 200 }}
     permissions:
       contents: write
-      actions: read
+      # read: the run's own artifacts. write: this leg deletes its cargo caches that a newer one replaced.
+      actions: write
     strategy:
       # Every leg runs even when one fails: a broken Intel leg must not hide a good arm64 one.
       fail-fast: false
@@ -212,6 +213,29 @@ jobs:
           # pull request saves only it can read (#6733's 2.7 GB evicted canary's within two hours, 2026-12-29).
           save-if: ${{ github.event_name != 'pull_request' }}
           cache-on-failure: true
+
+      # That action keys on the lockfile's hash: a dependency change saves a new entry beside the old one and
+      # deletes nothing, so canary held two of one leg's caches at once (2 x 1.75 GB of the repository's 10 GB on
+      # 2027-01-02, with the Linux target cache evicted). What was restored is already on this runner; the entries
+      # a newer one of their family replaced go. The newest is never deleted, so a failed run costs no cold build.
+      - name: Drop this leg's replaced cargo caches
+        if: github.event_name != 'pull_request'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FAMILY: v0-rust-core-binaries-${{ matrix.platform }}-build
+        run: |
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100" > "$RUNNER_TEMP/caches.json"
+          # Named before the loop: a selector that fails (a listing that is not JSON) stops the step here, where a
+          # failure inside the loop's own substitution would be an empty list and a green step (Codex on #6811).
+          stale=$(node tools/scripts/ci-cache-stale.cjs "$GITHUB_REF" "$FAMILY" < "$RUNNER_TEMP/caches.json")
+          for id in $stale; do
+            # Another leg's cleanup or the repository's own eviction can take a listed entry first: gone is
+            # what this wanted. Any other refusal (a missing permission above all) fails the step.
+            if ! out=$(gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" 2>&1); then
+              if grep -q 'HTTP 404' <<< "$out"; then echo "cache $id was already gone"; else echo "$out"; exit 1; fi
+            fi
+          done
 
       # The engine linked into the core (core/llama). Compiling it was 52.6 of 82 min of the Windows job (161912882115,
       # 2026-12-28), again on every run: the cargo cache keeps no output of a workspace crate. core/llama/native_output.rs
@@ -565,6 +589,9 @@ jobs:
     runs-on: windows-2022
     # 30m43s of compile on run 49782199952, plus checkout and the CUDA tree restore.
     timeout-minutes: 90
+    permissions:
+      contents: write # as the workflow's default
+      actions: write # this job deletes its cargo caches that a newer one replaced
     env:
       CARGO_PROFILE_RELEASE_LTO: 'false'
     steps:
@@ -597,6 +624,24 @@ jobs:
           key: core-binaries-windows-x86_64-cli
           save-if: ${{ github.event_name != 'pull_request' }}
           cache-on-failure: true
+      # As in the build legs: the entries of this cache that a newer one replaced go.
+      - name: Drop the CLI's replaced cargo caches
+        if: github.event_name != 'pull_request'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100" > "$RUNNER_TEMP/caches.json"
+          # Named before the loop: a selector that fails (a listing that is not JSON) stops the step here, where a
+          # failure inside the loop's own substitution would be an empty list and a green step (Codex on #6811).
+          stale=$(node tools/scripts/ci-cache-stale.cjs "$GITHUB_REF" v0-rust-core-binaries-windows-x86_64-cli < "$RUNNER_TEMP/caches.json")
+          for id in $stale; do
+            # Another leg's cleanup or the repository's own eviction can take a listed entry first: gone is
+            # what this wanted. Any other refusal (a missing permission above all) fails the step.
+            if ! out=$(gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" 2>&1); then
+              if grep -q 'HTTP 404' <<< "$out"; then echo "cache $id was already gone"; else echo "$out"; exit 1; fi
+            fi
+          done
       - name: Build the CLI
         shell: bash
         env:
