@@ -129,6 +129,16 @@ fn a_broken_record_says_where_and_why() {
     assert!(matches!(verify(&edited), Err(broken) if broken.line == 2 && matches!(broken.why, Why::Id { .. })));
 }
 
+// what this catches: a JSON writer (a dependency bump) spelling a control character another way, which would
+// change canonical bytes, and so every id and signature over them, between implementations (Benchy's review of #6801).
+#[test]
+fn control_characters_have_one_spelling() {
+    let value = serde_json::json!({ "a": "\u{b}\u{1b}\u{0}\u{8}\t\n\u{c}\r\"\\/\u{7f}" });
+    let written = canonical(&value).expect("canonical");
+    // short forms where JSON has them, lowercase \u00xx for the rest below 0x20; `/` and DEL (0x7f) are written as they are
+    assert_eq!(std::str::from_utf8(&written).expect("text"), "{\"a\":\"\\u000b\\u001b\\u0000\\b\\t\\n\\f\\r\\\"\\\\/\u{7f}\"}");
+}
+
 // what this catches: an entry this crate writes that its own verifier (or the spec's chain rule) refuses, a signer
 // other than the one asked, an entry appended to the spec's run that does not continue it, and a fraction signed
 // instead of refused; and an entry of another run accepted into this record because it chains and is signed.
