@@ -340,17 +340,17 @@ function selectChecks(files, evidence = {}) {
 // cache key in the workflow, which is itself one of these inputs. (Measured 2027-01-01, #6795: no
 // Windows cache had ever been saved and both legs compiled cold, 28.7 min each.)
 const WINDOWS_CACHE_INPUTS = ['Cargo.lock', 'rust-toolchain.toml', '.github/workflows/continuum-rust-tests.yml', 'core/vendor/LLAMA_CPP_PIN'];
-// The legs a seeding push builds and saves. One leg until its saved size is read against the
-// repository's cache allowance (tools/scripts/ci-cache-budget.cjs); the other joins when both fit.
-const WINDOWS_SEED_LEGS = ['core'];
+// A seeding push builds and saves every leg. (The core leg alone was seeded first, 2027-01-01, run
+// 53201144447: 1,015 MB saved, 7.1 of the 10 GB allowance used; the first labelled pull request after
+// it, run 53205572131, restored it in 33 s and ran that leg in 15.4 min against 28.7 cold.)
 const WINDOWS_LEGS = ['custody', 'core'];
 
-/// Which Windows legs this event runs for the cache's sake alone: `WINDOWS_SEED_LEGS` on a canary push
+/// Which Windows legs this event runs for the cache's sake alone: every leg on a canary push
 /// whose files include a cache input, none otherwise. An unreadable file list seeds nothing: the next
 /// input change does, and a pull request meanwhile builds cold as it did before.
 function windowsSeedLegs(files, { eventName, ref } = {}) {
   if (eventName !== 'push' || ref !== 'refs/heads/canary' || !Array.isArray(files)) return [];
-  return files.some(file => WINDOWS_CACHE_INPUTS.includes(file.filename)) ? WINDOWS_SEED_LEGS : [];
+  return files.some(file => WINDOWS_CACHE_INPUTS.includes(file.filename)) ? WINDOWS_LEGS : [];
 }
 
 module.exports = { windowsSeedLegs, WINDOWS_LEGS, WINDOWS_CACHE_INPUTS, selectChecks, readWorkspace, readPolicy, deriveCrates, publishedBinaries, TESTED_CRATES, TEST_FEATURES, LIB_TESTS, RESTORES_TARGET };

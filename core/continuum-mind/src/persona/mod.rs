@@ -46,6 +46,7 @@ pub mod claim_rejections;
 pub mod cognition;
 pub mod cognition_extensions;
 pub mod cognition_pulse;
+pub mod bootstrap_grace;
 pub mod substrate_governor;
 pub mod domain_classifier;
 pub mod durable_history;
