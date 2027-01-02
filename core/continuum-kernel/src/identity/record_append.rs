@@ -38,11 +38,29 @@ pub struct Appended {
     pub key: [u8; PUBLIC_KEY_LEN],
 }
 
+/// Where a record that does not hold stops holding: its last good entry, and the byte its line ends at.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Boundary {
+    pub head: Head,
+    pub bytes: u64,
+}
+
+impl Boundary {
+    /// The lines of `held` before the one `broken` names, if there are any and they hold on their own.
+    fn before(held: &str, broken: &Broken) -> Option<Self> {
+        let good: usize = held.split_inclusive('\n').take(broken.line.checked_sub(1)?).map(str::len).sum();
+        let head = verify(held.get(..good)?).ok()?.head;
+        Some(Self { head, bytes: good as u64 })
+    }
+}
+
 /// Nothing was written.
 #[derive(Debug, thiserror::Error)]
 pub enum AppendRefusal {
-    #[error("the record does not hold: {0}")]
-    Broken(#[from] Broken),
+    /// `verified` is how much of it does hold, for whoever keeps the record to recover from: nothing here
+    /// truncates or repairs, since a torn write and an edit look the same from the bytes.
+    #[error("the record does not hold: {broken}")]
+    Broken { broken: Broken, verified: Option<Boundary> },
     #[error("the record is run `{record}`, not the run this entry names")]
     OtherRun { record: String },
     #[error("the entry cannot be written canonically: {0}")]
@@ -68,7 +86,7 @@ impl RecordSigner {
         let before = match held.is_empty() {
             true => None,
             false => {
-                let verified = verify(held)?;
+                let verified = verify(held).map_err(|broken| AppendRefusal::Broken { verified: Boundary::before(held, &broken), broken })?;
                 if verified.run != entry.run {
                     return Err(AppendRefusal::OtherRun { record: verified.run });
                 }
@@ -80,7 +98,7 @@ impl RecordSigner {
         line.push('\n');
         if before.is_none() {
             // only `opened` begins a record: judged by the verifier itself before a byte is written
-            verify(&line)?;
+            verify(&line).map_err(|broken| AppendRefusal::Broken { broken, verified: None })?;
         } else if !held.ends_with('\n') {
             line.insert(0, '\n');
         }
@@ -144,14 +162,14 @@ mod tests {
     }
 
     // what this catches: an append to a record of another run, to a record someone edited, or a first entry
-    // that is not `opened`, each of which must write nothing; and a record whose last line has no line end
-    // continued on that same line.
+    // that is not `opened`, each of which must write nothing; a record whose last line has no line end
+    // continued on that same line; and a torn last line truncated, repaired or appended after.
     #[test]
     fn a_refused_append_writes_nothing_and_a_last_line_without_its_end_is_continued() {
         let home = tempfile::tempdir().expect("a home");
         let Some((one, _)) = two(home.path()) else { return };
         let record = home.path().join("run.jsonl");
-        assert!(matches!(one.append(&record, Entry { run: "r.1", kind: "noted", body: noted(0) }), Err(AppendRefusal::Broken(_))), "a record begins with opened");
+        assert!(matches!(one.append(&record, Entry { run: "r.1", kind: "noted", body: noted(0) }), Err(AppendRefusal::Broken { verified: None, .. })), "a record begins with opened");
         assert_eq!(std::fs::read(&record).expect("left empty").len(), 0);
         one.append(&record, Entry { run: "r.1", kind: "opened", body: opened() }).expect("opened");
 
@@ -166,7 +184,14 @@ mod tests {
 
         let edited = text.replacen("\"step\":1", "\"step\":2", 1);
         std::fs::write(&record, &edited).expect("an entry altered after it was signed");
-        assert!(matches!(one.append(&record, Entry { run: "r.1", kind: "noted", body: noted(3) }), Err(AppendRefusal::Broken(broken)) if broken.line == 2));
+        let first_line = edited.find('\n').expect("two lines") as u64 + 1;
+        assert!(matches!(one.append(&record, Entry { run: "r.1", kind: "noted", body: noted(3) }), Err(AppendRefusal::Broken { broken, verified: Some(good) }) if broken.line == 2 && good.head.seq == 0 && good.bytes == first_line));
         assert_eq!(std::fs::read_to_string(&record).expect("unchanged"), edited);
+
+        // a write the drive stopped part way: the bytes stay, every append is refused, and what holds is named
+        let torn = format!("{whole}{}", &text[whole.len()..text.len() - 40]);
+        std::fs::write(&record, &torn).expect("half a line");
+        assert!(matches!(one.append(&record, Entry { run: "r.1", kind: "noted", body: noted(4) }), Err(AppendRefusal::Broken { broken, verified: Some(good) }) if broken.line == 2 && good.bytes == whole.len() as u64));
+        assert_eq!(std::fs::read_to_string(&record).expect("kept as found"), torn);
     }
 }

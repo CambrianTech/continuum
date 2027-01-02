@@ -1,0 +1,122 @@
+//! `code/record/append`: a mind adds what she did to a run record in her workspace, signed.
+//!
+//! A run record (`continuum-workspec`) is the proof of a piece of work: one signed entry per line, each naming
+//! the one before. This verb is the only way a mind's signature gets onto one. She gives what she did; her node
+//! signs it with a key she never sees ([`RecordSigner`]), as her immutable id, after verifying every line
+//! already in the file, under the record's own lock. Nothing of the key is in the call, its result or a probe.
+//!
+//! The record must be inside her workspace, whatever else her trust lets her write: a signature is a statement
+//! that she did this work here.
+
+use std::sync::Arc;
+
+use continuum_kernel::identity::record_append::{AppendRefusal, Entry};
+use continuum_kernel::identity::record_signer::RecordSigner;
+use continuum_kernel::identity::PeerId;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use super::git::workspace_root_for;
+use crate::code::path_security::{PathSecurity, PathSecurityError};
+use crate::modules::code::CodeState;
+use crate::sdk_codegen::{Category, CommandError, NextCall, NextMoves, NoMove, Refusal, RefusalCause, VerbRef};
+
+const APPEND: VerbRef<CodeRecordAppend> = VerbRef::in_hands();
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
+#[ts(export, export_to = "../../../protocol/typescript/code/RecordAppendParams.ts")]
+pub struct RecordAppendParams {
+    /// The run record file, relative to the workspace root (one JSON entry per line).
+    pub record: String,
+    /// The run this record is, exactly as its first entry names it.
+    pub run: String,
+    /// What kind of entry this is (`opened`, `claimed`, `produced`, ...). A new record begins with `opened`.
+    pub kind: String,
+    /// The entry's body: the fields this kind carries.
+    #[serde(default)]
+    #[ts(type = "Record<string, unknown>")]
+    pub body: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../protocol/typescript/code/RecordAppendResult.ts")]
+pub struct RecordAppendResult {
+    /// The entry's place in the record, from 0.
+    #[ts(type = "number")]
+    pub seq: u64,
+    /// The entry's id: what the next entry names as `prev`.
+    #[ts(type = "string")]
+    pub id: continuum_workspec::Id,
+    /// The public key that signed it (base64url, unpadded), for a trust file to bind to `by`.
+    #[ts(type = "string")]
+    pub key: continuum_workspec::Unpadded<{ continuum_workspec::PUBLIC_KEY_LEN }>,
+    /// Who the entry says did it: the signer's immutable id.
+    pub by: String,
+}
+
+/// Why nothing was appended.
+#[derive(Debug, thiserror::Error)]
+enum NotAppended {
+    #[error("a run record is signed only inside the workspace: {0}")]
+    Outside(#[from] PathSecurityError),
+    #[error(transparent)]
+    Refused(AppendRefusal),
+}
+
+impl RefusalCause for NotAppended {
+    fn category(&self) -> Category {
+        match self {
+            NotAppended::Outside(_) => Category::Denied,
+            NotAppended::Refused(_) => Category::Invalid,
+        }
+    }
+}
+
+/// What she can do about it. A record of another run is hers to name correctly; one that does not hold was
+/// signed by its writers and no call of hers repairs it.
+fn refused(cause: NotAppended, asked: RecordAppendParams) -> CommandError {
+    let next = match &cause {
+        NotAppended::Refused(AppendRefusal::OtherRun { record }) => {
+            let named = RecordAppendParams { run: record.clone(), ..asked }; // cold: a refusal being written
+            match NextCall::new(APPEND, &named, "the record is this run: append to it by its own name, if this entry belongs to it") {
+                Ok(call) => NextMoves::call(call),
+                Err(unwritable) => return CommandError::Internal(unwritable.to_string()), // cold: a refusal being written
+            }
+        }
+        _ => NextMoves::None(NoMove::AwaitsAnother),
+    };
+    Refusal::new(cause, next).into()
+}
+
+crate::action_command! {
+    /// Append a signed entry to a run record in your workspace: what you did, as the next line of the record.
+    /// Your node signs it as you; the record is checked first and nothing is written if it does not hold or
+    /// is another run.
+    pub struct CodeRecordAppend { state: Arc<CodeState> }
+    name: "code/record/append",
+    access: AiSafe,
+    native: true, // the refusal below names this verb again (its VerbRef), so it must be in her hands
+    disclosure: OnDemand,
+    params: RecordAppendParams,
+    output: RecordAppendResult,
+    run(this, ctx, p) => {
+        // her immutable id, never a display name: no identity, no signature
+        let Some(persona) = this.state.acting.acting_peer_id(ctx) else {
+            return Err(CommandError::Internal("no acting identity yet: a record entry is signed as someone".into()));
+        };
+        let root = workspace_root_for(&this.state, ctx).await?;
+        let record = match PathSecurity::new(&root).and_then(|within| within.validate_write(&p.record)) {
+            Ok(record) => record,
+            Err(outside) => return Err(refused(outside.into(), p)),
+        };
+        let home = continuum_kernel::paths::continuum_home().map_err(CommandError::Internal)?;
+        let signer = RecordSigner::of(&home, PeerId::from_uuid(persona)).map_err(|refusal| CommandError::Internal(refusal.to_string()))?; // cold: her key file refused, once per call
+        let entry = Entry { run: &p.run, kind: &p.kind, body: p.body.clone() }; // cold: one entry's body, kept for the refusal's next call
+        match signer.append(&record, entry) {
+            Ok(appended) => Ok(RecordAppendResult { seq: appended.head.seq, id: appended.head.id, key: continuum_workspec::Unpadded(appended.key), by: persona.to_string() }), // cold: one id rendered per call
+            Err(AppendRefusal::Io(failed)) => Err(CommandError::Internal(failed.to_string())), // cold: a failed call
+            Err(refusal) => Err(refused(NotAppended::Refused(refusal), p)),
+        }
+    }
+}
