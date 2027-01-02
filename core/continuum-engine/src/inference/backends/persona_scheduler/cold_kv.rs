@@ -90,15 +90,18 @@ enum Standing {
     Unproven,
 }
 
-/// The facts of one file against the manifest's names. This very name first (an adoption outranks everything),
-/// then a committed newer generation of the same stream id — strictly newer, never merely different (Codex on
-/// fc2f6dd8: a random or older generation proves nothing; Codex 02:20Z: same id, because the manifest's personas
-/// are not the file names' ids).
+/// The facts of one file against the manifest's names. An adoption outranks everything, WHEREVER in the list it
+/// sits (Codex on 6574ac65: `next_manifest` explicitly preserves held records even for a replaced persona, so the
+/// manifest can name both a newer generation of this stream and an older one — her refused mind's last saved state;
+/// a loop returning Superseded at its first match would rank that file out without ever seeing its own name). Then
+/// a committed newer generation of the same stream id — strictly newer, never merely different (Codex on fc2f6dd8:
+/// a random or older generation proves nothing; Codex 02:20Z: same id, because the manifest's personas are not the
+/// file names' ids).
 fn standing(published: &[String], stream: Uuid, generation: u64, name: &str) -> Standing {
+    if published.iter().any(|named| named == name) {
+        return Standing::Named;
+    }
     for named in published {
-        if named == name {
-            return Standing::Named;
-        }
         if let Some((other_id, other_generation)) = parse(named) {
             if other_id == stream && other_generation > generation {
                 return Standing::Superseded;
@@ -194,6 +197,8 @@ impl PersonaBlocks {
 
     /// The published manifest's KV names as the store holds it now. A load that is not `Matched` — absent, diverged,
     /// stale, corrupt — proves nothing: no name, so every file on disk stays unrankable until a commit loads again.
+    /// Held entries ride every published manifest (`next_manifest` chains them beside their newer ones), so this
+    /// fresh read carries the same exclusions `unreferenced()` keeps — held included (Codex 03:14Z).
     fn load_published(&self) -> Vec<String> {
         let store = continuum_saved_state::Store::<super::preserve::PreservedMinds>::at(self.dir.clone()); // cold: relief's pressured-volume pass reads the owner's committed manifest fresh — that freshness is the point, and it runs off service
         let contract = super::preserve::ServedModel { model: self.model.clone() }; // cold: the same pass; her model names the manifest this build may trust
@@ -225,7 +230,7 @@ impl ColdKVWorld for PersonaBlocks {
         let Some((stream, generation)) = parse(key) else { return Err(Kept::Changed) };
         let gate = super::preserve::store_gate(&self.dir);
         let _held = gate.lock();
-        if !matches!(standing(&self.world.published(), stream, generation, key), Standing::Superseded) {
+        if !matches!(standing(&self.load_published(), stream, generation, key), Standing::Superseded) {
             // an adoption (Named) or nothing that proves replacement (Unproven): the entry is no longer what relief
             // ranked — Changed, and relief re-ranks from this holder's next list
             return Err(Kept::Changed);
@@ -435,6 +440,33 @@ mod tests {
 
         assert_eq!(holder.release(&old), Err(Kept::Changed), "without her in the manifest, nothing proves this file was replaced");
         assert!(dir.join(&old).is_file(), "the unproven stranger stands until a fresh list re-declares it");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // what this catches (Codex on 6574ac65, the ordering bug): `next_manifest` explicitly preserves held records
+    // even for a replaced persona — the manifest can name both a newer generation of this stream and an older one,
+    // her refused mind's last saved state. An adoption must dominate wherever it sits in the list: with the newer
+    // entry FIRST, a loop returning Superseded at its first match never sees the file's own name and ranks its
+    // protector out. Both permutations declare Named, and release refuses Changed for the held file.
+    #[test]
+    fn a_held_older_name_is_protected_whatever_order_the_manifest_lists() {
+        let dir = temp_store("held-order");
+        let a = persona(13);
+        let (newer, held) = (format!("{a}.{}.kv", gen(0x66)), format!("{a}.{}.kv", gen(0x55)));
+        touch(&dir.join(&newer), 100);
+        touch(&dir.join(&held), 200);
+        // both orders of the same two names: newer first (the bug's shape) and held first
+        let newer_first = vec![newer.clone(), held.clone()]; // cold: a test's own manifest names, off every hot path
+        let held_first = vec![held.clone(), newer.clone()]; // cold: as above
+        for published in [newer_first, held_first] {
+            let world = Arc::new(TestWorld { dir: dir.clone(), published: Mutex::new(published) }); // cold: the test's own store directory reference
+            let holder = ColdKVRetirement::new(&dir, world);
+            let stored = holder.stored();
+            assert!(stored.iter().all(|s| s.remake == Remake::Only), "both named files stand unranked in every order");
+            assert_eq!(holder.release(&held), Err(Kept::Changed), "the held name protects its file whatever order the manifest lists");
+        }
+        assert!(dir.join(&newer).is_file() && dir.join(&held).is_file(), "both files stand after both orders");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
