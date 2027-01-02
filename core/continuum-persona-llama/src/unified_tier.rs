@@ -195,13 +195,14 @@ impl Blocks {
         Ok(memory.hand_over(kv)?)
     }
 
-    /// Hand her checkpoint over beside her blocks, before [`Self::hand_over`] consumes them: written to
-    /// `path` for the stop's `generation` only while it is still valid against these blocks, and made
-    /// durable, so a manifest names it only once it is whole.
-    pub fn hand_over_checkpoint(&self, checkpoint: &PersonaCheckpoint, path: &std::path::Path, generation: u64) -> Result<(), HandOverRefusal> {
+    /// Hand her checkpoint over beside her blocks, before [`Self::hand_over`] consumes them: written at `name` in
+    /// the stop's directory for its `generation` only while it is still valid against these blocks, and its bytes
+    /// synced. Its name is durable with the rest of what the stop places, at `placing`'s one fence: a manifest
+    /// names it only after that.
+    pub fn hand_over_checkpoint(&self, checkpoint: &PersonaCheckpoint, name: &std::path::Path, generation: u64, placing: &mut continuum_host::durable::Placing) -> Result<(), HandOverRefusal> {
         self.sight.durable()?;
-        checkpoint.write_file(&self.native, path, generation)?;
-        continuum_host::durable::fence_path(path)?;
+        checkpoint.write_file(&self.native, &placing.path(name), generation)?;
+        placing.written(name)?;
         Ok(())
     }
 

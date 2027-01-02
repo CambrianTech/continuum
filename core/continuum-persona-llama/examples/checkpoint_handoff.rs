@@ -26,8 +26,10 @@
 //!
 //! cargo run --release -p continuum-persona-llama --features llama/metal,test-fixtures --example checkpoint_handoff -- <model.gguf> <view_tokens> <tail_tokens> <decode_tokens>
 
+use std::path::Path;
 use std::time::Instant;
 
+use continuum_host::durable::Placing;
 use continuum_blocks::checkpoint::{checkpoint_file_name, CheckpointSlot};
 use continuum_blocks::slab::Place;
 use continuum_persona_engine::persona::{Epoch, MindId, PersonaId};
@@ -178,7 +180,9 @@ fn run() -> Result<(), String> {
         let at = prefill(&mut tier, her, &old_tail, at)?;
         decode(&mut tier, her, decode_tokens, at)?;
         tier.begin(her, &mut blocks, Direction::Out).map_err(|e| e.to_string())?;
-        blocks.hand_over_checkpoint(&checkpoint, &checkpoint_file, generation).map_err(|e| e.to_string())?;
+        let mut placing = Placing::in_dir(&preserved).map_err(|e| e.to_string())?;
+        blocks.hand_over_checkpoint(&checkpoint, Path::new("her.ckp"), generation, &mut placing).map_err(|e| e.to_string())?;
+        placing.fence().map_err(|e| e.to_string())?;
         let in_kv = blocks.hand_over(&record, &kv, generation).map_err(|e| e.to_string())?;
         (in_kv, view_end)
     }; // the old core ends
@@ -288,9 +292,12 @@ fn run() -> Result<(), String> {
         // places, and this act's four files are what replaces that.
         let scratch = root.path().join("end-only");
         std::fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
-        let end_only = scratch.join(format!("{}.{:016x}.{e_end}.ckp", ladder.persona.0, gen2));
-        blocks.hand_over_checkpoint(&cp_view, &end_only, gen2).map_err(|e| e.to_string())?;
-        let replaced = blocks.hand_over_checkpoint(&cp_settled, &end_only, gen2).is_ok();
+        let end_only = format!("{}.{:016x}.{e_end}.ckp", ladder.persona.0, gen2);
+        let end_only = Path::new(end_only.as_str());
+        let mut placing = Placing::in_dir(&scratch).map_err(|e| e.to_string())?;
+        blocks.hand_over_checkpoint(&cp_view, end_only, gen2, &mut placing).map_err(|e| e.to_string())?;
+        let replaced = blocks.hand_over_checkpoint(&cp_settled, end_only, gen2, &mut placing).is_ok();
+        placing.fence().map_err(|e| e.to_string())?;
         if count_ckps(&scratch)? != 1 {
             return Err("two writes under one end-only name left more than one file: the old harm is no longer demonstrable here".into());
         }
@@ -301,6 +308,7 @@ fn run() -> Result<(), String> {
         // write leaves its extent to drop with this arm, and no pair is interrupted.
         let mut leaving = Vec::new();
         let mut header_only = 0usize;
+        let mut placing = Placing::in_dir(&ladder_dir).map_err(|e| e.to_string())?;
         // The two places taken the ordinary way (no take into her slab) hold their own rows: each crosses as its
         // .ckp whole. As merged this loop held only the two sealed places, so two of the four files were never
         // written and the count below refused the act on a model.
@@ -321,13 +329,14 @@ fn run() -> Result<(), String> {
                 }
                 None => None,
             };
-            blocks.hand_over_checkpoint(cp, &ladder_dir.join(ckp_name(end, slot)), gen2).map_err(|e| e.to_string())?;
+            blocks.hand_over_checkpoint(cp, Path::new(&ckp_name(end, slot)), gen2, &mut placing).map_err(|e| e.to_string())?;
             if let Some((rows, header)) = sealed {
                 leaving.push(Leaving { seal: Seal { generation: gen2, mind: ladder, slot: slot.index(), end: u64::from(end), basis, header }, rows, content: KeptContent::Fresh });
             }
         }
         // Every surrendered extent goes in one call, as a stop's does; each point ends kept or lost by name.
         // This proof needs every place to have crossed: a loss is refused here, never silent.
+        placing.fence().map_err(|e| e.to_string())?;
         let handed = blocks.hand_over_kept(leaving, &ladder_dir, gen2);
         if !handed.lost.is_empty() {
             return Err(format!("a place of the shared ends did not cross the stop: {}", handed.lost.iter().map(|lost| lost.why.to_string()).collect::<Vec<_>>().join("; ")));
