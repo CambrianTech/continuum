@@ -172,7 +172,7 @@ fn main() -> Result<(), String> {
     let Some((id, mut blocks, pos)) = held.pop() else { return Ok(()) };
     tier.begin(id, &mut blocks, Direction::Out).map_err(|e| e.to_string())?;
     let (record, kv, generation) = (kv_dir.path().join("her.cpb"), kv_dir.path().join("her.kv"), 7_u64);
-    let in_kv = blocks.hand_over(&record, &kv, generation).map_err(|e| e.to_string())?;
+    let in_kv = blocks.hand_over(&record, &kv, generation).map_err(|e| e.to_string())?.kv.is_some();
     drop(held);
     drop(tier);
     drop(ctx);

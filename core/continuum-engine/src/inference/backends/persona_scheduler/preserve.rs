@@ -420,21 +420,95 @@ impl Preserved {
     /// (Codex on #6159: a failed directory listing after the commit must not leave `last` stale or
     /// report the save as lost). Returns what cleanup could not do, named, never fatal: the next
     /// publish retries it.
-    pub(super) fn publish(&mut self, served: &ServedModel, manifest: &[PreservedMind]) -> Result<Vec<(PathBuf, std::io::Error)>, StoreError> {
+    pub(super) fn publish(&mut self, served: &ServedModel, manifest: &[PreservedMind]) -> Published {
         let manifest = Positional(manifest.to_vec()); // cold: once per stop, beside the manifest's durable write
-        self.store.save(&Singleton, served, &manifest)?;
+        let saving = std::time::Instant::now();
+        let saved = self.store.save(&Singleton, served, &manifest);
+        let save = saving.elapsed();
+        if let Err(refused) = saved {
+            return Published { outcome: Err(refused.into()), cost: PublishCost::NotSaved { save } };
+        }
         self.last = manifest.0;
-        let unnamed = match unreferenced(&self.dir, &self.last, &self.held) {
+        let listing = std::time::Instant::now();
+        let unnamed = unreferenced(&self.dir, &self.last, &self.held);
+        let list = listing.elapsed();
+        let unnamed = match unnamed {
             Ok(unnamed) => unnamed,
-            Err(listing) => return Ok(vec![(self.dir.clone(), listing)]), // cold: a store directory that would not list
+            Err(failed) => {
+                let unlisted = vec![(self.dir.clone(), failed)]; // cold: a store directory that would not list
+                return Published { outcome: Ok(unlisted), cost: PublishCost::NotListed { save, list } };
+            }
         };
-        let mut kept = Vec::new();
+        let sweeping = std::time::Instant::now();
+        let (mut kept, mut removed) = (Vec::new(), 0);
         for path in unnamed {
-            if let Err(e) = std::fs::remove_file(&path) {
-                kept.push((path, e));
+            match std::fs::remove_file(&path) {
+                Ok(()) => removed += 1,
+                Err(e) => kept.push((path, e)),
             }
         }
-        Ok(kept)
+        Published { outcome: Ok(kept), cost: PublishCost::Swept { save, list, sweep: sweeping.elapsed(), removed } }
+    }
+}
+
+/// A stop's publish: whether its manifest was saved (then the files it could not remove), and how far it got.
+pub(super) struct Published {
+    pub outcome: Result<Vec<(PathBuf, std::io::Error)>, StoreError>,
+    pub cost: PublishCost,
+}
+
+/// How far a publish got and what each part that ran cost. On the M5's 00:17Z stop of 2027-01-02, 32.8 s passed
+/// between the last mind's hand-over and the stop's end and no field said where. A part that did not run has no
+/// time at all: a long refused save read as three parts of zero, and a listing that failed as an instant sweep of
+/// nothing (Codex on #6808), which is what a reader of the slowest stops would have learned from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PublishCost {
+    /// The manifest's save was refused after this long: nothing was listed or removed.
+    NotSaved { save: std::time::Duration },
+    /// Saved; the store would not list after this long: nothing was removed.
+    NotListed { save: std::time::Duration, list: std::time::Duration },
+    /// Saved, listed, and `removed` files no manifest names are gone (none is a sweep of nothing, not an absent one).
+    Swept { save: std::time::Duration, list: std::time::Duration, sweep: std::time::Duration, removed: u64 },
+}
+
+/// The part a publish ended in, as a stop's event names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PublishEnded {
+    NotSaved,
+    NotListed,
+    Swept,
+}
+
+impl PublishCost {
+    pub(super) fn ended(&self) -> PublishEnded {
+        match self {
+            Self::NotSaved { .. } => PublishEnded::NotSaved,
+            Self::NotListed { .. } => PublishEnded::NotListed,
+            Self::Swept { .. } => PublishEnded::Swept,
+        }
+    }
+
+    /// The save's time: every publish attempts it.
+    pub(super) fn save(&self) -> std::time::Duration {
+        match self {
+            Self::NotSaved { save } | Self::NotListed { save, .. } | Self::Swept { save, .. } => *save,
+        }
+    }
+
+    /// The listing's time, where the save let it begin.
+    pub(super) fn list(&self) -> Option<std::time::Duration> {
+        match self {
+            Self::NotSaved { .. } => None,
+            Self::NotListed { list, .. } | Self::Swept { list, .. } => Some(*list),
+        }
+    }
+
+    /// The sweep's time and how many files went, where the listing gave it any to look at.
+    pub(super) fn swept(&self) -> Option<(std::time::Duration, u64)> {
+        match self {
+            Self::NotSaved { .. } | Self::NotListed { .. } => None,
+            Self::Swept { sweep, removed, .. } => Some((*sweep, *removed)),
+        }
     }
 }
 
@@ -517,7 +591,7 @@ mod tests {
             }
         }
         std::fs::write(first.path(&slab(1, 8)), b"an older stop's").expect("test: write"); // expect: the test's own precondition
-        let unremoved = first.publish(&served, &manifest).expect("test: publish"); // expect: the test's own precondition
+        let unremoved = first.publish(&served, &manifest).outcome.expect("test: publish"); // expect: the test's own precondition
         assert!(unremoved.is_empty(), "cleanup ran: {unremoved:?}");
         // still refused while the first lives, after its publish
         assert!(matches!(Preserved::at(dir.path().to_path_buf()), Err(StoreError::SecondWriter { .. })), "held to the end of the first");
@@ -579,7 +653,7 @@ mod tests {
         let first = Generation::fresh();
         std::fs::write(preserved.path(&first.record(uuid::Uuid::from_u128(1))), b"generation one").expect("test: write"); // expect: the test's own precondition
         let published = vec![mind(1, &first.record(uuid::Uuid::from_u128(1)))];
-        preserved.publish(&served, &published).expect("test: publish"); // expect: the test's own precondition
+        preserved.publish(&served, &published).outcome.expect("test: publish"); // expect: the test's own precondition
 
         // the next stop writes her blocks, then the process ends before its manifest
         let second = Generation::fresh();
@@ -619,7 +693,7 @@ mod tests {
         preserved.hold(deep.clone());
         let manifest = next_manifest(preserved.last(), preserved.held(), &[mind(1, "a.cold.cpb")]);
         assert_eq!(manifest, vec![mind(1, "a.cold.cpb"), deep, mind(2, "b.old.cpb")], "her cold entry, her held one, the rest as they were");
-        let kept = preserved.publish(&ServedModel { model: "m".into() }, &manifest).expect("test: publish"); // expect: the test's own precondition
+        let kept = preserved.publish(&ServedModel { model: "m".into() }, &manifest).outcome.expect("test: publish"); // expect: the test's own precondition
         assert!(kept.is_empty(), "{kept:?}");
         for file in ["a.deep.cpb", "a.deep.kv", "a.cold.cpb", "b.old.cpb"] {
             assert!(preserved.path(file).exists(), "{file} kept");
@@ -640,7 +714,7 @@ mod tests {
         // her genes and their files travel with her (a resumed resident learns before her next turn, 2026-11-26)
         let genes = vec![crate::inference::backends::persona_scheduler::Gene { id: "served".into(), path: "/genes/served/adapter.gguf".into(), scale: 1.0 }];
         let original = vec![PreservedMind { persona: her, epoch: 1, basis: "served:1".into(), genes, generation: 1, record: file.clone(), kv: None, tokens: Tokens { name: format!("{her}.tok"), count: 3 }, checkpoints: Vec::new(), answered: None }];
-        saved_at.publish(&served, &original).expect("test: publish"); // expect: the test's own precondition
+        saved_at.publish(&served, &original).outcome.expect("test: publish"); // expect: the test's own precondition
 
         // the smaller boot: her manifest loads, her read is refused, so she never enters the warm
         // table; the stop before her next turn writes nobody
@@ -651,7 +725,7 @@ mod tests {
         let Loaded::Matched(loaded) = loaded else { return };
         refused_at.remember(&loaded.0);
         let manifest = next_manifest(refused_at.last(), refused_at.held(), &[]);
-        let unremoved = refused_at.publish(&served, &manifest).expect("test: publish"); // expect: the test's own precondition
+        let unremoved = refused_at.publish(&served, &manifest).outcome.expect("test: publish"); // expect: the test's own precondition
         assert!(unremoved.is_empty(), "{unremoved:?}");
 
         // the boot that fits her
@@ -673,9 +747,33 @@ mod tests {
         let mut preserved = Preserved::at(dir.path().to_path_buf()).expect("test: a store"); // expect: the test's own precondition
         preserved.dir = dir.path().join("listing-fails-here");
         let manifest = vec![mind(1, "a.g2.cpb")];
-        let cleanup = preserved.publish(&ServedModel { model: "m".into() }, &manifest).expect("test: the save committed"); // expect: the test's own precondition
+        let cleanup = preserved.publish(&ServedModel { model: "m".into() }, &manifest).outcome.expect("test: the save committed"); // expect: the test's own precondition
         assert_eq!(cleanup.len(), 1, "the listing failure is reported as cleanup: {cleanup:?}");
         assert_eq!(preserved.last(), manifest.as_slice(), "last is the committed generation");
+    }
+
+    // what this catches (Codex on #6808): a stop's event reporting parts that never ran as zero time. A refused
+    // save read as an instant save, listing and sweep; a failed listing as an instant sweep of nothing. Each
+    // publish says the part it ended in, and only the parts that ran have a time; an empty sweep is Some(0).
+    #[test]
+    fn a_publish_times_only_the_parts_that_ran_and_says_where_it_ended() {
+        let dir = tempfile::tempdir().expect("test: a temp dir"); // expect: the test's own precondition
+        let served = ServedModel { model: "m".into() };
+        let manifest = vec![mind(1, "a.g2.cpb")];
+        let mut swept = Preserved::at(dir.path().join("swept")).expect("test: a store"); // expect: the test's own precondition
+        let cost = swept.publish(&served, &manifest).cost;
+        assert_eq!((cost.ended(), cost.list().is_some(), cost.swept().map(|(_, removed)| removed)), (PublishEnded::Swept, true, Some(0)), "an empty sweep ran: {cost:?}");
+        let mut unlisted = Preserved::at(dir.path().join("unlisted")).expect("test: a store"); // expect: the test's own precondition
+        unlisted.dir = dir.path().join("listing-fails-here");
+        let cost = unlisted.publish(&served, &manifest).cost;
+        assert_eq!((cost.ended(), cost.list().is_some(), cost.swept()), (PublishEnded::NotListed, true, None), "the listing was attempted and timed, the sweep never ran: {cost:?}");
+        let mut unsaved = Preserved::at(dir.path().join("unsaved")).expect("test: a store"); // expect: the test's own precondition
+        std::fs::write(dir.path().join("a-file"), b"not a directory").expect("test: write"); // expect: the test's own precondition
+        unsaved.store = Store::at(dir.path().join("a-file").join("store"));
+        let refused = unsaved.publish(&served, &manifest);
+        assert!(refused.outcome.is_err(), "the save was refused");
+        assert_eq!((refused.cost.ended(), refused.cost.list(), refused.cost.swept()), (PublishEnded::NotSaved, None, None), "nothing after the save ran: {:?}", refused.cost);
+        assert!(unsaved.last().is_empty(), "a refused save leaves the last generation standing");
     }
 
     // what this catches (Codex on #6791): two of her kept points at one end handed over under one name, so the second
@@ -709,7 +807,7 @@ mod tests {
             std::fs::write(preserved.path(file), b"rows").expect("test: write"); // expect: the test's own precondition
         }
         let a = PreservedMind { kv: Some("a.g2.kv".into()), tokens: Tokens { name: "a.g2.tok".into(), count: 1 }, checkpoints: vec![PreservedCheckpoint { file: "a.g2.ckp".into(), end: 1, slot: CheckpointSlot::View }], ..mind(1, "a.g2.cpb") };
-        let kept = preserved.publish(&ServedModel { model: "m".into() }, &[a, mind(2, "b.g1.cpb")]).expect("test: publish"); // expect: the test's own precondition
+        let kept = preserved.publish(&ServedModel { model: "m".into() }, &[a, mind(2, "b.g1.cpb")]).outcome.expect("test: publish"); // expect: the test's own precondition
         assert!(kept.is_empty(), "{kept:?}");
         let mut left: Vec<String> = std::fs::read_dir(dir.path()).expect("test: list").filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| files.contains(&n.as_str())).collect(); // expect: the test's own precondition
         left.sort();

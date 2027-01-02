@@ -79,9 +79,19 @@ impl Staging {
 
     /// Sync and move over `name` in the same directory, replacing what is there.
     pub fn replace(self, name: &Path) -> io::Result<()> {
-        self.file.sync_all()?;
-        self.dir.rename(&self.name, &self.dir, name)?;
+        self.moved_over(name)?;
         super::os::sync_placed(&self.dir, name)
+    }
+
+    /// [`Self::replace`] without making the name durable: for [`super::Placing`], which fences the names of
+    /// everything it placed at once.
+    pub(super) fn replace_unfenced(self, name: &Path) -> io::Result<()> {
+        self.moved_over(name)
+    }
+
+    fn moved_over(&self, name: &Path) -> io::Result<()> {
+        self.file.sync_all()?;
+        self.dir.rename(&self.name, &self.dir, name)
     }
 
     /// Sync and publish at `name` in the same directory: `AlreadyExists` if it is taken (a racing

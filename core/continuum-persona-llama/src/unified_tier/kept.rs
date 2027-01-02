@@ -108,6 +108,20 @@ pub struct HandedOver {
     pub kept: Vec<KeptAt>,
     /// Slabs that could not be handed over: their points are not kept across this stop.
     pub lost: Vec<Lost>,
+    /// Where the hand-over's time went, for the stop's one report.
+    pub cost: HandOverCost,
+}
+
+/// The three things a hand-over of kept points waits on, timed apart: a stop that is slow names which.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct HandOverCost {
+    /// Digesting rows nobody had digested (points taken since the last stop), and how many bytes that read.
+    pub digested: std::time::Duration,
+    pub digested_bytes: u64,
+    /// Writing her slabs' pages through their mappings.
+    pub flushed: std::time::Duration,
+    /// Giving each slab's file the stop's name, durably.
+    pub named: std::time::Duration,
 }
 
 /// A kept point taken back at a start. Its rows are untouched until the ladder reads them.
@@ -270,7 +284,13 @@ impl KeptSlabs {
         let mut recorded: Vec<(usize, KeptAt)> = Vec::new();
         for Leaving { seal, rows, content } in leaving {
             let slab = rows.slab();
-            let hashed = content.sealed().unwrap_or_else(|| rows.read(RowsDigest::of)); // rows never hashed are hashed here, once — cold: a stop
+            let hashed = content.sealed().unwrap_or_else(|| { // rows never hashed are hashed here, once — cold: a stop
+                let began = std::time::Instant::now();
+                let fresh = rows.read(RowsDigest::of);
+                done.cost.digested += began.elapsed();
+                done.cost.digested_bytes += rows.len() as u64;
+                fresh
+            });
             let at = KeptAt { slot: seal.slot, end: seal.end, slab: slab.key().slab, slab_bytes: slab.capacity() as u64, place: rows.place(), seal: KeptSeal::Rows { rows: hashed, outer: seal.digest(rows.len() as u64, hashed) } };
             let hers = held.iter().position(|held| Arc::ptr_eq(&held.slab, slab));
             let sealed_here = seal.mind == self.mind && seal.generation == generation && seal.header.owner == owner;
@@ -288,7 +308,7 @@ impl KeptSlabs {
                 continue; // nothing of this slab crosses the stop: it goes, and its file with it
             }
             let points = hers.into_iter().map(|(_, at)| at);
-            match held.leave(&dir.join(kept_name(self.mind, generation, id))) {
+            match held.leave(&dir.join(kept_name(self.mind, generation, id)), &mut done.cost) {
                 Ok(()) => done.kept.extend(points),
                 Err(why) => done.lost.push(Lost { points: points.collect(), why }), // cold: a stop, once per refused slab
             }
@@ -366,16 +386,22 @@ impl KeptSlabs {
 
 impl Held {
     /// This slab's file to `to`, the next start's: pages written, mapping dropped, synced, one durable rename.
-    fn leave(self, to: &Path) -> Result<(), KeptRefusal> {
+    fn leave(self, to: &Path, cost: &mut HandOverCost) -> Result<(), KeptRefusal> {
         let Held { slab, file } = self;
         let Some(mut live) = file else { return Err(KeptRefusal::NoFile) };
-        slab.flush()?;
+        let flushing = std::time::Instant::now();
+        let flushed = slab.flush();
+        cost.flushed += flushing.elapsed();
+        flushed?;
         let id = slab.key().slab;
         match Arc::try_unwrap(slab) {
             Ok(last) => drop(last), // the mapping goes before the rename
             Err(_viewed) => return Err(KeptRefusal::Outlived { slab: id }), // it stays mapped, its file where it is
         }
-        Ok(live.file.hand_over(to)?)
+        let naming = std::time::Instant::now();
+        let named = live.file.hand_over(to);
+        cost.named += naming.elapsed();
+        Ok(named?)
     }
 }
 

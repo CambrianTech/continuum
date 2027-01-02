@@ -120,17 +120,36 @@ impl KvMemory {
 
     /// Hand her file to the next start at `to`: every dirty page written and the file synced, the
     /// mapping dropped (Windows refuses to rename a file mapped here), then one durable rename. The
-    /// caller has released the fork's view of it. `false` when her storage is no file of hers.
-    pub(super) fn hand_over(&mut self, to: &Path) -> io::Result<bool> {
-        let Self::Mapped { block, file } = self else { return Ok(false) };
-        if let Some(held) = block.take() {
-            if let Backing::Mapped(map) = held.region().backing() {
-                map.flush()?;
-            }
+    /// caller has released the fork's view of it. `None` when her storage is no file of hers; otherwise what
+    /// the two stages cost, since a stop's time is its stages' (the M5's stop of 2027-01-02 02:05Z spent 34.7 s
+    /// of 52 s handing 50 streams' blocks over, and nothing said where).
+    pub(super) fn hand_over(&mut self, to: &Path) -> io::Result<Option<KvHandedOver>> {
+        let Self::Mapped { block, file } = self else { return Ok(None) };
+        // writing her dirty pages and giving the mapping up are timed apart: together they were 29.1 s of the
+        // 36.3 s fifty streams' blocks took (the M5's stop of 2027-01-02 03:53Z), while a flush of 256 MB of dirty
+        // pages on this drive measured 45 ms
+        let flushing = std::time::Instant::now();
+        let held = block.take();
+        if let Some(Backing::Mapped(map)) = held.as_ref().map(|held| held.region().backing()) {
+            map.flush()?;
         }
+        let flush = flushing.elapsed();
+        let unmapping = std::time::Instant::now();
+        drop(held);
+        let unmap = unmapping.elapsed();
+        let placing = std::time::Instant::now();
         file.hand_over(to)?;
-        Ok(true)
+        Ok(Some(KvHandedOver { flush, unmap, place: placing.elapsed() }))
     }
+}
+
+/// What handing a mind's mapped KV file over cost: writing its dirty pages, giving its mapping up, then syncing and naming
+/// the file.
+#[derive(Debug, Clone, Copy)]
+pub struct KvHandedOver {
+    pub flush: std::time::Duration,
+    pub unmap: std::time::Duration,
+    pub place: std::time::Duration,
 }
 
 #[cfg(test)]
@@ -171,7 +190,7 @@ mod tests {
         let first = home(root.path(), "first", takeover);
         let (mut hers, bytes, len) = KvMemory::mapped(mind, first.file(mind), MAPPING_GRANULE).expect("mapped");
         write(bytes, 1);
-        assert!(hers.hand_over(&kept).expect("handed over"));
+        assert!(hers.hand_over(&kept).expect("handed over").is_some());
 
         // refused before and after it is opened: her file is where the manifest names it
         let refusing = home(root.path(), "refusing", takeover);
@@ -201,7 +220,7 @@ mod tests {
         assert_eq!(unsafe { bytes.as_ptr().read() }, 1, "what the stop wrote, never what a dead core did"); // SAFETY: as above
         write(bytes, 3);
         let next = root.path().join("kept.2");
-        assert!(hers.hand_over(&next).expect("handed over"));
+        assert!(hers.hand_over(&next).expect("handed over").is_some());
         drop((hers, stopping));
         assert_eq!((first_byte(&kept), first_byte(&next)), (1, 3), "the last generation stands until a manifest drops it");
         let after = home(root.path(), "after", takeover);
@@ -233,7 +252,7 @@ mod tests {
         let first = home(root.path(), "first", &unbounded);
         let (mut hers, bytes, len) = KvMemory::mapped(mind, first.file(mind), 1024 * MAPPING_GRANULE).expect("mapped"); // large enough that the drive keeps its untouched part as a hole (APFS reported a 256 KiB file as written end to end)
         write(bytes, 1);
-        assert!(hers.hand_over(&kept).expect("handed over"));
+        assert!(hers.hand_over(&kept).expect("handed over").is_some());
         let written = continuum_blocks::MappedRegion::written_bytes(&kept, len).expect("what the drive holds") as usize;
         assert!(written > 0 && written < len, "her file is sparse: {written} of {len}");
 
@@ -263,7 +282,7 @@ mod tests {
         assert!(!roomy.file(mind).exists() && drive.left() == len && first_byte(&kept) == 1, "a copy the drive stopped left nothing and held nothing");
         // handed to the store at a stop, the copy is a generation's file and holds no grant
         let (mut hers, _, _) = KvMemory::restored(mind, &kept, &roomy, len).expect("restored");
-        assert!(hers.hand_over(&root.path().join("kept.2")).expect("handed over"));
+        assert!(hers.hand_over(&root.path().join("kept.2")).expect("handed over").is_some());
         assert_eq!(drive.left(), len);
         assert_eq!(first_byte(&kept), 1);
     }

@@ -200,3 +200,27 @@ fn a_drive_that_links_says_so_and_the_trial_leaves_nothing() {
     std::fs::remove_file(&from).expect("the first name removed");
     assert_eq!(std::fs::read(&to).expect("the second name"), b"one file", "either name's removal leaves the other whole");
 }
+
+// what this catches: a batched placement that loses a file's bytes, leaves a staging name behind, replaces nothing,
+// or reports its names durable when the fence failed (a stop would then publish a manifest naming files a crash
+// can unname).
+#[test]
+fn files_placed_together_are_whole_and_their_names_wait_for_one_fence() {
+    let dir = tempfile::tempdir().expect("a directory");
+    std::fs::write(dir.path().join("a"), b"old").expect("an older file");
+    let mut placing = Placing::in_dir(dir.path()).expect("the directory, held");
+    placing.write_replace(Path::new("a"), b"new").expect("replaced");
+    placing.write_replace(Path::new("b"), b"second").expect("placed");
+    std::fs::write(placing.path(Path::new("c")), b"by another writer").expect("a writer that takes a path");
+    placing.written(Path::new("c")).expect("its bytes synced");
+    assert!(placing.written(Path::new("absent")).is_err(), "a name nobody wrote is not placed");
+    placing.fence().expect("fenced");
+    let read = |name: &str| std::fs::read(dir.path().join(name)).expect("placed");
+    assert!(read("a") == b"new" && read("b") == b"second" && read("c") == b"by another writer", "each file holds what was placed");
+    assert_eq!(std::fs::read_dir(dir.path()).expect("listed").count(), 3, "no staging name is left");
+
+    let mut failing = Placing::in_dir(dir.path()).expect("held");
+    failing.write_replace(Path::new("d"), b"x").expect("placed");
+    fault_injection::with_failed_fence(|| assert!(failing.fence().is_err(), "a failed fence is reported, never Ok"));
+    assert!(Placing::in_dir(dir.path()).expect("held").fence().is_ok(), "nothing placed: nothing to sync");
+}
