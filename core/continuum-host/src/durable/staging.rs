@@ -213,6 +213,17 @@ pub fn lock_existing(path: &Path) -> io::Result<Option<Lock>> {
     }
 }
 
+/// Lock the file standing at `path` exclusively, waiting for a holder, without ever creating it: `None` when
+/// no file is there. For a writer that continues what another began: looking first and locking after would
+/// let the file go, or be made anew, between the two, and [`lock_path`] would then create it.
+pub fn lock_standing(path: &Path) -> io::Result<Option<Lock>> {
+    match std::fs::OpenOptions::new().read(true).write(true).open(path) {
+        Ok(file) => Ok(Some(Lock { file: Locked::wait(file)? })),
+        Err(gone) if gone.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(other) => Err(other),
+    }
+}
+
 /// Lock the file at `path` (its directory opened and held).
 pub fn lock_path(path: &Path, wait: bool) -> io::Result<Lock> {
     let (dir, name) = split(path)?;

@@ -71,34 +71,51 @@ pub enum AppendRefusal {
     Io(#[from] std::io::Error),
 }
 
+/// What a write means to do with the file it holds locked.
+enum Intent {
+    /// The keeper's: the file may be made, and an empty one is begun.
+    Begin,
+    /// A writer's: the file stands and holds a record, or nothing is written.
+    Continue,
+}
+
+/// The record file a write holds locked, and what it means to do there.
+struct Held<'a> {
+    lock: durable::Lock,
+    record: &'a Path,
+    intent: Intent,
+}
+
 impl RecordSigner {
     /// Begin the record at `record` as its keeper: the `opened` entry of `run`, signed by this mind's key,
     /// which every later writer's admission then rests on. A record already begun is refused.
     pub fn open(&self, record: &Path, run: &str, body: Map<String, Value>) -> Result<Appended, AppendRefusal> {
-        self.write(record, Entry { run, kind: "opened", body })
+        // the lock is on the record itself, so its lock and its bytes are one file and nothing is left beside it
+        self.write(Held { lock: durable::lock_path(record, true)?, record, intent: Intent::Begin }, Entry { run, kind: "opened", body })
     }
 
     /// Append `entry` to the record at `record` as this mind, waiting for any other writer of it. The record
-    /// is one its keeper already opened: nothing is made here. A record whose last line has no line end is
-    /// continued on a new line. A refusal leaves the file's bytes as they were.
+    /// is one its keeper already opened: nothing is made here, and whether there is a record to continue is
+    /// read from the file this call holds locked, never from a look taken before the lock (Codex on #6806: a
+    /// file removed, emptied or replaced in between would otherwise be created, or begun by an entry that may
+    /// only continue). A record whose last line has no line end is continued on a new line. A refusal leaves
+    /// the file's bytes as they were.
     pub fn append(&self, record: &Path, entry: Entry<'_>) -> Result<Appended, AppendRefusal> {
-        match record.metadata() {
-            Ok(there) if there.len() > 0 => self.write(record, entry),
-            Ok(_) => Err(AppendRefusal::NoRecord),
-            Err(none) if none.kind() == std::io::ErrorKind::NotFound => Err(AppendRefusal::NoRecord),
-            Err(failed) => Err(failed.into()),
+        match durable::lock_standing(record)? {
+            Some(lock) => self.write(Held { lock, record, intent: Intent::Continue }, entry),
+            None => Err(AppendRefusal::NoRecord),
         }
     }
 
-    fn write(&self, record: &Path, entry: Entry<'_>) -> Result<Appended, AppendRefusal> {
-        // the lock is on the record itself, so its lock and its bytes are one file and nothing is left beside it
-        let lock = durable::lock_path(record, true)?;
+    fn write(&self, held: Held<'_>, entry: Entry<'_>) -> Result<Appended, AppendRefusal> {
+        let Held { lock, record, intent } = held;
         let mut file = lock.file();
         let mut held = Vec::new();
         file.seek(SeekFrom::Start(0))?;
         file.read_to_end(&mut held)?;
         let held = std::str::from_utf8(&held).map_err(|_| AppendRefusal::NotText)?;
         let before = match held.is_empty() {
+            true if matches!(intent, Intent::Continue) => return Err(AppendRefusal::NoRecord),
             true => None,
             false => {
                 let verified = verify(held).map_err(|broken| AppendRefusal::Broken { holds_to: holding(held, &broken), broken })?;
@@ -201,12 +218,43 @@ mod tests {
     // what this catches: an append to a record of another run, to a record someone edited, or a first entry
     // that is not `opened`, each of which must write nothing; a record whose last line has no line end
     // continued on that same line; and a torn last line truncated, repaired or appended after.
+    // what this catches (Codex on #6806): an append that begins a record. It looked for the file, then locked
+    // it with a call that creates, and took an empty file as leave to start: so a record removed or emptied
+    // between the look and the lock was made anew by a writer, or begun by an `opened` nobody's keeper wrote.
+    // Absent, empty, `opened` through append, and emptied while the append waits for the lock.
+    #[test]
+    fn an_append_never_begins_a_record_whatever_happens_before_it_holds_the_lock() {
+        let home = tempfile::tempdir().expect("a home");
+        let (one, _) = two(home.path());
+        let record = home.path().join("run.jsonl");
+        let beginning = || Entry { run: "r.1", kind: "opened", body: opened() };
+        assert!(matches!(one.append(&record, beginning()), Err(AppendRefusal::NoRecord)));
+        assert!(!record.exists(), "an absent record is not made by looking for it");
+        std::fs::write(&record, b"").expect("an empty file");
+        assert!(matches!(one.append(&record, beginning()), Err(AppendRefusal::NoRecord)));
+        assert_eq!(std::fs::metadata(&record).expect("still there").len(), 0, "an empty file is not begun by an append");
+        one.open(&record, "r.1", opened()).expect("its keeper opens it");
+        let begun = std::fs::read(&record).expect("read");
+        assert!(matches!(one.append(&record, beginning()), Err(AppendRefusal::NotAdmitted(Why::Refused(Refused::OpenedAgain)))));
+        assert_eq!(std::fs::read(&record).expect("unchanged"), begun);
+        // another holder empties the record while the append waits: what the append reads is the file it locked
+        let holder = durable::lock_path(&record, true).expect("held by another");
+        std::thread::scope(|waiting| {
+            let append = waiting.spawn(|| one.append(&record, Entry { run: "r.1", kind: "noted", body: noted(0) }));
+            holder.file().set_len(0).expect("emptied under the lock");
+            drop(holder);
+            assert!(matches!(append.join().expect("joined"), Err(AppendRefusal::NoRecord)));
+        });
+        assert_eq!(std::fs::metadata(&record).expect("still there").len(), 0);
+    }
+
     #[test]
     fn a_refused_append_writes_nothing_and_a_last_line_without_its_end_is_continued() {
         let home = tempfile::tempdir().expect("a home");
         let (one, _) = two(home.path());
         let record = home.path().join("run.jsonl");
-        assert!(matches!(one.write(&record, Entry { run: "r.1", kind: "noted", body: noted(0) }), Err(AppendRefusal::Broken { holds_to: 0, .. })), "a record begins with opened");
+        let beginning = Held { lock: durable::lock_path(&record, true).expect("locked"), record: &record, intent: Intent::Begin };
+        assert!(matches!(one.write(beginning, Entry { run: "r.1", kind: "noted", body: noted(0) }), Err(AppendRefusal::Broken { holds_to: 0, .. })), "a record begins with opened");
         assert_eq!(std::fs::read(&record).expect("left empty").len(), 0);
         one.open(&record, "r.1", opened()).expect("opened");
 

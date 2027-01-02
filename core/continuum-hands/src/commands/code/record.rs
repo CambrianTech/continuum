@@ -81,13 +81,19 @@ impl RefusalCause for NotAppended {
     }
 }
 
+/// What the blocking worker could not do: read or make her key, or write her entry.
+enum NotSigned {
+    Key(continuum_host::private_file::PrivateRefusal),
+    Entry(AppendRefusal),
+}
+
 /// What she can do about it. A record of another run is hers to name correctly. One that does not hold was
 /// signed by its writers and no call of hers repairs it; one she is not admitted to waits on its keeper's vouch.
-fn refused(cause: NotAppended, asked: RecordAppendParams) -> CommandError {
+fn refused(cause: NotAppended, record: String) -> CommandError {
     let next = match &cause {
         // the refusal's own words name the run the record is; her next step is to look at the record
         NotAppended::Refused(AppendRefusal::OtherRun { .. }) => {
-            let first = crate::modules::code_commands::CodeReadParams { file_path: asked.record, start_line: Some(1), end_line: Some(1) };
+            let first = crate::modules::code_commands::CodeReadParams { file_path: record, start_line: Some(1), end_line: Some(1) };
             match NextCall::new(READ, &first, "the record's first entry names the run it is: check this entry belongs there") {
                 Ok(call) => NextMoves::call(call),
                 Err(unwritable) => return CommandError::Internal(unwritable.to_string()), // cold: a refusal being written
@@ -117,21 +123,22 @@ crate::action_command! {
         let root = workspace_root_for(&this.state, ctx).await?;
         let record = match PathSecurity::new(&root).and_then(|within| within.validate_write(&p.record)) {
             Ok(record) => record,
-            Err(outside) => return Err(refused(outside.into(), p)),
+            Err(outside) => return Err(refused(outside.into(), p.record)),
         };
         let home = continuum_kernel::paths::continuum_home().map_err(CommandError::Internal)?;
-        let signer = RecordSigner::of(&home, PeerId::from_uuid(persona)).map_err(|refusal| CommandError::Internal(refusal.to_string()))?; // cold: her key file refused, once per call
-        // lock, read, verify, append and sync are one transaction of file work: it runs whole on a blocking
-        // worker, never on the async worker this call arrived on
+        let RecordAppendParams { record: named, run, kind, body } = p;
+        // her key's file (a waiting lock, a read, at first use a write) and the record's lock, read, verify,
+        // append and sync are file work: all of it runs on a blocking worker, never on the async worker this
+        // call arrived on (Codex on #6806: the key was read here, before the worker)
         let written = continuum_host::blocking::on_blocking_worker("a signed record append", move || {
-            let appended = signer.append(&record, Entry { run: &p.run, kind: &p.kind, body: p.body.clone() }); // cold: one entry's body, kept for the refusal's next call
-            (appended, p)
+            let signer = RecordSigner::of(&home, PeerId::from_uuid(persona)).map_err(NotSigned::Key)?;
+            signer.append(&record, Entry { run: &run, kind: &kind, body }).map_err(NotSigned::Entry)
         });
-        let (appended, p) = written.await.map_err(|lost| CommandError::Internal(lost.to_string()))?; // cold: a lost worker, once
-        match appended {
-            Ok(appended) => Ok(RecordAppendResult { seq: appended.head.seq, id: appended.head.id, key: continuum_workspec::Unpadded(appended.key), by: persona.to_string() }), // cold: one id rendered per call
-            Err(AppendRefusal::Io(failed)) => Err(CommandError::Internal(failed.to_string())), // cold: a failed call
-            Err(refusal) => Err(refused(NotAppended::Refused(refusal), p)),
+        match written.await.map_err(|lost| CommandError::Internal(lost.to_string()))? { // cold: a lost worker, once
+            Ok(appended) => Ok(RecordAppendResult { seq: appended.head.seq, id: appended.head.id, key: continuum_workspec::Unpadded(appended.key), by: persona.to_string() }), // cold: one id rendered for the result
+            Err(NotSigned::Key(refusal)) => Err(CommandError::Internal(refusal.to_string())), // cold: her key file refused, once per call
+            Err(NotSigned::Entry(AppendRefusal::Io(failed))) => Err(CommandError::Internal(failed.to_string())), // cold: a failed call
+            Err(NotSigned::Entry(refusal)) => Err(refused(NotAppended::Refused(refusal), named)),
         }
     }
 }
