@@ -130,6 +130,12 @@ pub struct Lock {
 }
 
 impl Lock {
+    /// The locked file itself, for a holder whose lock is on the very file it reads and appends to: its lock and
+    /// its bytes are then one thing, and no sibling lock file is left beside it.
+    pub fn file(&self) -> &std::fs::File {
+        &self.file
+    }
+
     /// Another handle on this lock's open file description, as a child forked while it is held has until it execs.
     #[cfg(test)]
     pub(super) fn description(&self) -> io::Result<std::fs::File> {
