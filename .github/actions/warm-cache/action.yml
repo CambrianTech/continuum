@@ -105,7 +105,9 @@ runs:
         GH_TOKEN: ${{ inputs.token }}
         SAVE: ${{ inputs.save }}
         TARGET_KEY: ${{ steps.setup.outputs.cache-prefix }}${{ github.sha }}
-        BASE_TARGET_KEY: ${{ inputs.base-target-prefix }}base
+        # The same commit suffix as the change's key: a key's family is the key without its hash tail, so a
+        # word there would make the base another family, and the target canary holds would count beside it.
+        BASE_TARGET_KEY: ${{ inputs.base-target-prefix }}${{ github.sha }}
         BASE_NATIVE_KEY: ${{ inputs.base-native-key }}
         NATIVE_KEY: ${{ steps.setup.outputs.native-cache-key }}
         BASE_TARGET: ${{ inputs.base-target }}

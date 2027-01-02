@@ -113,3 +113,18 @@ test('a size is a positive whole number of bytes, or it is refused', () => {
     assert.throws(() => measured([bad]), Unmeasured, bad);
   }
 });
+
+// what this catches (Codex on #6809, 2cf6d043): the base counted under a key whose tail is a word. Its
+// family then differs from the target canary holds, which is not replaced and counts beside it: a 9 GB
+// base read as 13 GB, and an 11 GB change passed as no worse. Both sides are keyed as the workflow keys
+// them, prefix plus the tested commit, so each replaces the held target.
+test("the base and the change are the held target's family, keyed as the workflow keys them", () => {
+  const PREFIX = 'continuum-rust-target-v4-portable-Linux-X64-8eb5d683b6316c48-';
+  const tested = 'f'.repeat(40);
+  const listing = [cache('other-0958339b', 5, '2027-01-02T03:00:00Z'), cache(`${PREFIX}${'a'.repeat(40)}`, 4, '2027-01-02T04:00:00Z')];
+  const base = budget(listing, REF, { [`${PREFIX}${tested}`]: 4e9 });
+  const change = budget(listing, REF, { [`${PREFIX}${tested}`]: 6e9 });
+  assert.deepEqual([base.peak, base.fits, change.peak, change.fits], [9e9, true, 11e9, false]);
+  assert.equal(against(base, change), VERDICT.Worse, 'the base fitted and the change does not');
+  assert.equal(family(`${PREFIX}base`) === family(`${PREFIX}${tested}`), false, 'a word for a tail is another family: never key a side that way');
+});
