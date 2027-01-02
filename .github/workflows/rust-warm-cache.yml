@@ -149,7 +149,6 @@ jobs:
           set -euo pipefail
           cat "$MEASURED"
           [ "$(jq -r .sha "$MEASURED")" = "$(git rev-parse HEAD^1)" ] || { echo "::error::the base measured is not this change's base"; exit 1; }
-          [ "$(jq -r .image "$MEASURED")" = "$ImageOS-$ImageVersion" ] || { echo "::error::the base was measured on another image"; exit 1; }
           for field in target native prefix native_key; do
             echo "$field=$(jq -er ".$field" "$MEASURED")" >> "$GITHUB_OUTPUT"
           done
@@ -160,6 +159,19 @@ jobs:
           git show HEAD^1:.github/actions/warm-cache/action.yml > "$RUNNER_TEMP/base-action.yml"
           same=$(git diff --no-renames --name-only HEAD^1 HEAD | node tools/scripts/ci-cache-base-steps.cjs --same-build "$RUNNER_TEMP/base-action.yml" .github/actions/warm-cache/action.yml)
           echo "same=$same" | tee -a "$GITHUB_OUTPUT"
+          # Two jobs of one run can land on two images (run of 421c0224: 20261214.36.1 and 20261220.41.1).
+          # A change that builds what its base builds is judged on this runner's one payload, so the base's
+          # image only labels the difference printed beside it. A change that builds something else is
+          # compared with its base's own build, and that comparison means nothing across images.
+          theirs=$(jq -r .image "$MEASURED")
+          if [ "$theirs" != "$ImageOS-$ImageVersion" ]; then
+            if [ "$same" = true ]; then
+              echo "::notice title=base measured on another image::$theirs there, $ImageOS-$ImageVersion here: the difference printed is across images"
+            else
+              echo "::error::the base was measured on $theirs and this change on $ImageOS-$ImageVersion: two builds are compared only on one image. Run both jobs again."
+              exit 1
+            fi
+          fi
       - uses: ./.github/actions/warm-cache
         with:
           save: 'false'
