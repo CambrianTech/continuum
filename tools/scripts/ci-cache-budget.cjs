@@ -49,14 +49,29 @@ function budget(caches, ref, saving = {}) {
   return { sizes, superseded, peak, evicted, lost, total, allowance: ALLOWANCE, fits: total <= ALLOWANCE && lost.length === 0 };
 }
 
+// The entries of the families named by `prefix` on `ref` that a newer entry of the same family has
+// replaced. A cache action that keys on a lockfile hash saves a new entry beside the old one at every
+// dependency change and deletes nothing: canary held two macos-arm64 build caches of 1.75 GB on
+// 2027-01-02, which is what pushed the Linux target cache out of the 10 GB.
+function stale(caches, ref, prefix) {
+  const mine = caches.filter(cache => cache.ref === ref && family(cache.key).startsWith(prefix));
+  const newest = new Map();
+  for (const cache of mine) {
+    const held = newest.get(family(cache.key));
+    if (!held || cache.created_at > held.created_at) newest.set(family(cache.key), cache);
+  }
+  return mine.filter(cache => newest.get(family(cache.key)) !== cache);
+}
+
 if (require.main === module) {
   const args = process.argv.slice(2);
   const option = name => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : undefined; };
   const ref = option('ref');
-  if (!ref) { console.error('usage: <the actions/caches listing of the repository, slurped> | ci-cache-budget.cjs --ref refs/heads/BRANCH [--unsaved KEY=BYTES]... [--superseded]'); process.exit(2); }
+  if (!ref) { console.error('usage: <the actions/caches listing of the repository, slurped> | ci-cache-budget.cjs --ref refs/heads/BRANCH [--unsaved KEY=BYTES]... [--superseded] | --stale FAMILY_PREFIX'); process.exit(2); }
   const extra = Object.fromEntries(args.flatMap((arg, i) => (arg === '--unsaved' ? [args[i + 1].split('=')] : [])).map(([name, bytes]) => [name, Number(bytes)]));
   // The listing arrives paginated and slurped into one array; a single page is one object.
   const pages = [].concat(JSON.parse(require('node:fs').readFileSync(0, 'utf8')));
+  if (option('stale')) { for (const cache of stale(pages.flatMap(page => page.actions_caches), ref, option('stale'))) console.log(cache.id); process.exit(0); }
   const result = budget(pages.flatMap(page => page.actions_caches), ref, extra);
   if (args.includes('--superseded')) { for (const cache of result.superseded) console.log(cache.id); process.exit(0); }
   const gb = bytes => (bytes / 1e9).toFixed(2);
@@ -72,4 +87,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { ALLOWANCE, family, budget };
+module.exports = { ALLOWANCE, family, budget, stale };
