@@ -24,7 +24,7 @@ pub use held_open::keep_newest_beside;
 mod placing;
 pub use placing::Placing;
 mod staging;
-pub use staging::{fence_existing, is_staging_name, lock, lock_existing, lock_path, Lock, Staging};
+pub use staging::{fence_existing, is_staging_name, lock, lock_existing, lock_path, lock_standing, Lock, Staging};
 mod partial;
 pub use partial::{is_partial_name, sweep as sweep_partials, Extents, Identity as PartialIdentity, Partial, PartialError};
 

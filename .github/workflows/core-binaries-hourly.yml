@@ -16,8 +16,10 @@ on:
         default: true
   pull_request:
     paths:
-      - '.github/workflows/core-binaries-hourly.yml'
-      - '.github/workflows/core-binaries.yml'
+      # the fixtures read every workflow and every action (no cache saved from a pull request): a change
+      # to any of them runs them, so canary's publisher is never the first to find out
+      - '.github/workflows/**'
+      - '.github/actions/**'
       - 'tools/scripts/core-binaries-hourly.mjs'
       - 'tools/scripts/tests/core-binaries-hourly.test.mjs'
       - 'tools/scripts/publication-build-key.mjs'

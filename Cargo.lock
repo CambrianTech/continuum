@@ -3499,6 +3499,7 @@ dependencies = [
  "continuum-kernel",
  "continuum-machine",
  "continuum-process",
+ "continuum-workspec",
  "dashmap",
  "fs2",
  "futures",
@@ -3568,6 +3569,7 @@ dependencies = [
  "continuum-saved-state",
  "continuum-tool-protocol",
  "continuum-types",
+ "continuum-workspec",
  "dashmap",
  "dirs 5.0.1",
  "ed25519-dalek",
@@ -3582,6 +3584,7 @@ dependencies = [
  "notify",
  "once_cell",
  "parking_lot",
+ "rand 0.8.6",
  "rayon",
  "rusqlite",
  "schemars",
@@ -4222,6 +4225,18 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "continuum-workspec"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "ed25519-dalek",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.18",
 ]
 
 [[package]]

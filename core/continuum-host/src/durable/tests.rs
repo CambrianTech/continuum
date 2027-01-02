@@ -155,6 +155,25 @@ fn a_read_copy_is_every_byte_once_and_never_replaces() {
 // what this catches (regression for card 18b9fe3f, CI job 161128322521): a dropped lock that stays held while a copy
 // of its open file description lives, as a child forked on another thread has until it execs. The store that just
 // closed was then refused its own directory as a second writer.
+// what this catches (Codex on #6806): a never-creating lock that opens by another route than the creating
+// one. It is the same open: an absent name is None and is not made, a name that is not a regular file is
+// refused and never handed to a reader, and a standing file is held against a second holder.
+#[test]
+fn a_standing_lock_never_makes_its_file_and_refuses_what_is_not_one() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let absent = dir.path().join("absent");
+    assert!(lock_standing(&absent).expect("an absent name is an answer").is_none());
+    assert!(!absent.exists(), "looking for a lock did not make it");
+    let folder = dir.path().join("folder");
+    std::fs::create_dir(&folder).expect("a directory");
+    assert!(lock_standing(&folder).is_err(), "a directory is not a file to lock");
+    let standing = dir.path().join("standing");
+    std::fs::write(&standing, b"x").expect("a file");
+    let held = lock_standing(&standing).expect("locked").expect("it stands");
+    assert_eq!(lock_path(&standing, false).err().map(|refused| refused.kind()), Some(std::io::ErrorKind::WouldBlock));
+    drop(held);
+}
+
 #[test]
 fn a_dropped_lock_is_free_at_once_though_a_copy_of_its_description_lives() -> std::io::Result<()> {
     let dir = tempfile::tempdir()?;

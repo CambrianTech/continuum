@@ -1,0 +1,13 @@
+{
+  "forge-alloy": "1",
+  "is": "trust",
+  "accepts": [
+    {
+      "identity": "person",
+      "key": "_FHNjmIYoaONpH7QAjDwWAgW7RO6MwOsXeuRFUiQgCU"
+    }
+  ],
+  "vouchers": [
+    "person"
+  ]
+}

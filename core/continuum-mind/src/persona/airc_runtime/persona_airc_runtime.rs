@@ -258,7 +258,7 @@ impl PersonaAircRuntime {
                 // The evidence read is bounded blocking IO: it rides the crate's one shared
                 // blocking worker rather than adding its own spawn site — no new worker, and the
                 // outside-sage count stays where base left it (card a83f3ad1, send-back on 7371c3ca).
-                let stamped_at = crate::blocking_io::on_blocking_worker(
+                let stamped_at = continuum_host::blocking::on_blocking_worker(
                     "held-claim commit evidence",
                     move || {
                         let times = crate::persona::bootstrap_grace::held_claim_commit_times(&claims);

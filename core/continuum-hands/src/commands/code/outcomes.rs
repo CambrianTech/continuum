@@ -16,6 +16,7 @@ use super::github::pr_create::{CodeGithubPrCreate, GithubPrCreateResult};
 use super::github::pr_diff::{CodeGithubPrDiff, GithubPrDiffResult};
 use super::github::pr_merge::{CodeGithubPrMerge, GithubPrMergeResult};
 use super::github::pr_view::{CodeGithubPrView, GithubPrViewResult};
+use super::record::{CodeRecordAppend, RecordAppendResult};
 use crate::code::types::GitStatusInfo;
 use crate::sdk_codegen::{ProjectsOutcome, ToolVerdict};
 
@@ -34,6 +35,7 @@ continuum_kernel::projects_success_on_return! {
     CodeGithubPrChecks => GithubPrChecksResult,
     CodeGithubPrDiff => GithubPrDiffResult,
     CodeGithubPrMerge => GithubPrMergeResult,
+    CodeRecordAppend => RecordAppendResult,
 }
 
 impl ProjectsOutcome for CodeGitStatus {

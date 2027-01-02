@@ -11,10 +11,12 @@
 //! - [`cargo`] — `code/cargo/<verb>`: the persona's Rust hands — `cargo check`/`test`
 //!   over the caller's workspace, returning structured diagnostics (hand + grader).
 //! - [`git`] — `code/git/<verb>`: version control over the caller's own workspace.
+//! - [`record`] — `code/record/append`: a signed entry on a run record in her workspace.
 //! - `fs/` — `code/fs/<verb>`: file operations (slice 2; today in `modules::code_commands`).
 
 pub mod cargo;
 pub mod git;
 pub mod github;
 mod outcomes;
+pub mod record;
 pub mod run;

@@ -43,6 +43,7 @@ members = [
     "core/continuum-frame-graph",
     "core/continuum-host",
     "core/continuum-fetch",
+    "core/continuum-workspec",
     "core/continuum-orm-derive",
     "core/continuum-persona-engine",
     "core/continuum-positron",
@@ -138,6 +139,7 @@ frame-graph = { package = "continuum-frame-graph", path = "core/continuum-frame-
 continuum-frame-block = { path = "core/continuum-frame-block" }
 continuum-host = { path = "core/continuum-host" }
 continuum-fetch = { path = "core/continuum-fetch" }
+continuum-workspec = { path = "core/continuum-workspec" }
 continuum-orm-derive = { path = "core/continuum-orm-derive" }
 continuum-persona-engine = { path = "core/continuum-persona-engine" }
 continuum-positron = { path = "core/continuum-positron" }
