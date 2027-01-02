@@ -105,6 +105,54 @@ was inconsistent, and nobody owned repairing it.
     that staged it.
     *Shipped:* `persona/workspace_transfer.rs` (card 73eefbbb).
 
+11. **A run's record admits exactly who holds its seats — one pass, run by its keeper.**
+    A run that keeps a signed record (`continuum-workspec`; `code/record/append`) seats a
+    worker by two facts that must agree: she holds the seat's work card on the board, and
+    the record carries the keeper's vouch for her key, given for that card and that claim
+    (`vouched.body.work = { card, claim }`). The writer already refuses an entry whose vouch
+    was given for other held work (#6812); this rule is who writes and withdraws those
+    vouches for a run continuum keeps. *Design, 2027-01-02; not built (card d1ae5a0e).*
+
+    - **One idempotent pass per kept run, never a handler per card event.** Desired: for
+      each seat card of the run, the live holder and her claim id, read from the board.
+      Actual: the standing vouches that name work, folded from the record
+      (`Admission`). The pass writes the difference, as the keeper, under the record's
+      lock: first `withdrew` for every standing vouch whose claim is no longer the live one
+      on its card, then `vouched` for every live holding that has none. A card claimed,
+      released, lapsed or taken over, a key arriving, and the keeper's own start are
+      triggers for the same pass, so a duplicate event, a delayed release and a restart
+      are one case and converge. An event that arrives while a pass runs asks for one
+      more pass; it is never applied on its own.
+    - **Withdraw before grant, and commit against the board read.** The board's revision
+      is read with the holdings and read again before the pass's entries are written; if
+      it moved, nothing is written and the pass runs again. A restart between the
+      withdrawals and the grants leaves a record that admits fewer writers than it should,
+      never more, and the next pass completes it.
+    - **A board that cannot be read is unknown, never vacant.** The pass writes nothing:
+      it neither withdraws a seated worker nor vouches from a stale snapshot.
+    - **The key is bound to the authenticated holder.** A vouch names the public key of
+      the identity the board says holds the card. The key reaches the keeper as a typed
+      value from that identity's own node (her `RecordSigner`'s public half, what
+      `code/record/key` returns), with proof she holds its private half: a signature over
+      the run, card and claim it is offered for. A key in a chat line or a card's text is
+      not a key. A holder with no proven key gets no vouch and stays a holder; the pass
+      reports her as unseated with that reason.
+    - **The keeper holds no seat.** A key that keeps a run is never vouched into it: a
+      seat card held by the keeper's own identity is reported, and no vouch is written.
+    - **Which cards are a run's seats is the keeper's typed record** (an ORM entity: run,
+      record location, card, seat), written when the keeper opens the run. Nothing is read
+      from a card's title or body.
+    - **An outside keeper runs this rule on its own side.** For a run another system
+      keeps, continuum writes no vouch: the resident's key and her claim are offered to
+      that keeper, and her entries wait on its vouch.
+
+    Validators before the live receipt (seconds, no residents): the same holder claiming
+    again (old vouch withdrawn, new one granted, one pass); a stale board snapshot (nothing
+    written); a holder with no key (no vouch, reported); a stop between withdraw and grant
+    (next pass completes, no entry admitted in between); the same event delivered twice
+    (one pass's worth of entries). Live: a resident claims a seat card, appends through
+    help, releases, and her next append is refused (card b3e1d897).
+
 ## Concurrency the reconciler enforces
 
 - **WIP = lanes, board-true.** The roster holds no more claimed/in-progress cards than the
