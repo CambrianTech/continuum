@@ -32,6 +32,8 @@ impl Head {
 /// A record whose every id, link and signature holds.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Verified {
+    /// The run every entry names: one record is one run.
+    pub run: String,
     pub head: Head,
     /// The order and recipe its `opened` entry names: compare them with the documents in hand ([`document`]).
     pub opened: Opened,
@@ -74,6 +76,8 @@ pub enum Why {
     Signature,
     #[error("the first entry is not `opened` naming an order and a recipe")]
     NotOpened,
+    #[error("it belongs to another run than the record's first entry")]
+    OtherRun,
 }
 
 /// The identity of a JSON document (a recipe, an order, a trust file): the hash of its canonical form.
@@ -84,20 +88,23 @@ pub fn document(json: &[u8]) -> Result<Id, Why> {
 
 /// Checks the whole record from the file alone.
 pub fn verify(record: &str) -> Result<Verified, Broken> {
-    let mut at: Option<(Head, Opened)> = None;
+    let mut at: Option<(Head, Opened, String)> = None;
     let mut signers = Vec::new();
     for (line, text) in record.split_terminator('\n').enumerate() {
-        let before = at.as_ref().map(|(head, _)| head);
+        let before = at.as_ref().map(|(head, ..)| head);
         let entry = entry(text, before).map_err(|why| Broken { line: line + 1, why })?;
         signers.push(entry.key);
-        let opened = match (at, entry.opened) {
-            (Some((_, opened)), _) | (None, Some(opened)) => opened,
+        let (opened, run) = match (at, entry.opened) {
+            // the chain orders entries; only this ties each of them to the run the first one opened
+            (Some((_, _, run)), _) if run != entry.run => return Err(Broken { line: line + 1, why: Why::OtherRun }),
+            (Some((_, opened, run)), _) => (opened, run),
+            (None, Some(opened)) => (opened, entry.run),
             (None, None) => return Err(Broken { line: line + 1, why: Why::NotOpened }),
         };
-        at = Some((entry.head, opened));
+        at = Some((entry.head, opened, run));
     }
-    let (head, opened) = at.ok_or(Broken { line: 0, why: Why::Empty })?;
-    Ok(Verified { head, opened, signers })
+    let (head, opened, run) = at.ok_or(Broken { line: 0, why: Why::Empty })?;
+    Ok(Verified { run, head, opened, signers })
 }
 
 /// A line as it is written: its proof, and everything else exactly as it was signed.
@@ -112,6 +119,7 @@ struct Line {
 /// What the chain reads of an entry. `prev` must be written, as null or an id: an entry without one is not chained.
 #[derive(Deserialize)]
 struct Chained {
+    run: String,
     seq: u64,
     #[serde(default, deserialize_with = "written")]
     prev: Option<Option<Id>>,
@@ -140,6 +148,7 @@ struct Opening {
 #[derive(Debug)]
 pub(crate) struct Held {
     pub(crate) head: Head,
+    pub(crate) run: String,
     key: [u8; PUBLIC_KEY_LEN],
     /// What it opened, when it is the first entry.
     opened: Option<Opened>,
@@ -154,7 +163,7 @@ pub(crate) fn entry(line: &str, before: Option<&Head>) -> Result<Held, Why> {
     if computed != recorded {
         return Err(Why::Id { recorded, computed });
     }
-    let Chained { seq, prev: Some(prev), kind } = Chained::deserialize(&signed).map_err(|_| Why::NotChained)? else { return Err(Why::NotChained) };
+    let Chained { run, seq, prev: Some(prev), kind } = Chained::deserialize(&signed).map_err(|_| Why::NotChained)? else { return Err(Why::NotChained) };
     let expected = Head::following(before);
     if seq != expected {
         return Err(Why::Seq { expected, found: seq });
@@ -170,7 +179,7 @@ pub(crate) fn entry(line: &str, before: Option<&Head>) -> Result<Held, Why> {
         (None, Kind::Another) => return Err(Why::NotOpened),
         (Some(_), _) => None,
     };
-    Ok(Held { head: Head { seq, id: computed }, key: sig.key.0, opened })
+    Ok(Held { head: Head { seq, id: computed }, run, key: sig.key.0, opened })
 }
 
 /// What an identity wants to add to a run: everything of an entry but its place in the chain and its proof.

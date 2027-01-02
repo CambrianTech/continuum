@@ -131,7 +131,7 @@ fn a_broken_record_says_where_and_why() {
 
 // what this catches: an entry this crate writes that its own verifier (or the spec's chain rule) refuses, a signer
 // other than the one asked, an entry appended to the spec's run that does not continue it, and a fraction signed
-// instead of refused.
+// instead of refused; and an entry of another run accepted into this record because it chains and is signed.
 #[test]
 fn a_signed_next_entry_continues_a_run_and_a_fraction_is_refused() {
     let vectors = vectors();
@@ -158,6 +158,13 @@ fn a_signed_next_entry_continues_a_run_and_a_fraction_is_refused() {
     let (line, after) = next(Some(&theirs.head), noted, &person).expect("a next entry");
     let longer = format!("{RUN}{line}\n");
     assert_eq!(verify(&longer).expect("the continued run").head, after);
+
+    // an entry of another run, chained and signed correctly onto this one: the chain alone would take it
+    let stray = Draft { run: "another-run.1", at: "2027-01-01T00:00:02Z", by: "person", kind: "stopped", body: body(serde_json::json!({ "reason": "done", "resumable": false })) };
+    let (line, _) = next(Some(&theirs.head), stray, &person).expect("it signs");
+    let lines = RUN.lines().count();
+    assert!(matches!(verify(&format!("{RUN}{line}\n")), Err(broken) if broken.line == lines + 1 && broken.why == Why::OtherRun));
+    assert_eq!(theirs.run, "question-2026-12-15-late-orders.1");
     assert_eq!(after.seq, 13);
 
     let fraction = Draft { run: "a-run.1", at: "2027-01-01T00:00:03Z", by: "person", kind: "noted", body: body(serde_json::json!({ "score": 0.5 })) };
