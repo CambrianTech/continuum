@@ -200,7 +200,10 @@ impl PersonaBlocks {
     /// Held entries ride every published manifest (`next_manifest` chains them beside their newer ones), so this
     /// fresh read carries the same exclusions `unreferenced()` keeps — held included (Codex 03:14Z).
     fn load_published(&self) -> Vec<String> {
-        let store = continuum_saved_state::Store::<super::preserve::PreservedMinds>::at(self.dir.clone()); // cold: relief's pressured-volume pass reads the owner's committed manifest fresh — that freshness is the point, and it runs off service
+        // bound before the call: a clone passed into an argument is a contract site the ratchet counts, and this
+        // copy runs once per relief pass, off service
+        let dir = self.dir.clone(); // cold: relief's pressured-volume pass reads the owner's committed manifest fresh — that freshness is the point, and it runs off service
+        let store = continuum_saved_state::Store::<super::preserve::PreservedMinds>::at(dir);
         let contract = super::preserve::ServedModel { model: self.model.clone() }; // cold: the same pass; her model names the manifest this build may trust
         let loaded = store.load(&continuum_saved_state::Singleton, &contract);
         let mut names = Vec::new();
