@@ -95,49 +95,61 @@ fn wide(text: &std::ffi::OsStr) -> Vec<u16> {
 /// Whether the object behind `handle` grants access to this user and nobody else. A directory must also be
 /// `protected`, so nothing above it can add an entry; a file made inside one carries the inherited entry alone.
 fn ours_alone(handle: HANDLE, user: &User, protected: bool) -> Result<(), PrivateRefusal> {
-    let (mut owner, mut dacl, mut descriptor): (PSID, *mut ACL, PSECURITY_DESCRIPTOR) = (null_mut(), null_mut(), null_mut());
+    let mut read = Security { owner: null_mut(), dacl: null_mut(), descriptor: null_mut() };
     // SAFETY: `handle` is an open file or directory handle with READ_CONTROL; the out-pointers are live.
-    let status = unsafe { GetSecurityInfo(handle, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &mut owner, null_mut(), &mut dacl, null_mut(), &mut descriptor) };
+    let status = unsafe { GetSecurityInfo(handle, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &mut read.owner, null_mut(), &mut read.dacl, null_mut(), &mut read.descriptor) };
     if status != 0 {
         return Err(io::Error::from_raw_os_error(status as i32).into());
     }
     // SAFETY: `owner` and `dacl` point into `descriptor`, which stays allocated until the LocalFree below.
-    let judged = unsafe { judged(owner, dacl, descriptor, user, protected) };
+    let judged = unsafe { read.judged(user, protected) };
     // SAFETY: `descriptor` was allocated by GetSecurityInfo and is freed once.
-    unsafe { LocalFree(descriptor) };
+    unsafe { LocalFree(read.descriptor) };
     Ok(judged?)
 }
 
-/// # Safety
-/// `owner` and `dacl` are each null or point to a valid SID and ACL inside the live `descriptor`.
-unsafe fn judged(owner: PSID, dacl: *mut ACL, descriptor: PSECURITY_DESCRIPTOR, user: &User, protected: bool) -> Result<(), Why> {
-    // an owner may rewrite the DACL whatever it says (implicit WRITE_DAC), so a foreign owner is not ours however
-    // tight the entries are (Codex on #6803). Ours is this user, or the owner this process's token gives what it
-    // creates: the Administrators group when elevated.
-    if owner.is_null() || (EqualSid(owner, user.sid()) == 0 && EqualSid(owner, user.default_owner()) == 0) {
-        return Err(Why::NotOurs);
+/// What an object's security descriptor says, as `GetSecurityInfo` hands it out: the owner and the DACL are
+/// pointers into `descriptor`.
+#[derive(Clone, Copy)]
+struct Security {
+    owner: PSID,
+    dacl: *mut ACL,
+    descriptor: PSECURITY_DESCRIPTOR,
+}
+
+impl Security {
+    /// # Safety
+    /// `owner` and `dacl` are each null or point to a valid SID and ACL inside the live `descriptor`.
+    unsafe fn judged(&self, user: &User, protected: bool) -> Result<(), Why> {
+        let Security { owner, dacl, descriptor } = *self;
+        // an owner may rewrite the DACL whatever it says (implicit WRITE_DAC), so a foreign owner is not ours however
+        // tight the entries are (Codex on #6803). Ours is this user, or the owner this process's token gives what it
+        // creates: the Administrators group when elevated.
+        if owner.is_null() || (EqualSid(owner, user.sid()) == 0 && EqualSid(owner, user.default_owner()) == 0) {
+            return Err(Why::NotOurs);
+        }
+        // no DACL at all grants everyone everything
+        if dacl.is_null() || (*dacl).AceCount != 1 {
+            return Err(Why::OpenToOthers);
+        }
+        let (mut control, mut revision) = (0u16, 0u32);
+        if GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) == 0 || (protected && control & SE_DACL_PROTECTED == 0) {
+            return Err(Why::OpenToOthers);
+        }
+        let mut entry = null_mut();
+        if GetAce(dacl, 0, &mut entry) == 0 {
+            return Err(Why::OpenToOthers);
+        }
+        let entry = entry.cast::<ACCESS_ALLOWED_ACE>();
+        if (*entry).Header.AceType != ALLOWED {
+            return Err(Why::OpenToOthers);
+        }
+        // an allow entry's SID begins at its `SidStart` field
+        if EqualSid(addr_of_mut!((*entry).SidStart).cast(), user.sid()) == 0 {
+            return Err(Why::NotOurs);
+        }
+        Ok(())
     }
-    // no DACL at all grants everyone everything
-    if dacl.is_null() || (*dacl).AceCount != 1 {
-        return Err(Why::OpenToOthers);
-    }
-    let (mut control, mut revision) = (0u16, 0u32);
-    if GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) == 0 || (protected && control & SE_DACL_PROTECTED == 0) {
-        return Err(Why::OpenToOthers);
-    }
-    let mut entry = null_mut();
-    if GetAce(dacl, 0, &mut entry) == 0 {
-        return Err(Why::OpenToOthers);
-    }
-    let entry = entry.cast::<ACCESS_ALLOWED_ACE>();
-    if (*entry).Header.AceType != ALLOWED {
-        return Err(Why::OpenToOthers);
-    }
-    // an allow entry's SID begins at its `SidStart` field
-    if EqualSid(addr_of_mut!((*entry).SidStart).cast(), user.sid()) == 0 {
-        return Err(Why::NotOurs);
-    }
-    Ok(())
 }
 
 pub(super) fn private_dir(path: &Path) -> Result<Dir, PrivateRefusal> {
