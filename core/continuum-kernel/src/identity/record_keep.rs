@@ -19,7 +19,7 @@ use continuum_workspec::record::Head;
 use continuum_workspec::{Signs, Unpadded};
 use serde_json::{Map, Value};
 
-use super::record_append::{AppendRefusal, Entry, Held, Intent, Standing};
+use super::record_append::{now, AppendRefusal, Entry, Held, Intent, Standing};
 use super::record_signer::RecordSigner;
 
 /// Who holds a run's seats now, as the board says: asked once a pass, while the record is locked.
@@ -45,6 +45,13 @@ impl RecordSigner {
     /// the entries already written: they are withdrawals first, so the record then admits fewer writers than
     /// it should, and the next pass completes it.
     pub fn keep(&self, record: &Path, run: &str, seats: &dyn Seats) -> Result<Kept, AppendRefusal> {
+        self.keep_as_of(record, run, seats, &now())
+    }
+
+    /// [`Self::keep`] judged at `now` (UTC as the spec writes a time), or at the record's last entry if that
+    /// is later: the time rule an entry is written by, so a vouch that lapsed since the last entry does not
+    /// stand for the pass while refusing her write (Codex on #6820).
+    pub(super) fn keep_as_of(&self, record: &Path, run: &str, seats: &dyn Seats, now: &str) -> Result<Kept, AppendRefusal> {
         let Some(lock) = durable::lock_standing(record)? else { return Err(AppendRefusal::NoRecord) };
         let held = Held { lock, record, intent: Intent::Continue };
         let mut text = String::new();
@@ -53,7 +60,9 @@ impl RecordSigner {
             return Err(AppendRefusal::NotKeeper);
         }
         let seats = seats.held().map_err(AppendRefusal::SeatsUnread)?;
-        let pass = verified.admission.pass(&seats, verified.admission.at());
+        // read after the board: the pass is judged no earlier than what it was told
+        let at = continuum_workspec::Time::read(now).unwrap_or(verified.admission.at()); // a clock this crate cannot spell is the record's own last time
+        let pass = verified.admission.pass(&seats, at)?;
         let mut head = verified.head;
         for vouch in &pass.withdraw {
             let body = Map::from_iter([("entry".to_owned(), Value::from(vouch.to_string())), ("reason".to_owned(), Value::from("the seat's card is no longer held by this claim and key"))]); // cold: one entry being written

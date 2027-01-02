@@ -61,6 +61,11 @@ pub struct Appended {
     pub key: [u8; PUBLIC_KEY_LEN],
 }
 
+/// This node's clock as the spec writes a time: UTC to the second.
+pub(super) fn now() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
 /// The bytes of `held` before the line `broken` names, where the record held that far.
 fn holding(held: &str, broken: &Broken) -> u64 {
     match broken.held {
@@ -93,6 +98,8 @@ pub enum AppendRefusal {
     /// back and nothing is given.
     #[error("who holds the run's seats could not be read: {0}")]
     SeatsUnread(#[source] Box<dyn std::error::Error + Send + Sync>),
+    #[error("{0}: each seat is named once, with its own card")]
+    SeatsListedTwice(#[from] continuum_workspec::keeper::ListedTwice),
     #[error("this entry is written for work she does not hold: {0}")]
     NotHolding(#[source] NotHolding),
     /// The record admits her key, under a vouch its keeper gave for other held work: another card, or an
@@ -170,7 +177,7 @@ impl RecordSigner {
         let mut text = String::new();
         let before = Self::standing(held, entry.run, &mut text)?;
         let (mut file, record, held) = (held.lock.file(), held.record, text.as_str());
-        let (now, by) = (chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true), self.persona().as_uuid().to_string()); // cold: one entry being written
+        let (now, by) = (now(), self.persona().as_uuid().to_string()); // cold: one entry being written
         // a record's time does not go backwards, and another node's clock may be ahead of this one: what this
         // node knows then is that its entry is not before the last, and it says so
         let at = match before.as_ref().map(|verified| verified.admission.at().to_string()) { // cold: one entry being written
@@ -463,6 +470,15 @@ mod tests {
             }
         }
 
+        /// A board that lists its one seat twice.
+        struct Twice(SeatHeld);
+
+        impl Seats for Twice {
+            fn held(&self) -> Result<Vec<Seat<'_>>, Box<dyn std::error::Error + Send + Sync>> {
+                Ok(vec![Seat { seat: "analyst", card: CARD, held: self.0 }, Seat { seat: "analyst", card: CARD, held: self.0 }])
+            }
+        }
+
         // what this catches (card d1ae5a0e; Codex on #6813): a keeper's pass that admits a worker who no longer
         // holds her seat, or leaves out one who does. A holder with a proven key is vouched and writes; she
         // claims again and the old vouch is taken back and the new claim vouched in one pass; a board that
@@ -518,6 +534,14 @@ mod tests {
             assert_eq!((again.withdrew, again.vouched), (1, 1));
             noted(2).expect("seated under her new claim");
             assert!(matches!(noted(1), Err(AppendRefusal::HeldElsewhere)), "the old claim carries nothing");
+
+            // a seat listed twice is refused before a byte is written (Codex on #6820)
+            let twice = Twice(by(2, true));
+            let before = bytes();
+            assert!(matches!(keeper.keep(&record, "r.1", &twice), Err(AppendRefusal::SeatsListedTwice(_))));
+            assert_eq!(bytes(), before);
+            // a pass timed after her vouch would have lapsed judges by that time, not by the record's last entry
+            assert!(matches!(keeper.keep_as_of(&record, "r.1", &board, "2999-01-01T00:00:00Z"), Ok(Kept { withdrew: 0, vouched: 0, .. })), "no end on a pass's vouch: still settled");
 
             // released: taken back, nothing given, and she no longer writes
             board.says(Some(SeatHeld::Vacant));

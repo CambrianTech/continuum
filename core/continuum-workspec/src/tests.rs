@@ -338,7 +338,7 @@ fn the_keepers_pass_is_the_difference_between_the_record_and_the_board() {
     let vouch = |of: &SigningKey, seat: &str, work: Holding| serde_json::json!({ "identity": seat, "key": spelled(of), "seat": seat, "work": work });
     let pass = |record: &str, seats: &[Seat<'_>]| {
         let admission = verify(record).expect("the record holds").admission;
-        admission.pass(seats, admission.at())
+        admission.pass(seats, admission.at()).expect("each seat and card listed once")
     };
     let seat = |held: Held| Seat { seat: "analyst", card, held };
     let who = uuid::Uuid::from_u128(40);
@@ -380,4 +380,26 @@ fn the_keepers_pass_is_the_difference_between_the_record_and_the_board() {
     write(&mut record, "vouched", vouch(&analyst, "analyst", Holding { card, claim: claim(2) }));
     let twin = write(&mut record, "vouched", vouch(&analyst, "analyst", Holding { card, claim: claim(2) }));
     assert_eq!(pass(&record, &[seat(by(claim(2), Some(&analyst)))]).withdraw, [twin.id]);
+
+    // a seat or a card listed twice is no pass at all (Codex on #6820: two identical rows granted twice, then
+    // withdrew and granted again on every pass)
+    let admission = verify(&record).expect("the record holds").admission;
+    let twice = [seat(by(claim(2), Some(&analyst))), seat(by(claim(2), Some(&analyst)))];
+    assert_eq!(admission.pass(&twice, admission.at()), Err(crate::keeper::ListedTwice));
+    let one_card = [seat(Held::Vacant), Seat { seat: "builder", card, held: Held::Vacant }];
+    assert_eq!(admission.pass(&one_card, admission.at()), Err(crate::keeper::ListedTwice));
+    // a vouch with an end, and a pass timed after it with no entry written since: it no longer stands, she is
+    // vouched again once, and the pass after that is settled
+    let timed = serde_json::json!({ "identity": "builder", "key": spelled(&reviewer), "seat": "builder", "work": Holding { card: other_card, claim: claim(9) }, "until": "2027-01-02T00:01:00Z" });
+    write(&mut record, "vouched", timed);
+    let builder = [seat(by(claim(2), Some(&analyst))), Seat { seat: "builder", card: other_card, held: by(claim(9), Some(&reviewer)) }];
+    let admission = verify(&record).expect("the record holds").admission;
+    assert!(admission.pass(&builder, admission.at()).expect("listed once").withdraw.len() == 1, "only the twin: the timed vouch stands at the record's last entry");
+    let later = crate::Time::read("2027-01-02T00:02:00Z").expect("a time");
+    let lapsed = admission.pass(&builder, later).expect("listed once");
+    assert_eq!(lapsed.grant, [Grant { identity: who, seat: "builder".to_owned(), key: Signs::key(&reviewer), work: Holding { card: other_card, claim: claim(9) } }]);
+    write(&mut record, "withdrew", serde_json::json!({ "entry": twin.id.to_string(), "reason": "twin" }));
+    write(&mut record, "vouched", vouch(&reviewer, "builder", Holding { card: other_card, claim: claim(9) }));
+    let admission = verify(&record).expect("the record holds").admission;
+    assert!(admission.pass(&builder, later).expect("listed once").settled(), "renewed once, then nothing");
 }

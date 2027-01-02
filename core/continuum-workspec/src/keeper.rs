@@ -83,10 +83,22 @@ impl Pass {
     }
 }
 
+/// A seat name or a work card is in the run's seats more than once: one seat is one card, and which holder it
+/// admits would depend on the order they were listed in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a seat or its work card is listed more than once among the run's seats")]
+pub struct ListedTwice;
+
 impl Admission {
     /// The difference between the keeper's standing work vouches at `at` and `seats` as the board says they
-    /// stand. A vouch for a card that is none of `seats` is taken back: the run has no such seat.
-    pub fn pass(&self, seats: &[Seat<'_>], at: Time) -> Pass {
+    /// stand. `at` is the time the pass's entries will carry, never before the record's last entry: a vouch
+    /// that lapsed since that entry no longer stands. A vouch for a card that is none of `seats` is taken
+    /// back: the run has no such seat.
+    pub fn pass(&self, seats: &[Seat<'_>], at: Time) -> Result<Pass, ListedTwice> {
+        if seats.iter().enumerate().any(|(nth, seat)| seats.iter().take(nth).any(|earlier| earlier.seat == seat.seat || earlier.card == seat.card)) {
+            return Err(ListedTwice);
+        }
+        let at = at.max(self.at());
         let mut pass = Pass::default();
         let mut seated = vec![false; seats.len()];
         for vouch in self.keepers_work(at) {
@@ -108,6 +120,6 @@ impl Admission {
                 Some(key) => pass.grant.push(Grant { identity: holder.who, seat: seat.seat.to_owned(), key, work: Holding { card: seat.card, claim: holder.claim } }), // cold: one pass, a few seats
             }
         }
-        pass
+        Ok(pass)
     }
 }
