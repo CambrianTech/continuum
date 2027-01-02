@@ -142,6 +142,15 @@ pub enum HandOverRefusal {
     Io(#[from] std::io::Error),
 }
 
+/// Why a point's rows did not come back into her slab.
+#[derive(Debug, thiserror::Error)]
+pub enum KeptBackRefusal {
+    #[error("her slab had no room for its rows: {0}")]
+    Room(KeptRefusal),
+    #[error(transparent)]
+    Fork(#[from] PersonaRefusal),
+}
+
 impl Blocks {
     /// What taking her KV file over at this restore cost, where the filesystem makes no clones and it was copied:
     /// for her restore's owner to report with her restore (bytes on the drive, time). `None` for a clone, for blocks
@@ -201,6 +210,25 @@ impl Blocks {
     /// rewinds as one taken before the stop.
     pub fn restore_checkpoint(&mut self, into: &mut PersonaCheckpoint, path: &std::path::Path, generation: u64) -> Result<(), PersonaRefusal> {
         into.read_file(&mut self.native, path, generation)
+    }
+
+    /// [`Self::restore_checkpoint`] for a point whose file holds its rows, landed in an extent of her slab instead of
+    /// buffers of the handle's own (the M5, 2027-01-01: 158 such points, 10.5 GB of anonymous memory, written whole
+    /// again at every stop because no live take ever replaced them). The rows go from the file straight into the
+    /// reserved room; the extent is committed only when the fork read every row, and a refused read returns the room
+    /// to her slab. A file with none to land (a header alone, a point with no recurrent state) comes back as the plain
+    /// read leaves it. Called after [`Self::restore_kept`], so a room is never opened under a slab the stop published.
+    pub fn restore_checkpoint_kept(&mut self, into: &mut PersonaCheckpoint, path: &std::path::Path, generation: u64) -> Result<KeptTake, KeptBackRefusal> {
+        let mut room = match self.kept.reserve() {
+            Ok(room) => room,
+            // a context with no recurrent rows keeps none apart: her handle holds the whole point
+            Err(KeptRefusal::NoRows) => return Ok(into.read_file(&mut self.native, path, generation).map(|()| KeptTake::Ordinary)?),
+            Err(refusal) => return Err(KeptBackRefusal::Room(refusal)),
+        };
+        Ok(match into.read_file_into(&mut self.native, path, generation, room.bytes_mut())? {
+            llama::Kept::Rows => KeptTake::Rows(room.commit()),
+            llama::Kept::Stateless => KeptTake::Stateless,
+        })
     }
 }
 
