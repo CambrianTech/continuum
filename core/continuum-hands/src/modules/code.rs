@@ -231,7 +231,6 @@ impl ServiceModule for CodeModule {
         ));
         objs.push(Arc::new(crate::commands::code::run::CodeRun { state: self.state.clone() }));
         objs.push(Arc::new(crate::commands::code::record::CodeRecordAppend { state: self.state.clone() }));
-        objs.push(Arc::new(crate::commands::code::record::key::CodeRecordKey));
         objs
     }
 
@@ -384,5 +383,16 @@ mod tests {
             assert!(err.contains("migrated"), "got {err}");
             assert!(err.contains(command), "got {err}");
         }
+    }
+
+    // what this catches: a command declared as a unit struct registers itself (`stateless_command_objects`), so a
+    // module that also lists it names one command twice and the core refuses to boot (the M5, 2027-01-02 13:14Z,
+    // canary 39a8e1b0be: `code/record/key`, rolled back). regression for #6814.
+    #[tokio::test]
+    async fn no_command_the_module_lists_already_registers_itself() {
+        let listed = module().commands();
+        let own = crate::sdk_codegen::stateless_command_objects();
+        let twice: Vec<&str> = listed.iter().map(|c| c.name()).filter(|name| own.iter().any(|c| c.name() == *name)).collect(); // cold: a test
+        assert!(twice.is_empty(), "listed by the module and self-registered: {twice:?}");
     }
 }
