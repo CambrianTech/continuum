@@ -210,6 +210,33 @@ impl Generation {
         Self(high ^ low)
     }
 
+    /// A generation no stop is writing and no file in `dir` carries, held in flight until the returned hold drops.
+    /// A fresh number that met either is drawn again: two stops writing one generation, or a stop writing over a
+    /// committed one, would each make a manifest name files of the other.
+    pub(super) fn reserve(dir: &Path) -> std::io::Result<Writing> {
+        Self::reserve_drawn(dir, Self::fresh)
+    }
+
+    fn reserve_drawn(dir: &Path, mut draw: impl FnMut() -> Self) -> std::io::Result<Writing> {
+        let custody = Custody::of(dir);
+        let mut carried = HashSet::new();
+        for entry in std::fs::read_dir(dir)? {
+            let name = entry?.file_name();
+            if let Some(generation) = name.to_str().and_then(|name| name.split('.').nth(1)).and_then(|hex| u64::from_str_radix(hex, 16).ok()) {
+                carried.insert(generation);
+            }
+        }
+        let mut writing = custody.gate();
+        let generation = loop {
+            let drawn = draw();
+            if !carried.contains(&drawn.0) && writing.insert(drawn.0) {
+                break drawn;
+            }
+        };
+        drop(writing);
+        Ok(Writing { custody, generation })
+    }
+
     pub(super) fn number(self) -> u64 {
         self.0
     }
@@ -421,8 +448,8 @@ impl Preserved {
     /// report the save as lost). Returns what cleanup could not do, named, never fatal: the next
     /// publish retries it.
     pub(super) fn publish(&mut self, served: &ServedModel, manifest: &[PreservedMind]) -> Published {
-        let gate = store_gate(&self.dir); // cold: once per stop — this commit and relief's cold-KV retirement share the one gate (card c80f527e)
-        let _held = gate.lock();
+        let custody = Custody::of(&self.dir); // cold: once per stop — this commit and relief's cold-KV retirement share the one gate (card c80f527e)
+        let _held = custody.gate();
         let manifest = Positional(manifest.to_vec()); // cold: once per stop, beside the manifest's durable write
         let saving = std::time::Instant::now();
         let saved = self.store.save(&Singleton, served, &manifest);
@@ -514,15 +541,55 @@ impl PublishCost {
     }
 }
 
-/// The one gate a store directory's commit and its cold-KV retirement share (card c80f527e, Codex on fc2f6dd8):
-/// `publish` holds it across save-and-sweep; the cold-KV world ([`super::cold_kv::PersonaBlocks`]) holds it across
-/// fresh-evidence-and-unlink. The two cannot interleave, so an adoption committed after relief ranked a file can
-/// never be the file relief removes. Process-wide per directory: the store's own writer lock already excludes other
-/// cores (Codex on #6543), and within this process these are short, non-nesting holds.
-pub(super) fn store_gate(dir: &Path) -> std::sync::Arc<parking_lot::Mutex<()>> {
-    static GATES: std::sync::LazyLock<parking_lot::RwLock<std::collections::HashMap<PathBuf, std::sync::Arc<parking_lot::Mutex<()>>>>> = std::sync::LazyLock::new(|| parking_lot::RwLock::new(std::collections::HashMap::new()));
-    let mut gates = GATES.write();
-    gates.entry(dir.to_path_buf()).or_default().clone() // cold: a directory's gate is resolved once per stop and once per relief removal, never in service
+/// One store directory's custody: the gate its commit and its cold-KV retirement share, and the generations a stop
+/// is writing under it. `publish` holds the gate across save-and-sweep; the cold-KV world
+/// ([`super::cold_kv::PersonaBlocks`]) holds it across fresh-evidence-and-unlink, so an adoption committed after
+/// relief ranked a file can never be the file relief removes (card c80f527e, Codex on fc2f6dd8). A generation is
+/// in flight from the moment a stop reserves it, before its first write, until that stop's [`Writing`] is dropped
+/// after its commit or its abort: a file of such a generation is named by no manifest yet and is her newest state.
+/// The M5, 2027-01-02 13:49:47Z, build 9954e02690: relief ran during a stop, found 30 files of the generation being
+/// written beside an older committed one, judged them superseded by comparing two random numbers, and removed
+/// them; the stop then published a manifest naming 30 files that were gone. Process-wide per directory: the store's
+/// own writer lock already excludes other cores (Codex on #6543), and these are short, non-nesting holds, never
+/// held across a mind's write.
+pub(super) struct Custody {
+    writing: parking_lot::Mutex<HashSet<u64>>,
+}
+
+impl Custody {
+    pub(super) fn of(dir: &Path) -> std::sync::Arc<Self> {
+        static STORES: std::sync::LazyLock<parking_lot::RwLock<std::collections::HashMap<PathBuf, std::sync::Arc<Custody>>>> = std::sync::LazyLock::new(|| parking_lot::RwLock::new(std::collections::HashMap::new()));
+        let mut stores = STORES.write();
+        stores.entry(dir.to_path_buf()).or_insert_with(|| std::sync::Arc::new(Custody { writing: parking_lot::Mutex::new(HashSet::new()) })).clone() // cold: a directory's custody is resolved once per stop and once per relief pass, never in service
+    }
+
+    /// The gate, held: what it guards is the set of generations in flight.
+    pub(super) fn gate(&self) -> parking_lot::MutexGuard<'_, HashSet<u64>> {
+        self.writing.lock()
+    }
+
+    /// Whether a stop is writing `generation` now. Takes the gate: never call it while holding it.
+    pub(super) fn is_writing(&self, generation: u64) -> bool {
+        self.writing.lock().contains(&generation)
+    }
+}
+
+/// A stop's hold on the generation it writes: taken before its first write, dropped after its commit or its abort.
+pub(super) struct Writing {
+    custody: std::sync::Arc<Custody>,
+    generation: Generation,
+}
+
+impl Writing {
+    pub(super) fn generation(&self) -> Generation {
+        self.generation
+    }
+}
+
+impl Drop for Writing {
+    fn drop(&mut self) {
+        self.custody.gate().remove(&self.generation.0);
+    }
 }
 
 #[cfg(test)]
@@ -532,6 +599,27 @@ mod tests {
 
     fn mind(n: u128, blocks: &str) -> PreservedMind {
         PreservedMind { persona: uuid::Uuid::from_u128(n), epoch: 1, basis: String::new(), genes: Vec::new(), generation: 1, record: blocks.to_owned(), kv: None, tokens: Tokens { name: format!("{n}.tok"), count: 1 }, checkpoints: Vec::new(), answered: None }
+    }
+
+    // what this catches: two stops writing one generation, or a stop writing over a generation files already carry.
+    // Either makes a manifest name files another wrote. A drawn number that a file in the store or a stop in flight
+    // already has is drawn again, and a stop's hold ends when it is dropped.
+    #[test]
+    fn a_reserved_generation_is_no_files_and_no_other_stops() {
+        let dir = std::env::temp_dir().join(format!("reserve-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("test: the store creates"); // expect: the test's own precondition
+        std::fs::write(dir.join(Generation(7).kv(uuid::Uuid::from_u128(1))), b"x").expect("test: a file of generation 7"); // expect: the test's own precondition
+        let mut draws = [7u64, 9].into_iter();
+        let first = Generation::reserve_drawn(&dir, || Generation(draws.next().unwrap_or(0))).expect("test: the store lists"); // expect: the test's own precondition // unwrap_or: the test's own two draws
+        assert_eq!(first.generation(), Generation(9), "the number a file carries was drawn again");
+        let mut draws = [9u64, 12].into_iter();
+        let second = Generation::reserve_drawn(&dir, || Generation(draws.next().unwrap_or(0))).expect("test: the store lists"); // expect: the test's own precondition // unwrap_or: the test's own two draws
+        assert_eq!(second.generation(), Generation(12), "the number another stop is writing was drawn again");
+        let custody = Custody::of(&dir);
+        assert!(custody.is_writing(9) && custody.is_writing(12));
+        drop(first);
+        assert!(!custody.is_writing(9) && custody.is_writing(12), "a stop's hold ends with it and no other's does");
+        let _ = std::fs::remove_dir_all(&dir); // the test's own temp dir
     }
 
     #[test]
