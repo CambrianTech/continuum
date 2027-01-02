@@ -434,6 +434,8 @@ impl Preserved {
     /// report the save as lost). Returns what cleanup could not do, named, never fatal: the next
     /// publish retries it.
     pub(super) fn publish(&mut self, served: &ServedModel, manifest: &[PreservedMind]) -> Result<Vec<(PathBuf, std::io::Error)>, StoreError> {
+        let gate = store_gate(&self.dir); // cold: once per stop — this commit and relief's cold-KV retirement share the one gate (card c80f527e)
+        let _held = gate.lock();
         let manifest = Positional(manifest.to_vec()); // cold: once per stop, beside the manifest's durable write
         self.store.save(&Singleton, served, &manifest)?;
         self.last = manifest.0;
@@ -449,6 +451,17 @@ impl Preserved {
         }
         Ok(kept)
     }
+}
+
+/// The one gate a store directory's commit and its cold-KV retirement share (card c80f527e, Codex on fc2f6dd8):
+/// `publish` holds it across save-and-sweep; the cold-KV world ([`super::cold_kv::PersonaBlocks`]) holds it across
+/// fresh-evidence-and-unlink. The two cannot interleave, so an adoption committed after relief ranked a file can
+/// never be the file relief removes. Process-wide per directory: the store's own writer lock already excludes other
+/// cores (Codex on #6543), and within this process these are short, non-nesting holds.
+pub(super) fn store_gate(dir: &Path) -> std::sync::Arc<parking_lot::Mutex<()>> {
+    static GATES: parking_lot::RwLock<std::collections::HashMap<PathBuf, std::sync::Arc<parking_lot::Mutex<()>>>> = parking_lot::RwLock::new(std::collections::HashMap::new());
+    let mut gates = GATES.write();
+    gates.entry(dir.to_path_buf()).or_default().clone() // cold: a directory's gate is resolved once per stop and once per relief removal, never in service
 }
 
 #[cfg(test)]
