@@ -381,6 +381,11 @@ impl LlamaCppBackend {
         reasoning: llama::ReasoningFormat,
         origins: &[u32],
     ) -> Result<llama::ChatRender, llama::ChatRefusal> {
+        self.chat_templates(fallback_template)?.render_shown(request, reasoning, origins)
+    }
+
+    /// This model's chat templates, loaded at first use and held for one render.
+    fn chat_templates(&self, fallback_template: impl FnOnce() -> Option<String>) -> Result<std::sync::MutexGuard<'_, llama::ChatTemplates>, llama::ChatRefusal> {
         let templates = self
             .chat
             .get_or_init(|| {
@@ -392,8 +397,14 @@ impl LlamaCppBackend {
             .map_err(Clone::clone)?;
         // A render reads the templates and never mutates them, so a lock poisoned by a panicking
         // render leaves them intact.
-        let templates = templates.lock().unwrap_or_else(std::sync::PoisonError::into_inner); // unwrap_or_else: a poisoned render lock guards immutable templates
-        templates.render_shown(request, reasoning, origins)
+        Ok(templates.lock().unwrap_or_else(std::sync::PoisonError::into_inner)) // unwrap_or_else: a poisoned render lock guards immutable templates
+    }
+
+    /// What this model's chat template writes to declare `tools` (a JSON array of OpenAI tools): the form a verb
+    /// outside her opening list is said in (`llama::ChatTemplates::declares`). `None` when the template gives no
+    /// one clean answer.
+    pub fn declares_tools(&self, tools: &str, fallback_template: impl FnOnce() -> Option<String>) -> Result<Option<String>, llama::ChatRefusal> {
+        self.chat_templates(fallback_template)?.declares(tools)
     }
 
     /// Her turn's sampler on this model: from `render` when her turn has one (its tool grammar,

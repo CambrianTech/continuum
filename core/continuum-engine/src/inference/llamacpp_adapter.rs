@@ -78,6 +78,7 @@ fn model_info_with_runtime(
 }
 
 mod chat_turn;
+mod declared;
 mod spliced;
 mod tail_calls;
 mod turn_stream;

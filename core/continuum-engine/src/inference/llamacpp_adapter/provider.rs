@@ -113,6 +113,12 @@ impl AIProviderAdapter for LlamaCppAdapter {
         matches!(self.generation, GenerationSupport::Enabled { .. })
     }
 
+    /// Asked of the loaded engine's own template, never loading one for the question.
+    fn declares_tools(&self, _model: &str, tools: &[continuum_types::ai::types::NativeToolSpec]) -> Option<std::sync::Arc<str>> {
+        let backend = self.backend.read().as_ref().map(std::sync::Arc::clone)?;
+        super::declared::by_template(&backend, tools)
+    }
+
     fn api_style(&self) -> ApiStyle {
         ApiStyle::Local
     }

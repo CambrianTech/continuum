@@ -471,6 +471,13 @@ pub trait AIProviderAdapter: super::DispatchTermsPolicy + Send + Sync {
         false
     }
 
+    /// The text the chat template serving `model` declares `tools` with: how a verb that rides the tail (callable,
+    /// outside the list her prompt opens with) is said in her view, in the form her model was taught its tools in.
+    /// `None`: the adapter has no template to ask, or the template gives no one clean answer.
+    fn declares_tools(&self, _model: &str, _tools: &[crate::ai::types::NativeToolSpec]) -> Option<std::sync::Arc<str>> {
+        None
+    }
+
     /// Whether a request through this adapter is admitted by the ENGINE'S exact count of its
     /// finalized prompt (the strict admission guard a request's `admission` asks for),
     /// decided for the destination the request is routed to now. Only then may a caller price
