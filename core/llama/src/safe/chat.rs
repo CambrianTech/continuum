@@ -10,6 +10,7 @@
 //! parses. A C++ exception is caught on the native side and comes back as a [`ChatRefusal`], never an unwind
 //! across Rust.
 
+mod declares;
 mod message;
 mod read_back;
 mod render;

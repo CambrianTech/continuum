@@ -127,6 +127,8 @@ pub(in super::super) struct Hands {
     riding: usize,
     /// The levels her held head shows its verbs at.
     levels: Option<Vec<usize>>,
+    /// Her tail's verbs as the served chat template declares tools; `None` with no tail or no such declaration.
+    declared: Option<std::sync::Arc<str>>,
 }
 
 impl Hands {
@@ -136,8 +138,19 @@ impl Hands {
         self.kept
     }
 
-    /// The verbs riding her tail, as her view's block ([`TAIL_MOVES`]); `None` when none ride it.
+    /// The verbs on her tail, as her view's block ([`TAIL_MOVES`]); `None` when there is nothing to say.
+    ///
+    /// With the served template's own declaration of them (`declared`), every verb on her tail is said: the ones
+    /// she loaded by asking for a manual and the ones her moves added. Said as a signature line or in a manual, a
+    /// tail verb was admitted by the sampler and never called: the M5, 2027-01-02, builds 12291e21eb to
+    /// 7d8ad95994, 78 resident turns holding one and no call of one; and one fixed request on that engine, the verb
+    /// on the tail, 0 of 3 with its manual and JSON signature, 4 of 4 with the template's declaration (card
+    /// 21601ad6). Without a declaration (an adapter with no template to ask, a template with no one clean answer)
+    /// the verbs her moves added are still said as signatures, as before.
     pub(in super::super) fn said(&self) -> Option<String> {
+        if let Some(declared) = self.declared.as_deref() {
+            return Some(format!("The tools declared below are not in the list at the top, which is the one your context began with. They are yours now, and you call them in exactly the same format:\n\n{declared}")); // cold: only while a verb rides her tail
+        }
         let riding = &self.surface.tail[self.surface.tail.len() - self.riding..];
         if riding.is_empty() {
             return None;
@@ -354,7 +367,8 @@ impl LlmDeliberationFaculty {
         if !tail_rides {
             riding = 0; // a server that takes no tail makes none of them callable: nothing to say
         }
-        Hands { activity, at, surface, kept, moves, adopt, riding, levels: held.map(|held| held.levels) }
+        let declared = (tail_rides && !surface.tail.is_empty()).then(|| binding.adapter.declares_tools(binding.requested_model(), &surface.tail)).flatten();
+        Hands { activity, at, surface, kept, moves, adopt, riding, levels: held.map(|held| held.levels), declared }
     }
 
     /// `hands` as the allocation's consumer, its verbs leveled at this act's price.
@@ -625,6 +639,30 @@ mod review_growth_tests {
     use continuum_context::allocation::{allocate, ActClaims, Span};
     use continuum_context::ladder::Leveled;
     use continuum_context::flex::FlexClaim;
+
+    // what this catches (card 21601ad6): a verb on her tail she is never told of in a form she calls. A verb she
+    // loaded by asking for its manual was not in this block at all, and the verbs her moves added were said as
+    // signature lines no mind called. With the served template's declaration the block is that declaration, for
+    // her whole tail; with none, only her moves' verbs are said, as signatures; with no tail nothing is said.
+    #[test]
+    fn her_tail_is_said_in_the_templates_declaration_when_it_has_one() {
+        let spec = |name: &str| crate::ai::types::NativeToolSpec {
+            name: name.into(),
+            description: String::new(),
+            input_schema: crate::ai::types::ToolInputSchema { schema_type: "object".into(), properties: serde_json::json!({}), required: None, definitions: None },
+        };
+        let hands = |tail: &[&str], riding: usize, declared: Option<&str>| {
+            let mut surface = SelectedSurface::none();
+            surface.tail = tail.iter().map(|name| spec(name)).collect(); // cold: a test's own tail
+            Hands { activity: ActivityId(uuid::Uuid::nil()), at: continuum_base::time::EpochMs::from_millis(0), surface, kept: true, moves: Vec::new(), adopt: None, riding, levels: None, declared: declared.map(Arc::from) }
+        };
+        let loaded = hands(&["code_record_key"], 0, Some("# Tools\n<tools>\n{\"name\": \"code_record_key\"}\n</tools>")).said();
+        assert!(loaded.as_deref().is_some_and(|said| said.ends_with("# Tools\n<tools>\n{\"name\": \"code_record_key\"}\n</tools>")), "a verb she loaded is said in the template's declaration: {loaded:?}");
+        assert_eq!(hands(&["code_record_key"], 0, None).said(), None, "with no declaration a loaded verb has its manual alone, as before");
+        let moved = hands(&["code_record_key", "work_review"], 1, None).said();
+        assert!(moved.as_deref().is_some_and(|said| said.contains("work_review") && !said.contains("code_record_key")), "her moves' verbs keep their signatures: {moved:?}");
+        assert_eq!(hands(&[], 0, None).said(), None, "no tail, nothing said");
+    }
 
     // what this catches (card ff072ca1): a turnover on a move that is not the card's deciding one
     // (Aiko and Aris on the M5, 2026-12-16 02:20Z: heartbeat and state verbs re-prefilled 340k-token

@@ -570,6 +570,10 @@ impl AIProviderAdapter for PlacementSwitch {
     fn accepts_tail_tools(&self, model: &str) -> bool {
         self.current().accepts_tail_tools(model)
     }
+    /// Asked of the lane she is on now, as `accepts_tail_tools` is.
+    fn declares_tools(&self, model: &str, tools: &[crate::ai::types::NativeToolSpec]) -> Option<Arc<str>> {
+        self.current().declares_tools(model, tools)
+    }
     /// Her home model: the request carries the lane's model on the wire when remote.
     fn default_model(&self) -> &str {
         &self.home_model

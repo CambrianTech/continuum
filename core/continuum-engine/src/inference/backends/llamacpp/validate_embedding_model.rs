@@ -260,6 +260,8 @@ pub struct LlamaCppBackend {
     /// turn and kept for every render. `ChatTemplates` is `Send`, not `Sync`: renders take this
     /// lock and release it before decode. Declared before `model`, so it drops first.
     pub(super) chat: OnceLock<Result<Mutex<llama::ChatTemplates>, llama::ChatRefusal>>,
+    /// What `chat`'s template declares each tool set asked of it with: this model's, for as long as it is loaded.
+    pub(super) declared: super::declared::Declared,
     pub(super) model: Arc<Model>,
     pub(super) config: LlamaCppConfig,
     /// Each persona's view tokens from her last act: her next act tokenizes only past them.
