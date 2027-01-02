@@ -170,13 +170,15 @@ impl RecordSigner {
         match &before {
             None => drop(verify(&line).map_err(|broken| AppendRefusal::Broken { broken, holds_to: 0 })?),
             Some(verified) => {
-                verified.admits(&line).map_err(AppendRefusal::NotAdmitted)?;
+                let admitted = verified.admits(&line).map_err(AppendRefusal::NotAdmitted)?;
                 match entry.standing {
                     Standing::Keeper if Signs::key(self) == *verified.admission.keeper() => {}
                     Standing::Keeper => return Err(AppendRefusal::NotKeeper),
                     Standing::Holder(holds) => {
                         let held = holds().map_err(AppendRefusal::NotHolding)?;
-                        if verified.binds(&line, &held).map_err(AppendRefusal::NotAdmitted)? == Binding::Elsewhere {
+                        // only the vouches the rule admitted this entry by: one for another seat, or given
+                        // after the claim it rests on, does not stand in for them (Codex on #6812)
+                        if verified.binding(&admitted, &held) == Binding::Elsewhere {
                             return Err(AppendRefusal::HeldElsewhere);
                         }
                     }
@@ -383,5 +385,41 @@ mod tests {
         write(&|| Ok(again)).expect("her new claim, vouched");
         assert!(matches!(write(&|| Ok(elsewhere)), Err(AppendRefusal::HeldElsewhere)));
         assert_eq!(verify(&std::fs::read_to_string(&record).expect("the record")).expect("one chain").head.seq, 4);
+    }
+
+    // what this catches: held work judged against ANY of her standing vouches instead of the ones the rule
+    // admitted the entry by (Codex on #6812 at 749a22baec): a vouch for another seat, or one given after the
+    // claim she acts under, satisfying a binding that is over.
+    #[test]
+    fn work_is_bound_by_the_vouches_an_entry_rests_on_and_no_others() {
+        let home = tempfile::tempdir().expect("a home");
+        let (keeper, worker) = two(home.path());
+        let record = home.path().join("run.jsonl");
+        keeper.open(&record, "r.1", opened()).expect("opened");
+        let again = Holding { claim: uuid::Uuid::from_u128(2), ..HELD };
+        let vouched = |seat: &str, work: Holding| {
+            let mut body = vouch(&worker);
+            body.insert("seat".to_owned(), Value::from(seat));
+            body.insert("work".to_owned(), serde_json::to_value(work).expect("a holding as the body writes it"));
+            keeper.append(&record, Entry { run: "r.1", kind: "vouched", body, standing: Standing::Keeper }).expect("vouched");
+        };
+        let from = |kind: &'static str, holding: Holding| {
+            let body = Map::from_iter([("seat".to_owned(), Value::from("coder"))]);
+            worker.append(&record, Entry { run: "r.1", kind, body, standing: Standing::Holder(&move || Ok(holding)) })
+        };
+        vouched("coder", HELD);
+        from("claimed", HELD).expect("claimed under the vouch for claim 1");
+        from("noted", HELD).expect("acts from the seat on the work it was vouched for");
+
+        // another seat, vouched for the claim she holds now: what she does from `coder` does not rest on it
+        vouched("analyst", again);
+        assert!(matches!(from("noted", again), Err(AppendRefusal::HeldElsewhere)), "a vouch for another seat");
+        // the same seat vouched again for her new claim: her standing claim was made before it
+        vouched("coder", again);
+        assert!(matches!(from("noted", again), Err(AppendRefusal::HeldElsewhere)), "a vouch given after the claim she acts under");
+        // she claims the seat again, under the vouch for the work she holds, and acts
+        from("claimed", again).expect("claimed again");
+        from("noted", again).expect("and acts on it");
+        assert_eq!(verify(&std::fs::read_to_string(&record).expect("the record")).expect("one chain").head.seq, 7);
     }
 }

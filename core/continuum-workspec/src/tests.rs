@@ -207,7 +207,7 @@ fn a_signed_next_entry_continues_a_run_and_a_fraction_is_refused() {
     let (vouch, head) = next(Some(&head), vouched, &person).expect("vouched");
     let (second, head) = next(Some(&head), claimed(), &analyst).expect("claimed");
     let admitted = verify(&format!("{first}\n{vouch}\n")).expect("vouched");
-    assert_eq!(admitted.admits(&second), Ok(head), "the writer's question has the reader's answer");
+    assert_eq!(admitted.admits(&second).map(|taken| taken.head), Ok(head), "the writer's question has the reader's answer");
     let record = format!("{first}\n{vouch}\n{second}\n");
     let verified = verify(&record).expect("what this crate signs, it verifies");
     assert_eq!((verified.head, verified.opened), (head, Opened { order, recipe, decides: Vec::new() }));
@@ -253,7 +253,7 @@ fn a_deciding_seat_vouches_but_not_for_itself_and_a_new_vouch_revives_no_claim()
         let at = format!("2027-01-01T00:00:{second:02}Z");
         let (line, _) = next(head.as_ref(), Draft { run: "a-run.1", at: &at, by: "someone", kind, body }, by).expect("it signs");
         let asked = match head {
-            Some(_) => verify(record).expect("the record so far").admits(&line),
+            Some(_) => verify(record).expect("the record so far").admits(&line).map(|taken| taken.head),
             None => verify(&line).map(|verified| verified.head).map_err(|broken| broken.why),
         };
         let read = verify(&format!("{record}{line}\n")).map(|verified| verified.head).map_err(|broken| broken.why);
