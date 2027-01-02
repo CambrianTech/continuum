@@ -12,6 +12,8 @@
 //! The record must be inside her workspace, whatever else her trust lets her write: a signature is a statement
 //! that she did this work here.
 
+pub mod key;
+
 use std::sync::Arc;
 
 use continuum_kernel::identity::record_append::{AppendRefusal, Entry};
