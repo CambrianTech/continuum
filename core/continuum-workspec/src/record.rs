@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::admission::{Admission, Kind, Refused, Written};
+use crate::admission::{Admission, Binding, Holding, Kind, Refused, Written};
 use crate::canonical::{canonical, NotCanonical};
 use crate::id::Id;
 use crate::proof::{Alg, Proof, Unpadded};
@@ -56,6 +56,13 @@ impl Verified {
         }
         self.admission.clone().take(&held.written())?; // cold: one small state per entry being written
         Ok(held.head)
+    }
+
+    /// How the vouches that admit `line`'s signer stand to `held`, the work that signer holds now
+    /// ([`Admission::binding`]), judged at the entry's own time.
+    pub fn binds(&self, line: &str, held: &Holding) -> Result<Binding, Why> {
+        let entry = entry(line, Some(&self.head))?;
+        Ok(self.admission.binding(&entry.key, entry.at, held))
     }
 }
 

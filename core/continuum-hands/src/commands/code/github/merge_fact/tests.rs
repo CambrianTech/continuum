@@ -131,6 +131,10 @@ impl CardBoards for Board {
         done.push(card);
         Ok(MergeRecorded::Published { event: airc_core::EventId::from_u128(1) })
     }
+
+    async fn holding(&self, _ctx: &Ctx, _card: Uuid) -> Result<Option<Uuid>, BoardsUnread> {
+        Ok(None)
+    }
 }
 
 async fn ask(github: &Github, board: &Board, review: LinkedReview) -> Result<GithubPrMergeResult, CommandError> {

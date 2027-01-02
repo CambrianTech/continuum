@@ -7,6 +7,10 @@
 //! entry after its head and writes it as one line, and the lock is let go only once the line is on the drive.
 //! The signing never leaves this call: a caller gives what she did and gets back where it landed.
 //!
+//! A worker's entry also rests on the work she holds: what she holds is asked while the record is locked
+//! ([`Standing::Holder`]), and a vouch her keeper gave for one claim on a work card does not carry her entry
+//! once that claim is over, even before the keeper withdraws it.
+//!
 //! Holding a valid chain says the file was not altered, and says nothing about who may write to it: whose keys
 //! a reader trusts is the reader's trust file. So what comes back names the key that signed, and no more.
 
@@ -14,19 +18,38 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use continuum_host::durable;
+use continuum_workspec::admission::{Binding, Holding};
 use continuum_workspec::record::{next, verify, Broken, Draft, Head, Why};
 use continuum_workspec::{NotCanonical, Signs, PUBLIC_KEY_LEN};
 use serde_json::{Map, Value};
 
 use super::record_signer::RecordSigner;
 
+/// Why she is not holding the work her entry is written for.
+#[derive(Debug, thiserror::Error)]
+pub enum NotHolding {
+    #[error("no live claim of hers is on that work card")]
+    NotHeld,
+    #[error("what she holds could not be read")]
+    Unread(#[source] Box<dyn std::error::Error + Send + Sync>),
+}
+
+/// In what standing an entry is written to a record that already stands.
+pub enum Standing<'a> {
+    /// As the record's keeper, who holds no work card for it. Any other signer is refused.
+    Keeper,
+    /// As a worker on held work. Asked once, while the record is locked and after the record's own rule has
+    /// admitted the entry: what she holds at that moment, never what she held when she began the call.
+    Holder(&'a (dyn Fn() -> Result<Holding, NotHolding> + Sync)),
+}
+
 /// What she did, to be written as the next entry of `run`.
-#[derive(Debug)]
 pub struct Entry<'a> {
     /// The run she believes the record is: checked against the run its first entry opened.
     pub run: &'a str,
     pub kind: &'a str,
     pub body: Map<String, Value>,
+    pub standing: Standing<'a>,
 }
 
 /// Her entry, on the drive.
@@ -63,6 +86,15 @@ pub enum AppendRefusal {
     /// not for this seat, or the vouch has ended (spec, "Who may write to a record").
     #[error("this entry may not be written here: {0}")]
     NotAdmitted(Why),
+    /// She wrote as the keeper and the record's keeper is another key.
+    #[error("this record is kept by another: only its keeper writes without held work")]
+    NotKeeper,
+    #[error("this entry is written for work she does not hold: {0}")]
+    NotHolding(#[source] NotHolding),
+    /// The record admits her key, under a vouch its keeper gave for other held work: another card, or an
+    /// earlier claim on this one. The keeper vouches the claim she holds now.
+    #[error("the vouch that admits her was given for other held work: the keeper vouches the claim she holds now")]
+    HeldElsewhere,
     #[error("the entry cannot be written canonically: {0}")]
     NotCanonical(#[from] NotCanonical),
     #[error("the record is not valid UTF-8 text")]
@@ -91,7 +123,7 @@ impl RecordSigner {
     /// which every later writer's admission then rests on. A record already begun is refused.
     pub fn open(&self, record: &Path, run: &str, body: Map<String, Value>) -> Result<Appended, AppendRefusal> {
         // the lock is on the record itself, so its lock and its bytes are one file and nothing is left beside it
-        self.write(Held { lock: durable::lock_path(record, true)?, record, intent: Intent::Begin }, Entry { run, kind: "opened", body })
+        self.write(Held { lock: durable::lock_path(record, true)?, record, intent: Intent::Begin }, Entry { run, kind: "opened", body, standing: Standing::Keeper })
     }
 
     /// Append `entry` to the record at `record` as this mind, waiting for any other writer of it. The record
@@ -137,7 +169,19 @@ impl RecordSigner {
         // after it only a key the record admits writes, and only what it may
         match &before {
             None => drop(verify(&line).map_err(|broken| AppendRefusal::Broken { broken, holds_to: 0 })?),
-            Some(verified) => drop(verified.admits(&line).map_err(AppendRefusal::NotAdmitted)?),
+            Some(verified) => {
+                verified.admits(&line).map_err(AppendRefusal::NotAdmitted)?;
+                match entry.standing {
+                    Standing::Keeper if Signs::key(self) == *verified.admission.keeper() => {}
+                    Standing::Keeper => return Err(AppendRefusal::NotKeeper),
+                    Standing::Holder(holds) => {
+                        let held = holds().map_err(AppendRefusal::NotHolding)?;
+                        if verified.binds(&line, &held).map_err(AppendRefusal::NotAdmitted)? == Binding::Elsewhere {
+                            return Err(AppendRefusal::HeldElsewhere);
+                        }
+                    }
+                }
+            }
         }
         line.push('\n');
         if before.is_some() && !held.ends_with('\n') {
@@ -171,6 +215,13 @@ mod tests {
         Map::from_iter([("identity".to_owned(), Value::from(whom.persona().as_uuid().to_string())), ("key".to_owned(), key)])
     }
 
+    /// The work a test's worker holds: one card, one claim.
+    const HELD: Holding = Holding { card: uuid::Uuid::from_u128(7), claim: uuid::Uuid::from_u128(1) };
+
+    fn holds() -> Result<Holding, NotHolding> {
+        Ok(HELD)
+    }
+
     fn noted(what: u64) -> Map<String, Value> {
         Map::from_iter([("step".to_owned(), Value::from(what))])
     }
@@ -189,21 +240,21 @@ mod tests {
         let (one, other) = two(home.path());
         let record = home.path().join("run.jsonl");
         // nobody continues a record that was never opened, and asking leaves nothing behind
-        assert!(matches!(one.append(&record, Entry { run: "r.1", kind: "noted", body: noted(0) }), Err(AppendRefusal::NoRecord)));
+        assert!(matches!(one.append(&record, Entry { run: "r.1", kind: "noted", body: noted(0), standing: Standing::Keeper }), Err(AppendRefusal::NoRecord)));
         assert!(!record.exists());
         let first = one.open(&record, "r.1", opened()).expect("opened");
         assert!(matches!(other.open(&record, "r.1", opened()), Err(AppendRefusal::NotAdmitted(Why::Refused(Refused::OpenedAgain)))));
         assert_eq!((first.head.seq, first.key), (0, Signs::key(&one)));
         // the other mind is not yet in this run: her entry is refused and the record is as it was
         let whole = std::fs::read(&record).expect("one line");
-        assert!(matches!(other.append(&record, Entry { run: "r.1", kind: "noted", body: noted(0) }), Err(AppendRefusal::NotAdmitted(Why::Refused(Refused::Unvouched)))));
+        assert!(matches!(other.append(&record, Entry { run: "r.1", kind: "noted", body: noted(0), standing: Standing::Holder(&holds) }), Err(AppendRefusal::NotAdmitted(Why::Refused(Refused::Unvouched)))));
         assert_eq!(std::fs::read(&record).expect("unchanged"), whole);
-        one.append(&record, Entry { run: "r.1", kind: "vouched", body: vouch(&other) }).expect("the keeper vouches her");
+        one.append(&record, Entry { run: "r.1", kind: "vouched", body: vouch(&other), standing: Standing::Keeper }).expect("the keeper vouches her");
         std::thread::scope(|both| {
             for who in [&one, &other] {
                 let record = &record;
                 both.spawn(move || (0..20).for_each(|step| {
-                    let _appended = who.append(record, Entry { run: "r.1", kind: "noted", body: noted(step) }).expect("appended");
+                    let _appended = who.append(record, Entry { run: "r.1", kind: "noted", body: noted(step), standing: Standing::Holder(&holds) }).expect("appended");
                 }));
             }
         });
@@ -227,7 +278,7 @@ mod tests {
         let home = tempfile::tempdir().expect("a home");
         let (one, _) = two(home.path());
         let record = home.path().join("run.jsonl");
-        let beginning = || Entry { run: "r.1", kind: "opened", body: opened() };
+        let beginning = || Entry { run: "r.1", kind: "opened", body: opened(), standing: Standing::Keeper };
         assert!(matches!(one.append(&record, beginning()), Err(AppendRefusal::NoRecord)));
         assert!(!record.exists(), "an absent record is not made by looking for it");
         std::fs::write(&record, b"").expect("an empty file");
@@ -246,7 +297,7 @@ mod tests {
         std::thread::scope(|waiting| {
             let append = waiting.spawn(|| {
                 started.send(()).expect("the holder listens");
-                one.append(&record, Entry { run: "r.1", kind: "noted", body: noted(0) })
+                one.append(&record, Entry { run: "r.1", kind: "noted", body: noted(0), standing: Standing::Keeper })
             });
             start.recv().expect("the append started");
             holder.file().set_len(0).expect("emptied under the lock");
@@ -257,7 +308,7 @@ mod tests {
         // a name that is not a regular file is refused by the lock and never read
         let folder = home.path().join("folder");
         std::fs::create_dir(&folder).expect("a directory");
-        assert!(matches!(one.append(&folder, Entry { run: "r.1", kind: "noted", body: noted(0) }), Err(AppendRefusal::Io(_))));
+        assert!(matches!(one.append(&folder, Entry { run: "r.1", kind: "noted", body: noted(0), standing: Standing::Keeper }), Err(AppendRefusal::Io(_))));
     }
 
     #[test]
@@ -266,29 +317,71 @@ mod tests {
         let (one, _) = two(home.path());
         let record = home.path().join("run.jsonl");
         let beginning = Held { lock: durable::lock_path(&record, true).expect("locked"), record: &record, intent: Intent::Begin };
-        assert!(matches!(one.write(beginning, Entry { run: "r.1", kind: "noted", body: noted(0) }), Err(AppendRefusal::Broken { holds_to: 0, .. })), "a record begins with opened");
+        assert!(matches!(one.write(beginning, Entry { run: "r.1", kind: "noted", body: noted(0), standing: Standing::Keeper }), Err(AppendRefusal::Broken { holds_to: 0, .. })), "a record begins with opened");
         assert_eq!(std::fs::read(&record).expect("left empty").len(), 0);
         one.open(&record, "r.1", opened()).expect("opened");
 
         let whole = std::fs::read_to_string(&record).expect("one line");
-        assert!(matches!(one.append(&record, Entry { run: "r.2", kind: "noted", body: noted(0) }), Err(AppendRefusal::OtherRun { record }) if record == "r.1"));
+        assert!(matches!(one.append(&record, Entry { run: "r.2", kind: "noted", body: noted(0), standing: Standing::Keeper }), Err(AppendRefusal::OtherRun { record }) if record == "r.1"));
         assert_eq!(std::fs::read_to_string(&record).expect("unchanged"), whole);
 
         std::fs::write(&record, whole.trim_end()).expect("the line end removed, as an editor or a copy may");
-        let after = one.append(&record, Entry { run: "r.1", kind: "noted", body: noted(1) }).expect("continued on a new line");
+        let after = one.append(&record, Entry { run: "r.1", kind: "noted", body: noted(1), standing: Standing::Keeper }).expect("continued on a new line");
         let text = std::fs::read_to_string(&record).expect("two lines");
         assert_eq!((verify(&text).expect("holds").head, text.lines().count()), (after.head, 2));
 
         let edited = text.replacen("\"step\":1", "\"step\":2", 1);
         std::fs::write(&record, &edited).expect("an entry altered after it was signed");
         let first_line = edited.find('\n').expect("two lines") as u64 + 1;
-        assert!(matches!(one.append(&record, Entry { run: "r.1", kind: "noted", body: noted(3) }), Err(AppendRefusal::Broken { broken, holds_to }) if broken.line == 2 && broken.held.is_some_and(|good| good.seq == 0) && holds_to == first_line));
+        assert!(matches!(one.append(&record, Entry { run: "r.1", kind: "noted", body: noted(3), standing: Standing::Keeper }), Err(AppendRefusal::Broken { broken, holds_to }) if broken.line == 2 && broken.held.is_some_and(|good| good.seq == 0) && holds_to == first_line));
         assert_eq!(std::fs::read_to_string(&record).expect("unchanged"), edited);
 
         // a write the drive stopped part way: the bytes stay, every append is refused, and what holds is named
         let torn = format!("{whole}{}", &text[whole.len()..text.len() - 40]);
         std::fs::write(&record, &torn).expect("half a line");
-        assert!(matches!(one.append(&record, Entry { run: "r.1", kind: "noted", body: noted(4) }), Err(AppendRefusal::Broken { broken, holds_to }) if broken.line == 2 && holds_to == whole.len() as u64));
+        assert!(matches!(one.append(&record, Entry { run: "r.1", kind: "noted", body: noted(4), standing: Standing::Keeper }), Err(AppendRefusal::Broken { broken, holds_to }) if broken.line == 2 && holds_to == whole.len() as u64));
         assert_eq!(std::fs::read_to_string(&record).expect("kept as found"), torn);
+    }
+
+    // what this catches: a vouch outliving the claim it was given for. She releases the card, or loses it and
+    // claims it again, and the keeper's withdrawal has not arrived: without this her old vouch still writes
+    // (Codex on a09f6d60: a delayed revoke after a reclaim). Also a worker passing as the keeper, and what she
+    // holds being asked before the record's own rule has admitted her.
+    #[test]
+    fn a_vouch_given_for_one_claim_carries_no_entry_once_she_holds_another() {
+        let home = tempfile::tempdir().expect("a home");
+        let (keeper, worker) = two(home.path());
+        let record = home.path().join("run.jsonl");
+        keeper.open(&record, "r.1", opened()).expect("opened");
+        let (again, elsewhere) = (Holding { claim: uuid::Uuid::from_u128(2), ..HELD }, Holding { card: uuid::Uuid::from_u128(8), ..HELD });
+        let bound = |to: Holding| {
+            let mut body = vouch(&worker);
+            body.insert("work".to_owned(), serde_json::to_value(to).expect("a holding as the body writes it"));
+            body
+        };
+        let write = |holds: &(dyn Fn() -> Result<Holding, NotHolding> + Sync)| worker.append(&record, Entry { run: "r.1", kind: "noted", body: noted(0), standing: Standing::Holder(holds) });
+        // not admitted yet: the record refuses her before anyone is asked what she holds
+        let asked = std::sync::atomic::AtomicBool::new(false);
+        let counted = || {
+            asked.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(HELD)
+        };
+        assert!(matches!(write(&counted), Err(AppendRefusal::NotAdmitted(Why::Refused(Refused::Unvouched)))));
+        assert!(!asked.load(std::sync::atomic::Ordering::SeqCst), "her holding is read only for an entry the record admits");
+
+        keeper.append(&record, Entry { run: "r.1", kind: "vouched", body: bound(HELD), standing: Standing::Keeper }).expect("vouched for card 7, claim 1");
+        write(&holds).expect("she holds what the vouch was given for");
+        let whole = std::fs::read(&record).expect("three lines");
+        assert!(matches!(write(&|| Ok(again)), Err(AppendRefusal::HeldElsewhere)), "the same card claimed again is another claim");
+        assert!(matches!(write(&|| Ok(elsewhere)), Err(AppendRefusal::HeldElsewhere)), "another card");
+        assert!(matches!(write(&|| Err(NotHolding::NotHeld)), Err(AppendRefusal::NotHolding(NotHolding::NotHeld))), "nothing held");
+        assert!(matches!(worker.append(&record, Entry { run: "r.1", kind: "noted", body: noted(0), standing: Standing::Keeper }), Err(AppendRefusal::NotKeeper)));
+        assert_eq!(std::fs::read(&record).expect("unchanged"), whole, "a refusal writes nothing");
+
+        // the keeper vouches the claim she holds now; the old vouch, not yet withdrawn, still carries nothing else
+        keeper.append(&record, Entry { run: "r.1", kind: "vouched", body: bound(again), standing: Standing::Keeper }).expect("vouched for claim 2");
+        write(&|| Ok(again)).expect("her new claim, vouched");
+        assert!(matches!(write(&|| Ok(elsewhere)), Err(AppendRefusal::HeldElsewhere)));
+        assert_eq!(verify(&std::fs::read_to_string(&record).expect("the record")).expect("one chain").head.seq, 4);
     }
 }

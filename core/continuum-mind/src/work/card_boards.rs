@@ -10,7 +10,7 @@ use continuum_hands::commands::code::github::card_verdict::{BoardsUnread, CardBo
 use continuum_hands::commands::code::github::pr_merge::CodeGithubPrMerge;
 
 use crate::persona::operator_peer::persona_runtime;
-use crate::persona::work_board::her_boards::{boards, wrote_card};
+use crate::persona::work_board::her_boards::{boards, scoped_board_held_by, wrote_card};
 use crate::persona::PersonaAircRuntimeRegistry;
 use crate::sdk_codegen::{ActionCommand, Ctx};
 
@@ -40,5 +40,12 @@ impl CardBoards for CallerCardBoards {
             wrote_card(&airc, merge.card_id).await; // her board index shows her write before its event arrives
         }
         Ok(recorded)
+    }
+
+    async fn holding(&self, ctx: &Ctx, card: uuid::Uuid) -> Result<Option<uuid::Uuid>, BoardsUnread> {
+        let airc = caller(ctx)?;
+        // the one source of her held work (owner is her, lease live, not settled), read now
+        let held = scoped_board_held_by(&airc).await.map_err(BoardsUnread::Board)?;
+        Ok(held.iter().find(|(_, hers)| hers.card_id.as_uuid() == card).and_then(|(_, hers)| hers.claim_id).map(|claim| claim.as_uuid()))
     }
 }

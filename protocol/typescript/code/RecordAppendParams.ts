@@ -2,6 +2,11 @@
 
 export type RecordAppendParams = { 
 /**
+ * The work card you hold for this run (its id from the board). An entry is written for held work: you
+ * must hold a live claim on this card when it is written.
+ */
+card: string, 
+/**
  * The run record file, relative to the workspace root (one JSON entry per line).
  */
 record: string, 

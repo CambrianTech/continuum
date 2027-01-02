@@ -10,9 +10,14 @@
 //!
 //! A claimed seat the recipe lets decide may also vouch, though never for its own key. Those seats are copied
 //! onto the `opened` entry (`decides`), so this too is read from the record; with none, only the keeper vouches.
+//!
+//! A vouch may also say the held work it is given for ([`Holding`]: a work card and one claim on it). The spec's
+//! rule does not read that, so a reader without it admits the same entries; a writer that knows what its signer
+//! holds asks [`Admission::binding`] and does not write under a vouch given for work it no longer holds.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use uuid::Uuid;
 
 use crate::id::Id;
 use crate::proof::Unpadded;
@@ -79,6 +84,25 @@ pub(crate) struct Written<'a> {
     pub(crate) body: &'a Value,
 }
 
+/// The held work a vouch is given for, as a `vouched` body's `work` writes it: the work card, and the one
+/// claim on it the keeper saw. Claiming the card again, by anyone, is another claim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Holding {
+    pub card: Uuid,
+    pub claim: Uuid,
+}
+
+/// How the vouches that admit a key stand to the work it holds now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Binding {
+    /// No vouch of the key's holds (the keeper, or a key the rule refuses), or one that holds names no work.
+    Free,
+    /// A vouch that holds was given for exactly this held work.
+    Held,
+    /// Every vouch that holds was given for other work: another card, or an earlier claim on this one.
+    Elsewhere,
+}
+
 #[derive(Deserialize)]
 struct Vouching {
     key: Unpadded<PUBLIC_KEY_LEN>,
@@ -86,6 +110,8 @@ struct Vouching {
     seat: Option<String>,
     #[serde(default)]
     until: Option<Time>,
+    #[serde(default)]
+    work: Option<Holding>,
 }
 
 #[derive(Deserialize)]
@@ -112,6 +138,7 @@ struct Vouch {
     key: Key,
     seat: Option<String>,
     until: Option<Time>,
+    work: Option<Holding>,
     state: Held,
 }
 
@@ -180,6 +207,21 @@ impl Admission {
         self.at
     }
 
+    /// How the vouches of `key` that hold at `at` stand to `held`, the work its writer holds now. The rule
+    /// itself ([`Admission::take`]) never reads this: it is what a writer asks before it writes.
+    pub fn binding(&self, key: &Key, at: Time, held: &Holding) -> Binding {
+        let mut bound = Binding::Free;
+        for vouch in self.vouches.iter().filter(|vouch| vouch.key == *key && vouch.holds(at).is_ok()) {
+            match &vouch.work {
+                None => return Binding::Free,
+                Some(given) if given == held => bound = Binding::Held,
+                Some(_) if bound == Binding::Free => bound = Binding::Elsewhere,
+                Some(_) => {}
+            }
+        }
+        bound
+    }
+
     /// Takes the next entry, or says why it may not be there. A refusal leaves this as it was.
     pub(crate) fn take(&mut self, entry: &Written<'_>) -> Result<(), Refused> {
         if entry.kind == Kind::Opened {
@@ -198,7 +240,7 @@ impl Admission {
             // a vouch names the seat it gives, not one it is written from
             Kind::Vouched => {
                 self.admitted(entry, keeping)?;
-                let Vouching { key, seat, until } = read(entry.body)?;
+                let Vouching { key, seat, until, work } = read(entry.body)?;
                 if !keeping && !self.decides(&entry.key, entry.at) {
                     return Err(Refused::VouchByStranger);
                 }
@@ -210,7 +252,7 @@ impl Admission {
                     Some(old) => self.withdrawable(&old, entry, keeping)?,
                     None => None,
                 };
-                Effect::Vouch(Vouch { id: entry.id, by: entry.key, key: key.0, seat, until, state: Held::Standing }, replaced)
+                Effect::Vouch(Vouch { id: entry.id, by: entry.key, key: key.0, seat, until, work, state: Held::Standing }, replaced)
             }
             kind => {
                 // anything else naming a seat is done from it, and rests on its claim
