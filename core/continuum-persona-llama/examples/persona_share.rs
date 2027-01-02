@@ -95,7 +95,7 @@ fn run() -> Result<(), String> {
         let mut ctx = pool()?;
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
         let (home, _) = continuum_blocks::Instance::join(dir.path(), "persona-share").map_err(|e| e.to_string())?;
-        let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped(LiveFiles::over(home).map_err(|e| e.to_string())?));
+        let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped(LiveFiles::over(home, std::sync::Arc::new(continuum_blocks::fixtures::Pages(continuum_blocks::TierKind::Ram))).map_err(|e| e.to_string())?));
         let her = mind();
         let mut blocks = tier.blocks_for(her).map_err(|e| e.to_string())?;
         let _landed = tier.begin(her, &mut blocks, Direction::In).map_err(|e| e.to_string())?;
@@ -112,7 +112,7 @@ fn run() -> Result<(), String> {
     let mut ctx = pool()?;
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let (home, _) = continuum_blocks::Instance::join(dir.path(), "persona-share").map_err(|e| e.to_string())?;
-    let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped(LiveFiles::over(home).map_err(|e| e.to_string())?));
+    let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped(LiveFiles::over(home, std::sync::Arc::new(continuum_blocks::fixtures::Pages(continuum_blocks::TierKind::Ram))).map_err(|e| e.to_string())?));
     let (donor, her) = (mind(), mind());
     let mut donor_blocks = tier.blocks_for(donor).map_err(|e| e.to_string())?;
     let _donor_in = tier.begin(donor, &mut donor_blocks, Direction::In).map_err(|e| e.to_string())?;

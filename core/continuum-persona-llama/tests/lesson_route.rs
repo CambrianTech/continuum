@@ -38,7 +38,7 @@ fn unrelated_or_missing_lineage_never_mutes_a_turn() -> Result<(), Box<dyn std::
     let genes = base_genes();
     let mut ctx = model.new_context(ContextParams { n_ctx: 512, n_batch: 64, n_ubatch: 64, n_seq_max: 1, kv: KvLayout::Streams, flash_attn: FlashAttn::Enabled, ..ContextParams::default() })?;
     let (home, _lease) = continuum_blocks::Instance::join(dir.path(), "lesson-route")?;
-    let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped(LiveFiles::over(home)?));
+    let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped(LiveFiles::over(home, std::sync::Arc::new(continuum_blocks::fixtures::Pages(continuum_blocks::TierKind::Ram)))?));
     let id = MindId { persona: PersonaId(uuid::Uuid::new_v4()), epoch: Epoch(1) };
     let mut blocks = tier.blocks_for(id)?;
     let _landed = tier.begin(id, &mut blocks, Direction::In)?;

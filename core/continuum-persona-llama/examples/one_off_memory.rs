@@ -29,7 +29,7 @@ fn main() -> Result<(), String> {
     let mut ctx = model.new_context(params)?;
     let kv_dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let (kv_home, _) = continuum_blocks::Instance::join(kv_dir.path(), "one-off-memory").map_err(|e| e.to_string())?;
-    let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped(LiveFiles::over(kv_home).map_err(|e| e.to_string())?));
+    let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped(LiveFiles::over(kv_home, std::sync::Arc::new(continuum_blocks::fixtures::Pages(continuum_blocks::TierKind::Ram))).map_err(|e| e.to_string())?));
     let said = |tier: &UnifiedTier<'_, '_>, at: &str| {
         if let Some(a) = tier.device_account() {
             println!("one_off_memory: {at:>10} allocated {:>12} context {:>11} compute {:>11} beyond {:>11}", a.allocated, a.context, a.compute, a.allocated.saturating_sub(a.model + a.context + a.compute));

@@ -32,7 +32,7 @@ use continuum_blocks::checkpoint::{checkpoint_file_name, CheckpointSlot};
 use continuum_blocks::slab::Place;
 use continuum_persona_engine::persona::{Epoch, MindId, PersonaId};
 use continuum_persona_engine::residency::{Direction, Execute, Tier};
-use continuum_persona_llama::{base_genes, Blocks, KeptAt, KeptTake, KvHome, Leaving, LiveFiles, Seal, Step, Tokens, UnifiedTier};
+use continuum_persona_llama::{base_genes, Blocks, KeptAt, KeptContent, KeptSeal, KeptTake, KvHome, Leaving, LiveFiles, RowsDigest, Seal, Step, Tokens, UnifiedTier};
 use llama::{ContextParams, FlashAttn, Model, ModelParams, PersonaCheckpoint, Pos};
 
 fn argmax(logits: &[f32]) -> i32 {
@@ -154,7 +154,7 @@ fn run() -> Result<(), String> {
     let control = {
         let mut ctx = model.new_context(params())?;
         let (home, _) = continuum_blocks::Instance::join(&root.path().join("control"), "control").map_err(|e| e.to_string())?;
-        let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped(LiveFiles::over(home).map_err(|e| e.to_string())?));
+        let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped(LiveFiles::over(home, std::sync::Arc::new(continuum_blocks::fixtures::Pages(continuum_blocks::TierKind::Ram))).map_err(|e| e.to_string())?));
         let mind = MindId { persona: PersonaId(uuid::Uuid::new_v4()), epoch: Epoch(1) };
         let mut blocks = tier.blocks_for(mind).map_err(|e| e.to_string())?;
         tier.begin(mind, &mut blocks, Direction::In).map_err(|e| e.to_string())?;
@@ -169,7 +169,7 @@ fn run() -> Result<(), String> {
     let (in_kv, view_end) = {
         let mut ctx = model.new_context(params())?;
         let (home, _) = continuum_blocks::Instance::join(&live, "old").map_err(|e| e.to_string())?;
-        let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped(LiveFiles::over(home).map_err(|e| e.to_string())?));
+        let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped(LiveFiles::over(home, std::sync::Arc::new(continuum_blocks::fixtures::Pages(continuum_blocks::TierKind::Ram))).map_err(|e| e.to_string())?));
         let mut blocks: Blocks = tier.blocks_for(her).map_err(|e| e.to_string())?;
         let mut checkpoint = PersonaCheckpoint::new().ok_or("no memory for a checkpoint")?;
         tier.begin(her, &mut blocks, Direction::In).map_err(|e| e.to_string())?;
@@ -190,7 +190,7 @@ fn run() -> Result<(), String> {
     // the new core: her blocks back, then her checkpoint of this generation only
     let mut ctx = model.new_context(params())?;
     let (home, _) = continuum_blocks::Instance::join(&live, "new").map_err(|e| e.to_string())?;
-    let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped(LiveFiles::over(home).map_err(|e| e.to_string())?));
+    let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped(LiveFiles::over(home, std::sync::Arc::new(continuum_blocks::fixtures::Pages(continuum_blocks::TierKind::Ram))).map_err(|e| e.to_string())?));
     let mut blocks = tier.restore(her, &record, kv.as_deref(), generation).map_err(|e| e.to_string())?;
     let mut checkpoint = PersonaCheckpoint::new().ok_or("no memory for a checkpoint")?;
     if blocks.restore_checkpoint(&mut checkpoint, &checkpoint_file, generation + 1).is_ok() || checkpoint.pos().is_some() {
@@ -248,7 +248,7 @@ fn run() -> Result<(), String> {
     let (e_end, f_end, crossed, header_only, in_kv2, old_way) = {
         let mut ctx = model.new_context(params())?;
         let (home, _) = continuum_blocks::Instance::join(&live, "ladder-old").map_err(|e| e.to_string())?;
-        let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped(LiveFiles::over(home).map_err(|e| e.to_string())?));
+        let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped(LiveFiles::over(home, std::sync::Arc::new(continuum_blocks::fixtures::Pages(continuum_blocks::TierKind::Ram))).map_err(|e| e.to_string())?));
         let mut blocks: Blocks = tier.blocks_for(ladder).map_err(|e| e.to_string())?;
         let mut cp_view = PersonaCheckpoint::new().ok_or("no memory for a checkpoint")?;
         let mut cp_settled = PersonaCheckpoint::new().ok_or("no memory for a checkpoint")?;
@@ -301,18 +301,29 @@ fn run() -> Result<(), String> {
         // write leaves its extent to drop with this arm, and no pair is interrupted.
         let mut leaving = Vec::new();
         let mut header_only = 0usize;
-        for (cp, take, end, slot) in [(&cp_settled, settled_take, e_end, CheckpointSlot::Settled), (&cp_rung, rung_take, f_end, CheckpointSlot::Rung)] {
+        // The two places taken the ordinary way (no take into her slab) hold their own rows: each crosses as its
+        // .ckp whole. As merged this loop held only the two sealed places, so two of the four files were never
+        // written and the count below refused the act on a model.
+        for (cp, take, end, slot) in [
+            (&cp_view, None, e_end, CheckpointSlot::View),
+            (&cp_settled, Some(settled_take), e_end, CheckpointSlot::Settled),
+            (&cp_learned, None, f_end, CheckpointSlot::Learned),
+            (&cp_rung, Some(rung_take), f_end, CheckpointSlot::Rung),
+        ] {
             let sealed = match take {
-                KeptTake::Rows(rows) => Some((rows, cp.header().ok_or("a sealed place without a header")?)),
+                Some(KeptTake::Rows(rows)) => Some((rows, cp.header().ok_or("a sealed place without a header")?)),
                 // A sequence that decoded nothing holds no rows (her point is a header rewinding from zero
                 // bytes); a model with no recurrent rows takes ordinarily. Either way the place crosses as its
                 // .ckp alone — said in the result rather than passed off as a sealed extent.
-                KeptTake::Stateless | KeptTake::Ordinary => None,
+                Some(KeptTake::Stateless | KeptTake::Ordinary) => {
+                    header_only += 1;
+                    None
+                }
+                None => None,
             };
             blocks.hand_over_checkpoint(cp, &ladder_dir.join(ckp_name(end, slot)), gen2).map_err(|e| e.to_string())?;
-            match sealed {
-                Some((rows, header)) => leaving.push(Leaving { seal: Seal { generation: gen2, mind: ladder, slot: slot.index(), end: u64::from(end), basis, header }, rows }),
-                None => header_only += 1,
+            if let Some((rows, header)) = sealed {
+                leaving.push(Leaving { seal: Seal { generation: gen2, mind: ladder, slot: slot.index(), end: u64::from(end), basis, header }, rows, content: KeptContent::Fresh });
             }
         }
         // Every surrendered extent goes in one call, as a stop's does; each point ends kept or lost by name.
@@ -331,7 +342,8 @@ fn run() -> Result<(), String> {
         let mut manifest = String::new();
         for at in &handed.kept {
             let place = CheckpointSlot::from_index(at.slot).ok_or(format!("a kept point names place {}, which is not one of ours", at.slot))?;
-            manifest.push_str(&format!("{} {} {} {} {} {} {} {}\n", at.slot, at.end, ckp_name(at.end as u32, place), at.slab, at.slab_bytes, at.place.at, at.place.len, hex_of(&at.digest)));
+            let KeptSeal::Rows { rows, outer } = at.seal else { return Err("a hand-over sealed a point in the first layout".to_owned()) };
+            manifest.push_str(&format!("{} {} {} {} {} {} {} {} {}\n", at.slot, at.end, ckp_name(at.end as u32, place), at.slab, at.slab_bytes, at.place.at, at.place.len, hex_of(rows.bytes()), hex_of(&outer)));
         }
         continuum_host::durable::write_replace(&ladder_dir.join("manifest.txt"), manifest.as_bytes()).map_err(|e| e.to_string())?;
         let in_kv2 = blocks.hand_over(&ladder_record, &ladder_kv, gen2).map_err(|e| e.to_string())?;
@@ -343,7 +355,7 @@ fn run() -> Result<(), String> {
     // extents taken back under their own seals — and she resumes with exactly the control's tokens.
     let mut ctx = model.new_context(params())?;
     let (home, _) = continuum_blocks::Instance::join(&live, "ladder-new").map_err(|e| e.to_string())?;
-    let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped(LiveFiles::over(home).map_err(|e| e.to_string())?));
+    let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped(LiveFiles::over(home, std::sync::Arc::new(continuum_blocks::fixtures::Pages(continuum_blocks::TierKind::Ram))).map_err(|e| e.to_string())?));
     let mut blocks = tier.restore(ladder, &ladder_record, ladder_in_kv.as_deref(), gen2).map_err(|e| e.to_string())?;
     // Four places at two shared ends: four files on disk, and no two of them one file.
     let on_disk = count_ckps(&ladder_dir)?;
@@ -375,8 +387,12 @@ fn run() -> Result<(), String> {
         if !ladder_dir.join(&file).exists() {
             return Err(format!("manifest row {} names {file}, which is not on disk", n + 1));
         }
-        let digest_text: String = field(fields.next(), "digest")?;
-        kept_ats.push(KeptAt { slot, end, slab: field(fields.next(), "slab")?, slab_bytes: field(fields.next(), "slab_bytes")?, place: Place { at: field(fields.next(), "place.at")?, len: field(fields.next(), "place.len")? }, digest: unhex(&digest_text)? });
+        // read in the order the row was written: where the rows lie, then the two digests (the digest was read
+        // fourth and written eighth before this, so a row with an extent never parsed)
+        let (slab, slab_bytes) = (field(fields.next(), "slab")?, field(fields.next(), "slab_bytes")?);
+        let place = Place { at: field(fields.next(), "place.at")?, len: field(fields.next(), "place.len")? };
+        let (rows_text, outer_text): (String, String) = (field(fields.next(), "rows digest")?, field(fields.next(), "outer digest")?);
+        kept_ats.push(KeptAt { slot, end, slab, slab_bytes, place, seal: KeptSeal::Rows { rows: RowsDigest::recorded(unhex(&rows_text)?), outer: unhex(&outer_text)? } });
     }
 
     // The extents back into a fresh stream of her own, each verified under the seal its place was handed over
@@ -398,11 +414,13 @@ fn run() -> Result<(), String> {
             _ => return Err(format!("an extent crossed for slot {}, a place this act never sealed", restored.at.slot)),
         };
         let own = Seal { generation: gen2, mind: ladder, slot: restored.at.slot, end: restored.at.end, basis, header };
-        if !restored.sealed_by(&own) {
+        // the record is whole under its own place's seal, and the bytes are the ones it names
+        let proved = restored.claim(&own).is_some_and(|claimed| KeptContent::Claimed(claimed).proved_by(&restored.rows));
+        if !proved {
             return Err(format!("the rows of slot {} at end {} do not verify under the seal their place was handed over with", restored.at.slot, restored.at.end));
         }
         let elsewhere = Seal { generation: gen2, mind: ladder, slot: restored.at.slot.saturating_add(1), end: restored.at.end, basis, header };
-        if restored.sealed_by(&elsewhere) {
+        if restored.claim(&elsewhere).is_some() {
             return Err(format!("the rows of slot {} verified under another place's seal — the digest does not carry the place", restored.at.slot));
         }
         seal_refused_checked = true; // the negative check ran for this extent, and the other place's seal did NOT verify it

@@ -167,3 +167,17 @@ fn a_dropped_lock_is_free_at_once_though_a_copy_of_its_description_lives() -> st
     drop(copy);
     Ok(())
 }
+
+// what this catches: a takeover that adopts a stop's slab files on a drive where the next stop cannot give them a
+// second name (they would be lost at that stop instead of refused at the start), or a trial that leaves its names.
+#[test]
+fn a_drive_that_links_says_so_and_the_trial_leaves_nothing() {
+    let dir = tempfile::tempdir().expect("a directory");
+    assert!(links_files(dir.path()).expect("the filesystem answers"), "this test's own volume gives second names");
+    assert_eq!(std::fs::read_dir(dir.path()).expect("listed").count(), 0, "the trial's names are gone");
+    let (from, to) = (dir.path().join("from"), dir.path().join("to"));
+    std::fs::write(&from, b"one file").expect("written");
+    link_new(&from, &to).expect("a second name");
+    std::fs::remove_file(&from).expect("the first name removed");
+    assert_eq!(std::fs::read(&to).expect("the second name"), b"one file", "either name's removal leaves the other whole");
+}

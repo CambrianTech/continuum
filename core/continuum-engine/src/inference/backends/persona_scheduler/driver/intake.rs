@@ -159,7 +159,7 @@ impl Driver<'_, '_> {
         // Her ladder's sealed points cross as extents (card ef91d28c): leaving_checkpoints moves each body out of her
         // history whole — an extent is not copyable — and the stop surrenders them to her slab's handover. Nothing is
         // read back into memory for a handover any more.
-        let leaving = preserve::Leaving { checkpoints: parts.tokens.leaving_checkpoints(&parts.genome), persona: id.0, epoch, basis: parts.genome.genes, genes: &parts.genome.sources, blocks: parts.blocks, held: parts.tokens.tokens(), answered: parts.tokens.mark() };
+        let leaving = preserve::Leaving { proved: parts.tokens.proved(), checkpoints: parts.tokens.leaving_checkpoints(&parts.genome), persona: id.0, epoch, basis: parts.genome.genes, genes: &parts.genome.sources, blocks: parts.blocks, held: parts.tokens.tokens(), answered: parts.tokens.mark() };
         Ok(store.hand_over(leaving, generation)?)
     }
 

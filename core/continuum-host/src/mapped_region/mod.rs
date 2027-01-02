@@ -124,6 +124,29 @@ impl MappedRegion {
         Self::over(tempfile::tempfile_in(dir)?, len)
     }
 
+    /// The bytes the drive holds of the file at `path` below `len`: what [`Self::copy_written`] would write of it. A
+    /// sparse file (a mind's KV over her whole window) is far shorter here than its length.
+    pub fn written_bytes(path: &Path, len: usize) -> io::Result<u64> {
+        Ok(os::written(&File::open(path)?, sized(len)?)?.iter().map(|range| range.len() as u64).sum())
+    }
+
+    /// A NEW file at `to` holding what the file at `from` holds below `len`, sparse where it is: each written range is
+    /// copied by the file system's own calls, never through a mapping, so a drive that fills refuses with an error
+    /// where a mapped write would fault. A name that exists is refused (`AlreadyExists`) and left as it was; a copy
+    /// that stops part way is removed, so `to` is whole or absent. `from` is only read. Returns the bytes copied.
+    pub fn copy_written(from: &Path, to: &Path, len: usize) -> io::Result<u64> {
+        let len = sized(len)?;
+        let source = File::open(from)?;
+        let ranges = os::written(&source, len)?;
+        let copy = OpenOptions::new().read(true).write(true).create_new(true).open(to)?;
+        let copied = os::extend(&copy, len as u64).and_then(|()| copy_ranges(&source, &copy, &ranges));
+        if copied.is_err() {
+            drop(copy); // Windows refuses to remove an open file
+            std::fs::remove_file(to)?;
+        }
+        copied
+    }
+
     fn over(file: File, len: usize) -> io::Result<Self> {
         if file.metadata()?.len() < len as u64 {
             os::extend(&file, len as u64)?;
@@ -232,9 +255,59 @@ impl Drop for MappedRegion {
     }
 }
 
+/// `ranges` of `from` into the same places of `to`, each as one streamed copy.
+fn copy_ranges(mut from: &File, mut to: &File, ranges: &[Range<usize>]) -> io::Result<u64> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut copied = 0;
+    for range in ranges {
+        let (at, bytes) = (range.start as u64, range.len() as u64);
+        from.seek(SeekFrom::Start(at))?;
+        to.seek(SeekFrom::Start(at))?;
+        #[cfg(any(test, feature = "test-fixtures"))]
+        let allowed = crate::durable::fault_injection::copy_allowance(bytes);
+        #[cfg(not(any(test, feature = "test-fixtures")))]
+        let allowed = bytes;
+        let moved = io::copy(&mut from.take(allowed), &mut to)?;
+        if allowed != bytes {
+            return Err(io::Error::new(io::ErrorKind::StorageFull, "injected: the drive filled inside a copy"));
+        }
+        if moved != bytes {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the file ended inside a range it reported as written"));
+        }
+        copied += moved;
+    }
+    Ok(copied)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // what this catches: a takeover copy that fills a sparse file's holes (a mind's whole window allocated on a drive
+    // that held only her rows), copies other bytes than the source's, writes into the source, or leaves a torn or
+    // replaced file where it was refused.
+    #[test]
+    fn a_copy_holds_the_written_ranges_and_stays_sparse() {
+        let dir = tempfile::tempdir().expect("test: a temp dir");
+        let (from, to, len) = (dir.path().join("kept.kv"), dir.path().join("live.kv"), 64 * 1024 * 1024);
+        {
+            let mut region = MappedRegion::create(&from, len).expect("test: a named region");
+            region.as_mut_slice()[0] = 7;
+            region.as_mut_slice()[len - 1] = 9;
+            region.flush().expect("test: flush");
+        }
+        let written = MappedRegion::written_bytes(&from, len).expect("test: what the drive holds");
+        assert!(written > 0 && written < len as u64 / 64, "two touched pages: {written} bytes written of {len}");
+        assert_eq!(MappedRegion::copy_written(&from, &to, len).expect("test: copied"), written);
+        let copy = MappedRegion::open_exact(&to, len).expect("test: the copy, mapped");
+        assert_eq!((copy.as_slice()[0], copy.as_slice()[1], copy.as_slice()[len - 1]), (7, 0, 9));
+        assert!(os::allocated(&copy.file).expect("test: allocation") < len as u64 / 64, "the copy is sparse where its source is");
+        let refused = MappedRegion::copy_written(&from, &to, len).expect_err("test: a name that exists");
+        assert_eq!(refused.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(copy.as_slice()[len - 1], 9, "the file a refused copy found is as it was");
+        assert!(MappedRegion::copy_written(&dir.path().join("none"), &dir.path().join("never"), len).is_err(), "no source");
+        assert!(!dir.path().join("never").exists(), "nothing is made for a source that is not there");
+    }
 
     // what this catches: a mapped region that is not the file's own bytes (a copy, or a private
     // mapping), a demote that loses dirty pages, and a promote or reopen that reads anything but what
@@ -430,4 +503,29 @@ mod tests {
         }
         assert_eq!(std::fs::read_dir(dir.path()).expect("test: the directory").count(), 0, "nothing is left to sweep");
     }
+    // what this catches (Codex on #6797): a copy that a full drive stops part way leaving its partial file under the
+    // live name (the next start would map a torn KV file), or touching the file it read. The drive fills at the same
+    // byte every run.
+    #[test]
+    fn a_copy_the_drive_stops_leaves_no_file_and_its_source_whole() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let (from, to) = (dir.path().join("from"), dir.path().join("to"));
+        let len = 64 * 1024 * 1024;
+        let mut hers = MappedRegion::create(&from, len).expect("her file");
+        hers.as_mut_slice()[..3 * 4096].fill(5);
+        hers.flush().expect("flushed");
+        drop(hers);
+        crate::durable::fault_injection::with_copy_room(4096 + 17, || {
+            let stopped = MappedRegion::copy_written(&from, &to, len).expect_err("the drive filled");
+            assert_eq!(stopped.kind(), io::ErrorKind::StorageFull);
+        });
+        assert!(!to.exists(), "what the copy made is gone");
+        // read through a mapping, never into memory: this binary's tests run together, and 64 MiB allocated here
+        // moves the footprint `process_usage`'s test measures across its own allocation
+        let hers = MappedRegion::open_exact(&from, len).expect("her file, mapped");
+        assert!(hers.as_slice()[..3 * 4096].iter().all(|byte| *byte == 5), "and her file is as it was");
+        drop(hers);
+        assert!(MappedRegion::copy_written(&from, &to, len).is_ok(), "with room again the same copy is whole");
+    }
+
 }

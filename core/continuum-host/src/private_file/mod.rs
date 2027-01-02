@@ -61,7 +61,7 @@ pub enum Why {
     NotOurs,
     #[error("it has more than one name")]
     Linked,
-    #[error("a secret's name is one plain file name, never a path")]
+    #[error("a secret's name is one plain file name: never a path, a staging file's name or a lock's")]
     NotAName,
     #[error("it holds {found} bytes, not the secret's length")]
     Length { found: u64 },
@@ -99,6 +99,11 @@ impl PrivateDir {
         // nobody judged (Codex on #6802)
         let mut parts = name.components();
         let (Some(std::path::Component::Normal(plain)), None) = (parts.next(), parts.next()) else { return Err(Why::NotAName.into()) };
+        // nor a name this directory keeps for itself: a staging file's shape, which recovery below may remove, or
+        // a lock's (Codex on #6802)
+        if crate::durable::is_staging_name(plain) || Path::new(plain).extension().is_some_and(|ends| ends == "lock") {
+            return Err(Why::NotAName.into());
+        }
         // one maker or reader of this name at a time: publishing holds a second name for a moment, and a reader
         // that met it would refuse a good key as linked
         let mut lock = plain.to_os_string(); // cold: a file name, once per key use
@@ -144,7 +149,17 @@ impl PrivateDir {
         for entry in self.dir.entries()? {
             let entry = entry?;
             let alias = entry.file_name();
-            if crate::durable::is_staging_name(&alias) && crate::file_identity::of(&entry.open()?.into_std())? == key {
+            // never the key's own name, and only a staging name; nothing else in here is looked at
+            if alias == name.as_os_str() || !crate::durable::is_staging_name(&alias) {
+                continue;
+            }
+            let staged = match entry.open() {
+                Ok(staged) => staged,
+                // another key's maker finished and removed its own staging file while we listed
+                Err(gone) if gone.kind() == io::ErrorKind::NotFound => continue,
+                Err(failed) => return Err(failed.into()),
+            };
+            if crate::file_identity::of(&staged.into_std())? == key {
                 self.dir.remove_file(&alias)?;
             }
         }
