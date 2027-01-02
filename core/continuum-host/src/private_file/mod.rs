@@ -11,8 +11,8 @@
 //! key that cannot be read is a fault someone must look at, not a reason to mint another identity.
 //!
 //! What differs by OS is how "ours alone" is made and checked (`os`): permission bits and the owning uid on
-//! Unix. Windows has no adapter yet and refuses ([`PrivateRefusal::Unsupported`]): inherited profile
-//! permissions are not a verified restricted ACL, so nothing is written there until one is set and read back.
+//! Unix; on Windows a protected DACL whose one entry grants this user, set when the directory is made and read
+//! back from every handle before it is trusted (inherited profile permissions are never assumed).
 
 use std::io::{self, Read};
 use std::path::Path;
@@ -61,7 +61,7 @@ pub enum Why {
     NotOurs,
     #[error("it has more than one name")]
     Linked,
-    #[error("a secret's name is one plain file name: never a path, a staging file's name or a lock's")]
+    #[error("a secret's name is one plain lowercase file name: never a path, a staging file's name or a lock's")]
     NotAName,
     #[error("it holds {found} bytes, not the secret's length")]
     Length { found: u64 },
@@ -70,8 +70,6 @@ pub enum Why {
 /// Why no secret was read or made. Never carries a byte of one.
 #[derive(Debug, thiserror::Error)]
 pub enum PrivateRefusal {
-    #[error("this OS has no verified owner-only file yet")]
-    Unsupported,
     #[error("what is there is not private to us: {0}")]
     NotPrivate(#[from] Why),
     #[error(transparent)]
@@ -99,9 +97,16 @@ impl PrivateDir {
         // nobody judged (Codex on #6802)
         let mut parts = name.components();
         let (Some(std::path::Component::Normal(plain)), None) = (parts.next(), parts.next()) else { return Err(Why::NotAName.into()) };
-        // nor a name this directory keeps for itself: a staging file's shape, which recovery below may remove, or
-        // a lock's (Codex on #6802)
-        if crate::durable::is_staging_name(plain) || Path::new(plain).extension().is_some_and(|ends| ends == "lock") {
+        // a name with one spelling on every filesystem: lowercase letters, digits, `.`, `-`, `_`, neither
+        // beginning nor ending with a dot. A drive that folds case or drops a trailing dot would otherwise
+        // let `record.key.LOCK` be this key's lock, or `record.key.` be the key (Codex on #6803). That rules
+        // out a staging file's shape too (it begins with a dot), which recovery below may remove.
+        let spelled_once = plain.to_str().is_some_and(|text| {
+            let plain = text.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'-' | b'_'));
+            plain && !text.starts_with('.') && !text.ends_with('.')
+        });
+        // nor a name this directory keeps for itself: a lock's (Codex on #6802)
+        if !spelled_once || crate::durable::is_staging_name(plain) || Path::new(plain).extension().is_some_and(|ends| ends == "lock") {
             return Err(Why::NotAName.into());
         }
         // one maker or reader of this name at a time: publishing holds a second name for a moment, and a reader

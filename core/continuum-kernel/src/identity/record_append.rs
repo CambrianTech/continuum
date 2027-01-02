@@ -139,7 +139,6 @@ impl RecordSigner {
 
 #[cfg(test)]
 mod tests {
-    use continuum_host::private_file::PrivateRefusal;
     use continuum_workspec::admission::Refused;
 
     use super::super::PeerId;
@@ -159,13 +158,9 @@ mod tests {
         Map::from_iter([("step".to_owned(), Value::from(what))])
     }
 
-    /// Two minds' signers under one home, or `None` on an OS whose private file is not verified yet.
-    fn two(home: &Path) -> Option<(RecordSigner, RecordSigner)> {
-        match (RecordSigner::of(home, PeerId::new()), RecordSigner::of(home, PeerId::new())) {
-            (Ok(one), Ok(other)) => Some((one, other)),
-            (Err(PrivateRefusal::Unsupported), _) => None,
-            (one, other) => panic!("signers: {:?} {:?}", one.err(), other.err()),
-        }
+    /// Two minds' signers under one home.
+    fn two(home: &Path) -> (RecordSigner, RecordSigner) {
+        (RecordSigner::of(home, PeerId::new()).expect("one mind's signer"), RecordSigner::of(home, PeerId::new()).expect("another's"))
     }
 
     // what this catches: two writers reading the same head and both appending after it (a fork: the record no
@@ -174,7 +169,7 @@ mod tests {
     #[test]
     fn two_minds_appending_at_once_leave_one_chain_that_verifies() {
         let home = tempfile::tempdir().expect("a home");
-        let Some((one, other)) = two(home.path()) else { return };
+        let (one, other) = two(home.path());
         let record = home.path().join("run.jsonl");
         // nobody continues a record that was never opened, and asking leaves nothing behind
         assert!(matches!(one.append(&record, Entry { run: "r.1", kind: "noted", body: noted(0) }), Err(AppendRefusal::NoRecord)));
@@ -209,7 +204,7 @@ mod tests {
     #[test]
     fn a_refused_append_writes_nothing_and_a_last_line_without_its_end_is_continued() {
         let home = tempfile::tempdir().expect("a home");
-        let Some((one, _)) = two(home.path()) else { return };
+        let (one, _) = two(home.path());
         let record = home.path().join("run.jsonl");
         assert!(matches!(one.write(&record, Entry { run: "r.1", kind: "noted", body: noted(0) }), Err(AppendRefusal::Broken { holds_to: 0, .. })), "a record begins with opened");
         assert_eq!(std::fs::read(&record).expect("left empty").len(), 0);

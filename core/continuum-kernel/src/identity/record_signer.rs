@@ -71,12 +71,7 @@ mod tests {
     fn her_key_is_made_once_is_hers_alone_and_signs_what_verifies() {
         let root = tempfile::tempdir().expect("a home");
         let (her, another) = (PeerId::new(), PeerId::new());
-        let first = match RecordSigner::of(root.path(), her) {
-            Ok(first) => first,
-            // an OS with no verified private file yet (Windows) refuses and writes nothing: that refusal is its contract
-            Err(PrivateRefusal::Unsupported) => return assert!(!citizen_peer_dir(root.path(), her).join("keys").exists()),
-            Err(refused) => panic!("made at first use: {refused}"),
-        };
+        let first = RecordSigner::of(root.path(), her).expect("made at first use");
         let again = RecordSigner::of(root.path(), her).expect("read back");
         let theirs = RecordSigner::of(root.path(), another).expect("another mind's");
         assert_eq!(Signs::key(&first), Signs::key(&again), "one key across uses");
