@@ -36,8 +36,11 @@ fn a_name_that_is_a_path_is_refused_before_anything_is_made() {
     std::fs::create_dir(path.join("sub")).expect("a child directory nobody judged");
     let never = || -> [u8; 32] { unreachable!("nothing is made for a path") };
     // and the names this directory keeps for itself: a key shaped like a staging file could be removed by the
-    // recovery of a dead publication as its own leftover (Codex on #6802)
-    for name in ["sub/record.key", "../record.key", "/record.key", "", ".", "..", ".7-0.staging", "record.key.lock"] {
+    // recovery of a dead publication as its own leftover (Codex on #6802). Nor any other spelling of one: on a
+    // drive that folds case or drops a trailing dot, `record.key.LOCK` is the key's lock and `record.key.` the
+    // key (Codex on #6803), so a name has one spelling or is refused.
+    let reserved = [".7-0.staging", "record.key.lock", "record.key.LOCK", ".7-0.STAGING", "Record.key", "record.key.", "record.key ", "record.key:s"];
+    for name in ["sub/record.key", "../record.key", "/record.key", "", ".", ".."].into_iter().chain(reserved) {
         assert!(matches!(keys.held_or_made(Path::new(name), never), Err(PrivateRefusal::NotPrivate(Why::NotAName))), "{name:?}");
     }
     assert_eq!(std::fs::read_dir(path.join("sub")).expect("listed").count(), 0, "nothing reached the child directory");
