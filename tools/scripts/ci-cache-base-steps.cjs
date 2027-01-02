@@ -43,8 +43,47 @@ function prefix(action) {
   return [...kept.slice(0, runs[0]), ...OUTPUTS, ...kept.slice(runs[0])].join('\n').replace(/\n*$/, '\n');
 }
 
+// The build and prune steps alone: the prefix's steps without the one that only uploads the compiler stream
+// (its artifact name differs between two builds of one run and changes nothing that is built).
+const EVIDENCE = '    - name: Retain warm-cache build evidence';
+function recipe(action) {
+  const lines = prefix(action).split('\n');
+  const steps = lines.slice(lines.indexOf(RUNS));
+  const at = steps.indexOf(EVIDENCE);
+  if (at < 0) return steps.join('\n');
+  let end = at + 1;
+  while (end < steps.length && !steps[end].startsWith('    - ')) end += 1;
+  let start = at;
+  while (start > 0 && steps[start - 1].startsWith('    #')) start -= 1;
+  return [...steps.slice(0, start), ...steps.slice(end)].join('\n');
+}
+
+// Paths the warm-up never reads: a change confined to them, with the same build and prune steps, builds
+// what its base builds. Everything else (the core, the lockfile, the setup action, the scripts the build
+// calls) may change what is built, so it is measured on both sides.
+const NOT_BUILT = [/^\.github\/workflows\//, /^\.github\/actions\/warm-cache\/action\.yml$/, /^tools\/scripts\/ci-cache-[a-z-]+\.(cjs|sh)$/, /^tools\/scripts\/tests\//, /^docs\//, /\.md$/];
+
+// Whether the change builds exactly what its base builds: then two cold builds of it differ only by what
+// packing and build times leave in the bytes (two hosted builds of one tree never pack to the same byte:
+// job 164933581520, 2027-01-02, base and change both 11.11 GB and unequal), and ONE measured payload is
+// counted on both sides. An action of an unknown shape on either side is not the same.
+function sameBuild(changed, baseAction, changeAction) {
+  if (!changed.every(path => NOT_BUILT.some(known => known.test(path)))) return false;
+  try { return recipe(baseAction) === recipe(changeAction); } catch (refused) {
+    if (refused instanceof UnknownShape) return false;
+    throw refused;
+  }
+}
+
 if (require.main === module) {
   const fs = require('node:fs');
+  if (process.argv[2] === '--same-build') {
+    // <changed paths on stdin, one per line> --same-build <the base action.yml> <the change's action.yml>
+    const [base, change] = process.argv.slice(3).map(file => fs.readFileSync(file, 'utf8'));
+    const changed = fs.readFileSync(0, 'utf8').split('\n').filter(Boolean);
+    console.log(changed.length > 0 && sameBuild(changed, base, change));
+    process.exit(0);
+  }
   const [from, to] = process.argv.slice(2);
   if (!from || !to) { console.error('usage: ci-cache-base-steps.cjs <the base action.yml> <the action.yml to write>'); process.exit(2); }
   try {
@@ -57,4 +96,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { prefix, UnknownShape };
+module.exports = { prefix, recipe, sameBuild, UnknownShape };

@@ -31,6 +31,13 @@ inputs:
     description: The key the base's own setup gives its native compiler cache (the change's, where they agree).
     required: false
     default: ''
+  same-build:
+    description: >
+      'true' when the change builds exactly what its base builds (nothing the build reads changed, same
+      build and prune steps): this build's one measurement is then counted on both sides, under each side's
+      own keys. The base's separate measurement is printed beside it as a reading of build-to-build noise.
+    required: false
+    default: 'false'
   evidence-name:
     description: The artifact name of this build's compiler stream (two builds in one run need two names).
     required: false
@@ -112,6 +119,7 @@ runs:
         NATIVE_KEY: ${{ steps.setup.outputs.native-cache-key }}
         BASE_TARGET: ${{ inputs.base-target }}
         BASE_NATIVE: ${{ inputs.base-native }}
+        SAME_BUILD: ${{ inputs.same-build }}
       run: |
         set -euo pipefail
         eval "$(bash tools/scripts/ci-cache-measure.sh)"
@@ -121,6 +129,14 @@ runs:
         judged=()
         if [ "$SAVE" != true ]; then
           judged=(--against-base)
+          echo "measured: this build target=$target native=$native; its base target=${BASE_TARGET:-unmeasured} native=${BASE_NATIVE:-unmeasured}"
+          # The same build measured twice differs by packing and build times alone. One payload is then
+          # counted on both sides: the base's own build had to succeed for its keys to be here at all.
+          if [ "$SAME_BUILD" = true ] && [ -n "$BASE_TARGET" ] && [ -n "$BASE_NATIVE" ]; then
+            echo "the change builds what its base builds: build-to-build difference target=$((target - BASE_TARGET)) native=$((native - BASE_NATIVE)) bytes"
+            BASE_TARGET=$target
+            BASE_NATIVE=$native
+          fi
           # All four or none: a base half described is refused by the budget as unmeasured.
           if [ -n "$BASE_TARGET$BASE_NATIVE$BASE_NATIVE_KEY" ]; then
             judged+=(--base-unsaved "$BASE_TARGET_KEY=$BASE_TARGET" --base-unsaved "$BASE_NATIVE_KEY=$BASE_NATIVE")

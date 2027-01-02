@@ -129,7 +129,9 @@ if (require.main === module) {
   }
   const before = Object.keys(base).length ? budget(caches, ref, base) : undefined;
   const verdict = against(before, result);
-  if (before) console.log(`${gb(before.peak).padStart(6)} GB  at the save of the base (${before.lost.length} lost), ${gb(result.peak)} GB of this change (${result.lost.length} lost)`);
+  const names = lost => lost.map(cache => family(cache.key)).join(', ') || 'none';
+  console.log(`this change: peak ${result.peak} bytes, lost: ${names(result.lost)}`);
+  if (before) console.log(`its base:    peak ${before.peak} bytes, lost: ${names(before.lost)}; the change is ${result.peak - before.peak} bytes larger at the peak`);
   if (verdict === VERDICT.Fits) process.exit(0);
   if (verdict === VERDICT.NoWorse) { console.log(`::warning title=the caches do not fit, and did not before this change::${why}; ${deficit}.`); process.exit(0); }
   console.log(`::error title=the caches do not fit (${verdict})::${why}; ${deficit}. The repository keeps ${gb(result.allowance)} GB.`);
