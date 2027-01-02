@@ -167,3 +167,25 @@ fn a_dropped_lock_is_free_at_once_though_a_copy_of_its_description_lives() -> st
     drop(copy);
     Ok(())
 }
+
+// what this catches (card c80f527e, Codex 02:20Z): relief pricing a sparse KV at its logical length — the M5's
+// store measured 380.8 GB logical against 110.4 GB allocated, 3.4x — so allocated_len returns what the drive
+// holds (a hole costs nothing), and link_count says when removing this name would free no blocks at all.
+#[cfg(unix)]
+#[test]
+fn physical_accounting_sees_holes_and_links() {
+    let dir = tempfile::tempdir().expect("test: a temp dir");
+    let sparse = dir.path().join("sparse.bin");
+    let mut file = std::fs::File::create(&sparse).expect("test: the file creates");
+    file.set_len(1 << 20).expect("test: the length extends as a hole");
+    drop(file);
+    let allocated = allocated_len(&sparse).expect("test: the host layer measures");
+    assert!(allocated < 1 << 20, "a hole costs no blocks: {allocated} of 1 MiB logical");
+
+    let linked = dir.path().join("linked.bin");
+    std::fs::write(&linked, b"rows").expect("test: the file writes");
+    std::fs::hard_link(&linked, dir.path().join("linked-twin.bin")).expect("test: the second name");
+    assert_eq!(link_count(&linked).expect("test: the count reads"), 2, "two names link one content");
+    let held = allocated_len(&linked).expect("test: it measures");
+    assert!(held >= 512, "written bytes hold at least their blocks: {held}");
+}

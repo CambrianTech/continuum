@@ -459,7 +459,7 @@ impl Preserved {
 /// never be the file relief removes. Process-wide per directory: the store's own writer lock already excludes other
 /// cores (Codex on #6543), and within this process these are short, non-nesting holds.
 pub(super) fn store_gate(dir: &Path) -> std::sync::Arc<parking_lot::Mutex<()>> {
-    static GATES: parking_lot::RwLock<std::collections::HashMap<PathBuf, std::sync::Arc<parking_lot::Mutex<()>>>> = parking_lot::RwLock::new(std::collections::HashMap::new());
+    static GATES: std::sync::LazyLock<parking_lot::RwLock<std::collections::HashMap<PathBuf, std::sync::Arc<parking_lot::Mutex<()>>>>> = std::sync::LazyLock::new(|| parking_lot::RwLock::new(std::collections::HashMap::new()));
     let mut gates = GATES.write();
     gates.entry(dir.to_path_buf()).or_default().clone() // cold: a directory's gate is resolved once per stop and once per relief removal, never in service
 }

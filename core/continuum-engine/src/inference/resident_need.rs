@@ -128,13 +128,6 @@ impl Residents {
             .filter_map(|persona| inner.latest.get(&persona).map(|(hosting, revision, epoch)| Changed { persona, hosting: *hosting, revision: *revision, epoch: *epoch }))
             .collect()
     }
-
-    /// The personas whose latest hosting here says `Hosted`: who this node hosts now, as minds' own registrations
-    /// stand, before any drain (relief's Tier A asks this at removal: a mind still resident is never retired against;
-    /// card c80f527e).
-    pub fn hosted(&self) -> Vec<Uuid> {
-        self.inner.lock().latest.iter().filter_map(|(persona, (hosting, _, _))| matches!(hosting, Hosting::Hosted { .. }).then_some(*persona)).collect()
-    }
 }
 
 #[cfg(test)]
@@ -187,17 +180,5 @@ mod tests {
         assert!(snapshot.contains(&Changed { persona: AIKO, hosting: Hosting::Hosted { need: Urgency::Urgent }, revision: NeedRevision(3), epoch: HostEpoch(1) }), "the next incarnation starts from the latest");
         residents.say(BENCHY, Hosting::Hosted { need: Urgency::Want });
         assert_eq!(residents.drain()[0].epoch, HostEpoch(2), "hosted again after an unhost: a new hosting");
-    }
-
-    // what this catches (card c80f527e): relief's Tier A asking who is resident and being answered from a stale or
-    // drained view — hosted() reads the latest hosting as it stands, before any drain, updated at every say.
-    #[test]
-    fn hosted_names_the_personas_whose_latest_hosting_is_here() {
-        let residents = Residents::default();
-        residents.say(AIKO, Hosting::Hosted { need: Urgency::Content });
-        residents.say(BENCHY, Hosting::Unhosted);
-        assert_eq!(residents.hosted(), vec![AIKO], "before any drain, from the latest hosting");
-        residents.say(AIKO, Hosting::Unhosted);
-        assert!(residents.hosted().is_empty(), "her unhosting is the latest word");
     }
 }
