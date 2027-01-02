@@ -19,6 +19,8 @@ on:
       - '.github/actions/warm-cache/**'
       - 'tools/scripts/ci-cargo-freshness.cjs'
       - 'tools/scripts/ci-cache-budget.cjs'
+      - 'tools/scripts/ci-cache-measure.sh'
+      - 'tools/scripts/ci-cache-base-steps.cjs'
 
 # Read-only by default; only the job that saves on a canary push may delete the entries it replaces.
 permissions:
@@ -58,11 +60,70 @@ jobs:
           save: 'true'
           token: ${{ github.token }}
 
+  # What the pull request's base would save, measured beside the change: the base commit's own build steps
+  # (its checkout's action), on the same image, packed by the one packing script. The change is judged
+  # against this and not against the allowance alone: canary's caches already exceeded it on 2027-01-02,
+  # and every pull request that touched the cache was red for it, the two that shrank it included.
+  measure-base:
+    name: Measure the base's shared Rust build cache (nothing saved)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    concurrency:
+      group: continuum-rust-warm-cache-base-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      # The base is the first parent of the merge commit this run tests: the exact tree the change lands on.
+      - name: The commit this pull request lands on
+        id: base
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" -q '.parents[0].sha')" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.base.outputs.sha }}
+          submodules: recursive
+      # The change's own packing script, beside the base's tree: both sides are packed by the same lines.
+      - uses: actions/checkout@v4
+        with:
+          path: _change
+      # The base's steps as the base has them, up to its build and prune and no further: a failed build or
+      # prune fails this job (a base half built, or not pruned, would weigh more and flatter the change),
+      # and the base's own verdict on the allowance is never reached. A base action of another shape is refused.
+      - name: The base's build and prune steps, as an action of their own
+        run: node _change/tools/scripts/ci-cache-base-steps.cjs .github/actions/warm-cache/action.yml .github/actions/warm-cache-base/action.yml
+      - uses: ./.github/actions/warm-cache-base
+        id: built
+        with:
+          save: 'false'
+          token: ${{ github.token }}
+      - name: Measure what the base built
+        env:
+          BASE: ${{ steps.base.outputs.sha }}
+          PREFIX: ${{ steps.built.outputs.cache-prefix }}
+          NATIVE_KEY: ${{ steps.built.outputs.native-cache-key }}
+        run: |
+          set -euo pipefail
+          [ "$(git rev-parse HEAD)" = "$BASE" ] || { echo "::error::the tree measured is not the base $BASE"; exit 1; }
+          [ -n "$PREFIX" ] && [ -n "$NATIVE_KEY" ] || { echo "::error::the base's setup named no cache keys"; exit 1; }
+          eval "$(bash _change/tools/scripts/ci-cache-measure.sh)"
+          jq -n --arg sha "$BASE" --arg image "$ImageOS-$ImageVersion" --arg prefix "$PREFIX" --arg native_key "$NATIVE_KEY" \
+            --argjson target "$target" --argjson native "$native" \
+            '{sha: $sha, image: $image, prefix: $prefix, native_key: $native_key, target: $target, native: $native}' | tee base-measure.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cache-measure-base
+          path: base-measure.json
+          if-no-files-found: error
+          retention-days: 1
+
   # The same steps on a pull request that changes them, with a read-only token: it measures and
-  # saves nothing, and a newer push of the same pull request replaces the run.
+  # saves nothing, and a newer push of the same pull request replaces the run. Judged against the
+  # base measured above; with no such measurement a change that does not fit is refused.
   measure:
     name: Measure the shared Rust build cache (nothing saved)
-    if: github.event_name == 'pull_request'
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    needs: measure-base
     runs-on: ubuntu-latest
     timeout-minutes: 120
     concurrency:
@@ -71,8 +132,53 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 2
           submodules: recursive
+      - uses: actions/download-artifact@v4
+        if: needs.measure-base.result == 'success'
+        with:
+          name: cache-measure-base
+          path: ${{ runner.temp }}/base
+      # The measurement is of this run's base, on this image, or it is not used.
+      - name: The base this change is judged against
+        id: base
+        if: needs.measure-base.result == 'success'
+        env:
+          MEASURED: ${{ runner.temp }}/base/base-measure.json
+        run: |
+          set -euo pipefail
+          cat "$MEASURED"
+          [ "$(jq -r .sha "$MEASURED")" = "$(git rev-parse HEAD^1)" ] || { echo "::error::the base measured is not this change's base"; exit 1; }
+          for field in target native prefix native_key; do
+            echo "$field=$(jq -er ".$field" "$MEASURED")" >> "$GITHUB_OUTPUT"
+          done
+          # Whether this change builds exactly what that base builds: nothing the build reads changed, and
+          # the same build and prune steps.
+          # Renames are listed as a deletion and an addition: a source file moved into a place the build
+          # never opens still shows where it left.
+          git show HEAD^1:.github/actions/warm-cache/action.yml > "$RUNNER_TEMP/base-action.yml"
+          same=$(git diff --no-renames --name-only HEAD^1 HEAD | node tools/scripts/ci-cache-base-steps.cjs --same-build "$RUNNER_TEMP/base-action.yml" .github/actions/warm-cache/action.yml)
+          echo "same=$same" | tee -a "$GITHUB_OUTPUT"
+          # Two jobs of one run can land on two images (run of 421c0224: 20261214.36.1 and 20261220.41.1).
+          # A change that builds what its base builds is judged on this runner's one payload, so the base's
+          # image only labels the difference printed beside it. A change that builds something else is
+          # compared with its base's own build, and that comparison means nothing across images.
+          theirs=$(jq -r .image "$MEASURED")
+          if [ "$theirs" != "$ImageOS-$ImageVersion" ]; then
+            if [ "$same" = true ]; then
+              echo "::notice title=base measured on another image::$theirs there, $ImageOS-$ImageVersion here: the difference printed is across images"
+            else
+              echo "::error::the base was measured on $theirs and this change on $ImageOS-$ImageVersion: two builds are compared only on one image. Run both jobs again."
+              exit 1
+            fi
+          fi
       - uses: ./.github/actions/warm-cache
         with:
           save: 'false'
           token: ${{ github.token }}
+          base-target: ${{ steps.base.outputs.target }}
+          base-native: ${{ steps.base.outputs.native }}
+          base-target-prefix: ${{ steps.base.outputs.prefix }}
+          base-native-key: ${{ steps.base.outputs.native_key }}
+          same-build: ${{ steps.base.outputs.same }}
+          evidence-name: warm-cache-build-evidence-change

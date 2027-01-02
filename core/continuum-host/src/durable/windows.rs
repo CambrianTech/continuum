@@ -43,6 +43,19 @@ pub(super) fn sync_placed(dir: &cap_std::fs::Dir, name: &Path) -> io::Result<()>
     dir.open_with(name, cap_std::fs::OpenOptions::new().read(true).write(true))?.sync_all()
 }
 
+/// Refused, not guessed (the private_file precedent of card c3ac06d8): NTFS sparse accounting needs a machine to
+/// verify against, and a wrong number here is bytes relief believes it freed and never gets back. Cold-KV
+/// retirement does nothing on Windows until this is written and measured there.
+pub(super) fn allocated(_: &Path) -> io::Result<u64> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "allocated length is not measured on this OS yet"))
+}
+
+/// As above: the link count of a file is not measured on this OS yet, so no caller can know whether removing its
+/// name frees blocks. Refused rather than guessed.
+pub(super) fn links(_: &Path) -> io::Result<u64> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "link count is not measured on this OS yet"))
+}
+
 /// No directory can be synced here, so each placed file is flushed, under the same contract and the same limit
 /// as [`sync_placed`].
 pub(super) fn sync_names(dir: &cap_std::fs::Dir, names: &[std::path::PathBuf]) -> io::Result<()> {

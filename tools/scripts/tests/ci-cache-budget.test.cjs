@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { family, budget } = require('../ci-cache-budget.cjs');
+const { VERDICT, Unmeasured, family, budget, against, measured } = require('../ci-cache-budget.cjs');
 
 const REF = 'refs/heads/canary';
 const cache = (key, gb, last_accessed_at, ref = REF) => ({ id: key, key, size_in_bytes: gb * 1e9, created_at: last_accessed_at, last_accessed_at, ref });
@@ -52,4 +52,57 @@ test('a key that already exists is not saved, replaces nothing, and counts once'
   const native = cache('native-cc-ubuntu26-X64-8eb5d683b6316c48', 0.5, '2027-01-01T02:24:00Z');
   const result = budget([native, windows], REF, { [native.key]: 0.6 * 1e9 });
   assert.deepEqual([result.superseded, result.peak, result.fits], [[], 2.5e9, true]);
+});
+
+// what this catches: a pull request judged on what canary already exceeds (red for a fault it cannot
+// change, 2027-01-02), and the opposite faults: a worse change passing because the base was red too, a
+// base nobody measured read as zero, and a change that stops fitting where its base fitted.
+test('a pull request is judged against its measured base on the same listing', () => {
+  const publisher = [cache('mac-build-0958339b', 5, '2027-01-02T04:00:00Z'), cache('win-build-0958339b', 4.5, '2027-01-02T04:10:00Z')];
+  const saving = gbs => ({ [TARGET]: gbs * 1e9 });
+  const base = budget(publisher, REF, saving(5.4));
+  assert.equal(base.fits, false, 'the base already fails');
+  assert.equal(against(base, budget(publisher, REF, saving(5.4))), VERDICT.NoWorse, 'equal is not worse');
+  assert.equal(against(base, budget(publisher, REF, saving(3.5))), VERDICT.NoWorse, 'smaller, still short');
+  assert.equal(against(base, budget(publisher, REF, saving(5.5))), VERDICT.Worse, 'a larger peak');
+  assert.equal(against(undefined, budget(publisher, REF, saving(3.5))), VERDICT.BaseUnknown, 'an unmeasured base is never a pass');
+  assert.equal(against(undefined, budget(publisher, REF, saving(0.4))), VERDICT.Fits, 'a change that fits needs no base');
+  // a family the base keeps and the change loses, at a peak no larger: the listing gains a small cache the base's
+  // eviction stops short of
+  const kept = [cache('small-0958339b', 0.2, '2027-01-02T03:00:00Z'), cache('mid-0958339b', 6, '2027-01-02T03:30:00Z'), cache('late-0958339b', 3, '2027-01-02T05:00:00Z')];
+  const stops = budget(kept, REF, saving(1)); // 10.2: evicts small only
+  assert.deepEqual([stops.lost.map(c => c.key), against(stops, stops)], [['small-0958339b'], VERDICT.NoWorse]);
+  const loses = { ...stops, lost: [...stops.lost, kept[1]] };
+  assert.equal(against(stops, loses), VERDICT.Worse, 'a newly lost family at the same peak');
+  // where the base fits, the change must fit
+  const roomy = [cache('mac-build-0958339b', 3, '2027-01-02T04:00:00Z')];
+  assert.equal(against(budget(roomy, REF, saving(5)), budget(roomy, REF, saving(8))), VERDICT.Worse, 'the base fitted');
+  // a key already held is not saved again: its bytes count on neither side
+  const held = [...publisher, cache(TARGET, 5.4, '2027-01-02T04:20:00Z')];
+  assert.equal(budget(held, REF, saving(9)).peak, budget(held, REF, saving(5.4)).peak, 'held keys suppress new bytes on both sides');
+});
+
+// what this catches: a size that is not a measurement (an empty job output, `null` from a malformed
+// artifact, a fraction, zero) becoming NaN or 0 in the budget, where every comparison then passes or
+// fails by accident.
+test('a size is a positive whole number of bytes, or it is refused', () => {
+  assert.deepEqual(measured(['a-key=12', 'k=with=equals=7']), { 'a-key': 12, 'k=with=equals': 7 });
+  for (const bad of ['key=', 'key=null', 'key=NaN', 'key=1.5', 'key=0', 'key=-3', 'key=1e9', 'key= 12', '=12', 'key', `key=${'9'.repeat(20)}`]) {
+    assert.throws(() => measured([bad]), Unmeasured, bad);
+  }
+});
+
+// what this catches (Codex on #6809, 2cf6d043): the base counted under a key whose tail is a word. Its
+// family then differs from the target canary holds, which is not replaced and counts beside it: a 9 GB
+// base read as 13 GB, and an 11 GB change passed as no worse. Both sides are keyed as the workflow keys
+// them, prefix plus the tested commit, so each replaces the held target.
+test("the base and the change are the held target's family, keyed as the workflow keys them", () => {
+  const PREFIX = 'continuum-rust-target-v4-portable-Linux-X64-8eb5d683b6316c48-';
+  const tested = 'f'.repeat(40);
+  const listing = [cache('other-0958339b', 5, '2027-01-02T03:00:00Z'), cache(`${PREFIX}${'a'.repeat(40)}`, 4, '2027-01-02T04:00:00Z')];
+  const base = budget(listing, REF, { [`${PREFIX}${tested}`]: 4e9 });
+  const change = budget(listing, REF, { [`${PREFIX}${tested}`]: 6e9 });
+  assert.deepEqual([base.peak, base.fits, change.peak, change.fits], [9e9, true, 11e9, false]);
+  assert.equal(against(base, change), VERDICT.Worse, 'the base fitted and the change does not');
+  assert.equal(family(`${PREFIX}base`) === family(`${PREFIX}${tested}`), false, 'a word for a tail is another family: never key a side that way');
 });

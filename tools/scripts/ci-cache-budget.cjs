@@ -49,27 +49,74 @@ function budget(caches, ref, saving = {}) {
   return { sizes, superseded, peak, evicted, lost, total, allowance: ALLOWANCE, fits: total <= ALLOWANCE && lost.length === 0 };
 }
 
+// A pull request's verdict: it is judged against its base on the same listing, each side saving its own
+// measured sizes under fresh keys. Where the base fits, the candidate must fit. Where the base already
+// fails (canary's caches exceeded the allowance on 2027-01-02 and every pull request that touched the
+// cache was red for it, the two that shrank it included), the candidate must not make it worse: no larger
+// peak and no family lost that the base keeps. A base that was not measured is unknown, and unknown fails.
+const VERDICT = Object.freeze({ Fits: 'fits', NoWorse: 'no worse than its base', Worse: 'worse than its base', BaseUnknown: 'its base was not measured' });
+function against(base, candidate) {
+  if (candidate.fits) return VERDICT.Fits;
+  if (!base) return VERDICT.BaseUnknown;
+  if (base.fits) return VERDICT.Worse;
+  const kept = new Set(base.lost.map(cache => family(cache.key)));
+  const newlyLost = candidate.lost.some(cache => !kept.has(family(cache.key)));
+  return candidate.peak <= base.peak && !newlyLost ? VERDICT.NoWorse : VERDICT.Worse;
+}
+
+// `KEY=BYTES` pairs as a key -> bytes map. A size is a count of bytes somebody measured: a positive whole
+// number. Anything else (empty, a word, a fraction, zero) is refused here: as a number it would be NaN or
+// nothing, and every comparison after it would pass or fail by accident.
+class Unmeasured extends Error {}
+function measured(pairs) {
+  return Object.fromEntries(pairs.map(pair => {
+    const at = pair.lastIndexOf('=');
+    const [key, text] = [pair.slice(0, at), pair.slice(at + 1)];
+    if (at < 1 || !/^[1-9][0-9]*$/.test(text) || !Number.isSafeInteger(Number(text))) throw new Unmeasured(`not a key and its measured bytes: ${pair}`);
+    return [key, Number(text)];
+  }));
+}
+
 if (require.main === module) {
   const args = process.argv.slice(2);
   const option = name => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : undefined; };
   const ref = option('ref');
-  if (!ref) { console.error('usage: <the actions/caches listing of the repository, slurped> | ci-cache-budget.cjs --ref refs/heads/BRANCH [--unsaved KEY=BYTES]... [--superseded]'); process.exit(2); }
-  const extra = Object.fromEntries(args.flatMap((arg, i) => (arg === '--unsaved' ? [args[i + 1].split('=')] : [])).map(([name, bytes]) => [name, Number(bytes)]));
+  if (!ref) { console.error('usage: <the actions/caches listing of the repository, slurped> | ci-cache-budget.cjs --ref refs/heads/BRANCH [--unsaved KEY=BYTES]... [--superseded | --against-base [--base-unsaved KEY=BYTES]...]'); process.exit(2); }
+  const sized = flag => measured(args.flatMap((arg, i) => (arg === flag ? [args[i + 1]] : [])));
+  let extra;
+  let base;
+  try { extra = sized('--unsaved'); base = sized('--base-unsaved'); } catch (refused) {
+    if (!(refused instanceof Unmeasured)) throw refused;
+    console.log(`::error title=a cache size was not measured::${refused.message}`);
+    process.exit(1);
+  }
   // The listing arrives paginated and slurped into one array; a single page is one object.
   const pages = [].concat(JSON.parse(require('node:fs').readFileSync(0, 'utf8')));
-  const result = budget(pages.flatMap(page => page.actions_caches), ref, extra);
+  const caches = pages.flatMap(page => page.actions_caches);
+  const result = budget(caches, ref, extra);
   if (args.includes('--superseded')) { for (const cache of result.superseded) console.log(cache.id); process.exit(0); }
   const gb = bytes => (bytes / 1e9).toFixed(2);
   for (const [name, bytes] of [...result.sizes].sort((a, b) => b[1] - a[1])) console.log(`${gb(bytes).padStart(6)} GB  ${name}`);
   console.log(`${gb(result.peak).padStart(6)} GB  at the save on every ref (${result.superseded.length} replaced first), of ${gb(result.allowance)} GB allowed`);
   for (const cache of result.evicted) console.log(`        evicts ${gb(cache.size_in_bytes)} GB ${cache.key} (${cache.ref}, last read ${cache.last_accessed_at})`);
-  if (!result.fits) {
-    const why = result.lost.length
-      ? `the save would evict ${result.lost.map(cache => family(cache.key)).join(', ')}, which every run restores`
-      : `what is being saved cannot stay: ${gb(result.total)} GB is left after every other cache is evicted`;
-    console.log(`::error title=the caches do not fit::${why}. The repository keeps ${gb(result.allowance)} GB.`);
-    process.exit(1);
+  const deficit = `${gb(Math.max(0, result.peak - result.allowance))} GB over the allowance at the save`;
+  const why = result.lost.length
+    ? `the save would evict ${result.lost.map(cache => family(cache.key)).join(', ')}, which every run restores`
+    : `what is being saved cannot stay: ${gb(result.total)} GB is left after every other cache is evicted`;
+  // The canary save is judged alone. A pull request (--against-base) is judged against its base's own sizes.
+  if (!args.includes('--against-base')) {
+    if (!result.fits) { console.log(`::error title=the caches do not fit::${why}. The repository keeps ${gb(result.allowance)} GB.`); process.exit(1); }
+    process.exit(0);
   }
+  const before = Object.keys(base).length ? budget(caches, ref, base) : undefined;
+  const verdict = against(before, result);
+  const names = lost => lost.map(cache => family(cache.key)).join(', ') || 'none';
+  console.log(`this change: peak ${result.peak} bytes, lost: ${names(result.lost)}`);
+  if (before) console.log(`its base:    peak ${before.peak} bytes, lost: ${names(before.lost)}; the change is ${result.peak - before.peak} bytes larger at the peak`);
+  if (verdict === VERDICT.Fits) process.exit(0);
+  if (verdict === VERDICT.NoWorse) { console.log(`::warning title=the caches do not fit, and did not before this change::${why}; ${deficit}.`); process.exit(0); }
+  console.log(`::error title=the caches do not fit (${verdict})::${why}; ${deficit}. The repository keeps ${gb(result.allowance)} GB.`);
+  process.exit(1);
 }
 
-module.exports = { ALLOWANCE, family, budget };
+module.exports = { ALLOWANCE, VERDICT, Unmeasured, family, budget, against, measured };

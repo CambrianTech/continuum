@@ -12,6 +12,36 @@ inputs:
   token:
     description: A token that reads the repository's cache list, and deletes entries when save is true.
     required: true
+  base-target:
+    description: >
+      A pull request's measured base: the packed bytes of the target cache built from the commit it merges
+      into, on the same image with the same packing. Empty where no base was measured; a change that does
+      not fit is then refused as unknown, never passed.
+    required: false
+    default: ''
+  base-native:
+    description: The same, of the engine's native compiler cache.
+    required: false
+    default: ''
+  base-target-prefix:
+    description: The key prefix the base's own setup gives its target cache.
+    required: false
+    default: ''
+  base-native-key:
+    description: The key the base's own setup gives its native compiler cache (the change's, where they agree).
+    required: false
+    default: ''
+  same-build:
+    description: >
+      'true' when the change builds exactly what its base builds (nothing the build reads changed, same
+      build and prune steps): this build's one measurement is then counted on both sides, under each side's
+      own keys. The base's separate measurement is printed beside it as a reading of build-to-build noise.
+    required: false
+    default: 'false'
+  evidence-name:
+    description: The artifact name of this build's compiler stream (two builds in one run need two names).
+    required: false
+    default: warm-cache-build-evidence
 
 runs:
   using: composite
@@ -70,7 +100,7 @@ runs:
       if: always()
       uses: actions/upload-artifact@v4
       with:
-        name: warm-cache-build-evidence
+        name: ${{ inputs.evidence-name }}
         path: warm.jsonl
         if-no-files-found: ignore
         retention-days: 1
@@ -82,22 +112,38 @@ runs:
         GH_TOKEN: ${{ inputs.token }}
         SAVE: ${{ inputs.save }}
         TARGET_KEY: ${{ steps.setup.outputs.cache-prefix }}${{ github.sha }}
+        # The same commit suffix as the change's key: a key's family is the key without its hash tail, so a
+        # word there would make the base another family, and the target canary holds would count beside it.
+        BASE_TARGET_KEY: ${{ inputs.base-target-prefix }}${{ github.sha }}
+        BASE_NATIVE_KEY: ${{ inputs.base-native-key }}
         NATIVE_KEY: ${{ steps.setup.outputs.native-cache-key }}
+        BASE_TARGET: ${{ inputs.base-target }}
+        BASE_NATIVE: ${{ inputs.base-native }}
+        SAME_BUILD: ${{ inputs.same-build }}
       run: |
         set -euo pipefail
-        # As the cache action packs: a path that does not exist is left out, and a failure of
-        # tar or zstd is a failure here, never a short count.
-        packed() {
-          local present=()
-          for path in "$@"; do if [ -e "$path" ]; then present+=("$path"); fi; done
-          [ "${#present[@]}" -gt 0 ] || { echo "nothing to cache among: $*" >&2; return 1; }
-          tar --posix -cf - -P "${present[@]}" | zstd -T0 --long=30 | wc -c
-        }
-        target=$(packed /ci-target ~/.cargo/registry/index ~/.cargo/registry/cache ~/.cargo/git/db)
-        native=$(packed ~/.cache/native-cc)
+        eval "$(bash tools/scripts/ci-cache-measure.sh)"
         saving=(--ref refs/heads/canary --unsaved "$TARGET_KEY=$target" --unsaved "$NATIVE_KEY=$native")
+        # The canary save is judged alone against the allowance. A pull request is judged against its base,
+        # measured by the run's other job: it cannot change what canary already holds, only not add to it.
+        judged=()
+        if [ "$SAVE" != true ]; then
+          judged=(--against-base)
+          echo "measured: this build target=$target native=$native; its base target=${BASE_TARGET:-unmeasured} native=${BASE_NATIVE:-unmeasured}"
+          # The same build measured twice differs by packing and build times alone. One payload is then
+          # counted on both sides: the base's own build had to succeed for its keys to be here at all.
+          if [ "$SAME_BUILD" = true ] && [ -n "$BASE_TARGET" ] && [ -n "$BASE_NATIVE" ]; then
+            echo "the change builds what its base builds: build-to-build difference target=$((target - BASE_TARGET)) native=$((native - BASE_NATIVE)) bytes"
+            BASE_TARGET=$target
+            BASE_NATIVE=$native
+          fi
+          # All four or none: a base half described is refused by the budget as unmeasured.
+          if [ -n "$BASE_TARGET$BASE_NATIVE$BASE_NATIVE_KEY" ]; then
+            judged+=(--base-unsaved "$BASE_TARGET_KEY=$BASE_TARGET" --base-unsaved "$BASE_NATIVE_KEY=$BASE_NATIVE")
+          fi
+        fi
         gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100" > caches.json
-        node tools/scripts/ci-cache-budget.cjs "${saving[@]}" < caches.json
+        node tools/scripts/ci-cache-budget.cjs "${saving[@]}" "${judged[@]}" < caches.json
         # The entries this save replaces go first, so the peak is the one the budget counted. A key
         # that is already saved (the compiler cache's is the same on every push) replaces nothing.
         if [ "$SAVE" = true ]; then
