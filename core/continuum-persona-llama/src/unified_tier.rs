@@ -36,7 +36,7 @@ mod paging;
 mod sampling;
 pub use paging::{worth_a_row, Held};
 pub use gene_block::GeneBlock;
-pub use kv_home::{KvCopied, KvHome, LiveFiles};
+pub use kv_home::{KvCopied, KvHandedOver, KvHome, LiveFiles};
 pub use lesson::Learns;
 use graphs::{KeptGraphs, Resident};
 use kv_home::KvMemory;
@@ -130,6 +130,17 @@ pub struct Blocks {
     kept: kept::KeptSlabs,
 }
 
+/// What a stop's hand-over of one mind's blocks did and what each stage cost. `kv` is `None` when her record
+/// holds her rows and no file of hers was named.
+#[derive(Debug, Clone, Copy)]
+pub struct BlocksHandedOver {
+    pub kv: Option<KvHandedOver>,
+    pub sight: std::time::Duration,
+    pub record_write: std::time::Duration,
+    pub record_fence: std::time::Duration,
+    pub release: std::time::Duration,
+}
+
 /// Why a stop could not hand a mind's blocks over (UNIFIED-PAGING slice 2). The manifest's last
 /// generation stands; the stop reports her as not preserved.
 #[derive(Debug, thiserror::Error)]
@@ -184,15 +195,24 @@ impl Blocks {
     /// `record`, stamped with the stop's `generation` and made durable. Then, where her storage is her
     /// mapped file: the fork's view of it released, every dirty page written and the file synced, the
     /// mapping dropped and the file renamed to `kv`. Returns whether `kv` now holds her rows (otherwise her
-    /// record does). Her unit is parked, never bound, when a caller holds her blocks; this consumes them,
-    /// so nothing views her file after.
-    pub fn hand_over(self, record: &std::path::Path, kv: &std::path::Path, generation: u64) -> Result<bool, HandOverRefusal> {
+    /// record does) and what each stage cost. Her unit is parked, never bound, when a caller holds her blocks;
+    /// this consumes them, so nothing views her file after.
+    pub fn hand_over(self, record: &std::path::Path, kv: &std::path::Path, generation: u64) -> Result<BlocksHandedOver, HandOverRefusal> {
+        let began = std::time::Instant::now();
         self.sight.durable()?;
+        let sight = began.elapsed();
+        let writing = std::time::Instant::now();
         self.native.write_file(record, generation)?;
+        let record_write = writing.elapsed();
+        let fencing = std::time::Instant::now();
         continuum_host::durable::fence_path(record)?;
+        let record_fence = fencing.elapsed();
         let Blocks { native, mut memory, .. } = self;
+        let releasing = std::time::Instant::now();
         drop(native); // the fork's tensors over her mapping go before the mapping does
-        Ok(memory.hand_over(kv)?)
+        let release = releasing.elapsed();
+        let kv = memory.hand_over(kv)?;
+        Ok(BlocksHandedOver { kv, sight, record_write, record_fence, release })
     }
 
     /// Hand her checkpoint over beside her blocks, before [`Self::hand_over`] consumes them: written at `name` in

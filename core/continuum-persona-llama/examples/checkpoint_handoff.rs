@@ -183,7 +183,7 @@ fn run() -> Result<(), String> {
         let mut placing = Placing::in_dir(&preserved).map_err(|e| e.to_string())?;
         blocks.hand_over_checkpoint(&checkpoint, Path::new("her.ckp"), generation, &mut placing).map_err(|e| e.to_string())?;
         placing.fence().map_err(|e| e.to_string())?;
-        let in_kv = blocks.hand_over(&record, &kv, generation).map_err(|e| e.to_string())?;
+        let in_kv = blocks.hand_over(&record, &kv, generation).map_err(|e| e.to_string())?.kv.is_some();
         (in_kv, view_end)
     }; // the old core ends
     if view_end as usize + 1 != view.len() {
@@ -355,7 +355,7 @@ fn run() -> Result<(), String> {
             manifest.push_str(&format!("{} {} {} {} {} {} {} {} {}\n", at.slot, at.end, ckp_name(at.end as u32, place), at.slab, at.slab_bytes, at.place.at, at.place.len, hex_of(rows.bytes()), hex_of(&outer)));
         }
         continuum_host::durable::write_replace(&ladder_dir.join("manifest.txt"), manifest.as_bytes()).map_err(|e| e.to_string())?;
-        let in_kv2 = blocks.hand_over(&ladder_record, &ladder_kv, gen2).map_err(|e| e.to_string())?;
+        let in_kv2 = blocks.hand_over(&ladder_record, &ladder_kv, gen2).map_err(|e| e.to_string())?.kv.is_some();
         (e_end, f_end, crossed, header_only, in_kv2, old_way)
     }; // the old ladder core ends
     let ladder_in_kv = in_kv2.then_some(ladder_kv);

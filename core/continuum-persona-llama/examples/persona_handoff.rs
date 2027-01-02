@@ -123,7 +123,7 @@ fn run() -> Result<(), String> {
         let mut blocks = tier.blocks_for(her).map_err(|e| e.to_string())?;
         let (tokens, at) = run_turn(&mut tier, her, &mut blocks, Turn::first(&prompt, decode_tokens))?;
         let t = Instant::now();
-        let in_kv = blocks.hand_over(&record, &kv, generation).map_err(|e| e.to_string())?;
+        let in_kv = blocks.hand_over(&record, &kv, generation).map_err(|e| e.to_string())?.kv.is_some();
         let handed_ms = t.elapsed().as_secs_f64() * 1e3;
         if in_kv != kv.exists() {
             return Err(format!("hand-over said her rows are in a KV file: {in_kv}, and a KV file at the preserved path: {}", kv.exists()));
