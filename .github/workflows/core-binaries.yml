@@ -226,7 +226,10 @@ jobs:
           FAMILY: v0-rust-core-binaries-${{ matrix.platform }}-build
         run: |
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100" > "$RUNNER_TEMP/caches.json"
-          for id in $(node tools/scripts/ci-cache-stale.cjs "$GITHUB_REF" "$FAMILY" < "$RUNNER_TEMP/caches.json"); do
+          # Named before the loop: a selector that fails (a listing that is not JSON) stops the step here, where a
+          # failure inside the loop's own substitution would be an empty list and a green step (Codex on #6811).
+          stale=$(node tools/scripts/ci-cache-stale.cjs "$GITHUB_REF" "$FAMILY" < "$RUNNER_TEMP/caches.json")
+          for id in $stale; do
             # Another leg's cleanup or the repository's own eviction can take a listed entry first: gone is
             # what this wanted. Any other refusal (a missing permission above all) fails the step.
             if ! out=$(gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" 2>&1); then
@@ -629,7 +632,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100" > "$RUNNER_TEMP/caches.json"
-          for id in $(node tools/scripts/ci-cache-stale.cjs "$GITHUB_REF" v0-rust-core-binaries-windows-x86_64-cli < "$RUNNER_TEMP/caches.json"); do
+          # Named before the loop: a selector that fails (a listing that is not JSON) stops the step here, where a
+          # failure inside the loop's own substitution would be an empty list and a green step (Codex on #6811).
+          stale=$(node tools/scripts/ci-cache-stale.cjs "$GITHUB_REF" v0-rust-core-binaries-windows-x86_64-cli < "$RUNNER_TEMP/caches.json")
+          for id in $stale; do
             # Another leg's cleanup or the repository's own eviction can take a listed entry first: gone is
             # what this wanted. Any other refusal (a missing permission above all) fails the step.
             if ! out=$(gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" 2>&1); then
