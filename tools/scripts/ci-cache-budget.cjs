@@ -67,28 +67,55 @@ function stale(caches, ref, prefix) {
   return [...mine.values()].filter(cache => newest.get(family(cache.key)).id !== cache.id);
 }
 
+// A pull request's verdict: it is judged against its base on the same listing, each side saving its own
+// measured sizes under fresh keys. Where the base fits, the candidate must fit. Where the base already
+// fails (canary's caches exceeded the allowance on 2027-01-02 and every pull request that touched the
+// cache was red for it, the two that shrank it included), the candidate must not make it worse: no larger
+// peak and no family lost that the base keeps. A base that was not measured is unknown, and unknown fails.
+const VERDICT = Object.freeze({ Fits: 'fits', NoWorse: 'no worse than its base', Worse: 'worse than its base', BaseUnknown: 'its base was not measured' });
+function against(base, candidate) {
+  if (candidate.fits) return VERDICT.Fits;
+  if (!base) return VERDICT.BaseUnknown;
+  if (base.fits) return VERDICT.Worse;
+  const kept = new Set(base.lost.map(cache => family(cache.key)));
+  const newlyLost = candidate.lost.some(cache => !kept.has(family(cache.key)));
+  return candidate.peak <= base.peak && !newlyLost ? VERDICT.NoWorse : VERDICT.Worse;
+}
+
 if (require.main === module) {
   const args = process.argv.slice(2);
   const option = name => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : undefined; };
   const ref = option('ref');
-  if (!ref) { console.error('usage: <the actions/caches listing of the repository, slurped> | ci-cache-budget.cjs --ref refs/heads/BRANCH [--unsaved KEY=BYTES]... [--superseded] | --stale FAMILY_PREFIX'); process.exit(2); }
-  const extra = Object.fromEntries(args.flatMap((arg, i) => (arg === '--unsaved' ? [args[i + 1].split('=')] : [])).map(([name, bytes]) => [name, Number(bytes)]));
+  if (!ref) { console.error('usage: <the actions/caches listing of the repository, slurped> | ci-cache-budget.cjs --ref refs/heads/BRANCH [--unsaved KEY=BYTES]... [--superseded | --against-base [--base-unsaved KEY=BYTES]...] | --stale FAMILY_PREFIX'); process.exit(2); }
+  const sized = flag => Object.fromEntries(args.flatMap((arg, i) => (arg === flag ? [args[i + 1].split('=')] : [])).map(([name, bytes]) => [name, Number(bytes)]));
+  const extra = sized('--unsaved');
   // The listing arrives paginated and slurped into one array; a single page is one object.
   const pages = [].concat(JSON.parse(require('node:fs').readFileSync(0, 'utf8')));
   if (option('stale')) { for (const cache of stale(pages.flatMap(page => page.actions_caches), ref, option('stale'))) console.log(cache.id); process.exit(0); }
-  const result = budget(pages.flatMap(page => page.actions_caches), ref, extra);
+  const caches = pages.flatMap(page => page.actions_caches);
+  const result = budget(caches, ref, extra);
   if (args.includes('--superseded')) { for (const cache of result.superseded) console.log(cache.id); process.exit(0); }
   const gb = bytes => (bytes / 1e9).toFixed(2);
   for (const [name, bytes] of [...result.sizes].sort((a, b) => b[1] - a[1])) console.log(`${gb(bytes).padStart(6)} GB  ${name}`);
   console.log(`${gb(result.peak).padStart(6)} GB  at the save on every ref (${result.superseded.length} replaced first), of ${gb(result.allowance)} GB allowed`);
   for (const cache of result.evicted) console.log(`        evicts ${gb(cache.size_in_bytes)} GB ${cache.key} (${cache.ref}, last read ${cache.last_accessed_at})`);
-  if (!result.fits) {
-    const why = result.lost.length
-      ? `the save would evict ${result.lost.map(cache => family(cache.key)).join(', ')}, which every run restores`
-      : `what is being saved cannot stay: ${gb(result.total)} GB is left after every other cache is evicted`;
-    console.log(`::error title=the caches do not fit::${why}. The repository keeps ${gb(result.allowance)} GB.`);
-    process.exit(1);
+  const deficit = `${gb(Math.max(0, result.peak - result.allowance))} GB over the allowance at the save`;
+  const why = result.lost.length
+    ? `the save would evict ${result.lost.map(cache => family(cache.key)).join(', ')}, which every run restores`
+    : `what is being saved cannot stay: ${gb(result.total)} GB is left after every other cache is evicted`;
+  // The canary save is judged alone. A pull request (--against-base) is judged against its base's own sizes.
+  if (!args.includes('--against-base')) {
+    if (!result.fits) { console.log(`::error title=the caches do not fit::${why}. The repository keeps ${gb(result.allowance)} GB.`); process.exit(1); }
+    process.exit(0);
   }
+  const measured = sized('--base-unsaved');
+  const base = Object.keys(measured).length ? budget(caches, ref, measured) : undefined;
+  const verdict = against(base, result);
+  if (base) console.log(`${gb(base.peak).padStart(6)} GB  at the save of the base (${base.lost.length} lost), ${gb(result.peak)} GB of this change (${result.lost.length} lost)`);
+  if (verdict === VERDICT.Fits) process.exit(0);
+  if (verdict === VERDICT.NoWorse) { console.log(`::warning title=the caches do not fit, and did not before this change::${why}; ${deficit}.`); process.exit(0); }
+  console.log(`::error title=the caches do not fit (${verdict})::${why}; ${deficit}. The repository keeps ${gb(result.allowance)} GB.`);
+  process.exit(1);
 }
 
-module.exports = { ALLOWANCE, family, budget, stale };
+module.exports = { ALLOWANCE, VERDICT, family, budget, stale, against };

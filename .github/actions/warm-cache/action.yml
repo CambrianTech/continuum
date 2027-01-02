@@ -12,6 +12,21 @@ inputs:
   token:
     description: A token that reads the repository's cache list, and deletes entries when save is true.
     required: true
+  base-target:
+    description: >
+      A pull request's measured base: the packed bytes of the target cache built from the commit it merges
+      into, on the same image with the same packing. Empty where no base was measured; a change that does
+      not fit is then refused as unknown, never passed.
+    required: false
+    default: ''
+  base-native:
+    description: The same, of the engine's native compiler cache.
+    required: false
+    default: ''
+  evidence-name:
+    description: The artifact name of this build's compiler stream (two builds in one run need two names).
+    required: false
+    default: warm-cache-build-evidence
 
 runs:
   using: composite
@@ -70,7 +85,7 @@ runs:
       if: always()
       uses: actions/upload-artifact@v4
       with:
-        name: warm-cache-build-evidence
+        name: ${{ inputs.evidence-name }}
         path: warm.jsonl
         if-no-files-found: ignore
         retention-days: 1
@@ -82,22 +97,25 @@ runs:
         GH_TOKEN: ${{ inputs.token }}
         SAVE: ${{ inputs.save }}
         TARGET_KEY: ${{ steps.setup.outputs.cache-prefix }}${{ github.sha }}
+        BASE_TARGET_KEY: ${{ steps.setup.outputs.cache-prefix }}base
         NATIVE_KEY: ${{ steps.setup.outputs.native-cache-key }}
+        BASE_TARGET: ${{ inputs.base-target }}
+        BASE_NATIVE: ${{ inputs.base-native }}
       run: |
         set -euo pipefail
-        # As the cache action packs: a path that does not exist is left out, and a failure of
-        # tar or zstd is a failure here, never a short count.
-        packed() {
-          local present=()
-          for path in "$@"; do if [ -e "$path" ]; then present+=("$path"); fi; done
-          [ "${#present[@]}" -gt 0 ] || { echo "nothing to cache among: $*" >&2; return 1; }
-          tar --posix -cf - -P "${present[@]}" | zstd -T0 --long=30 | wc -c
-        }
-        target=$(packed /ci-target ~/.cargo/registry/index ~/.cargo/registry/cache ~/.cargo/git/db)
-        native=$(packed ~/.cache/native-cc)
+        eval "$(bash tools/scripts/ci-cache-measure.sh)"
         saving=(--ref refs/heads/canary --unsaved "$TARGET_KEY=$target" --unsaved "$NATIVE_KEY=$native")
+        # The canary save is judged alone against the allowance. A pull request is judged against its base,
+        # measured by the run's other job: it cannot change what canary already holds, only not add to it.
+        judged=()
+        if [ "$SAVE" != true ]; then
+          judged=(--against-base)
+          if [ -n "$BASE_TARGET" ] && [ -n "$BASE_NATIVE" ]; then
+            judged+=(--base-unsaved "$BASE_TARGET_KEY=$BASE_TARGET" --base-unsaved "$NATIVE_KEY=$BASE_NATIVE")
+          fi
+        fi
         gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100" > caches.json
-        node tools/scripts/ci-cache-budget.cjs "${saving[@]}" < caches.json
+        node tools/scripts/ci-cache-budget.cjs "${saving[@]}" "${judged[@]}" < caches.json
         # The entries this save replaces go first, so the peak is the one the budget counted. A key
         # that is already saved (the compiler cache's is the same on every push) replaces nothing.
         if [ "$SAVE" = true ]; then

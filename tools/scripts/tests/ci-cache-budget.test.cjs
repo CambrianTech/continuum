@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { family, budget, stale } = require('../ci-cache-budget.cjs');
+const { VERDICT, family, budget, stale, against } = require('../ci-cache-budget.cjs');
 
 const REF = 'refs/heads/canary';
 const cache = (key, gb, last_accessed_at, ref = REF) => ({ id: key, key, size_in_bytes: gb * 1e9, created_at: last_accessed_at, last_accessed_at, ref });
@@ -74,4 +74,32 @@ test('only the entries a newer one of their family replaced are stale', () => {
   const [older, newer] = caches;
   assert.deepEqual(stale([newer, { ...newer }], REF, 'v0-rust-core-binaries-'), [], 'the newest listed twice is not its own older copy');
   assert.deepEqual(stale([older, newer, { ...older }, { ...newer }], REF, 'v0-rust-core-binaries-').map(c => c.id), [older.id], 'the older one, once');
+});
+
+// what this catches: a pull request judged on what canary already exceeds (red for a fault it cannot
+// change, 2027-01-02), and the opposite faults: a worse change passing because the base was red too, a
+// base nobody measured read as zero, and a change that stops fitting where its base fitted.
+test('a pull request is judged against its measured base on the same listing', () => {
+  const publisher = [cache('mac-build-0958339b', 5, '2027-01-02T04:00:00Z'), cache('win-build-0958339b', 4.5, '2027-01-02T04:10:00Z')];
+  const saving = gbs => ({ [TARGET]: gbs * 1e9 });
+  const base = budget(publisher, REF, saving(5.4));
+  assert.equal(base.fits, false, 'the base already fails');
+  assert.equal(against(base, budget(publisher, REF, saving(5.4))), VERDICT.NoWorse, 'equal is not worse');
+  assert.equal(against(base, budget(publisher, REF, saving(3.5))), VERDICT.NoWorse, 'smaller, still short');
+  assert.equal(against(base, budget(publisher, REF, saving(5.5))), VERDICT.Worse, 'a larger peak');
+  assert.equal(against(undefined, budget(publisher, REF, saving(3.5))), VERDICT.BaseUnknown, 'an unmeasured base is never a pass');
+  assert.equal(against(undefined, budget(publisher, REF, saving(0.4))), VERDICT.Fits, 'a change that fits needs no base');
+  // a family the base keeps and the change loses, at a peak no larger: the listing gains a small cache the base's
+  // eviction stops short of
+  const kept = [cache('small-0958339b', 0.2, '2027-01-02T03:00:00Z'), cache('mid-0958339b', 6, '2027-01-02T03:30:00Z'), cache('late-0958339b', 3, '2027-01-02T05:00:00Z')];
+  const stops = budget(kept, REF, saving(1)); // 10.2: evicts small only
+  assert.deepEqual([stops.lost.map(c => c.key), against(stops, stops)], [['small-0958339b'], VERDICT.NoWorse]);
+  const loses = { ...stops, lost: [...stops.lost, kept[1]] };
+  assert.equal(against(stops, loses), VERDICT.Worse, 'a newly lost family at the same peak');
+  // where the base fits, the change must fit
+  const roomy = [cache('mac-build-0958339b', 3, '2027-01-02T04:00:00Z')];
+  assert.equal(against(budget(roomy, REF, saving(5)), budget(roomy, REF, saving(8))), VERDICT.Worse, 'the base fitted');
+  // a key already held is not saved again: its bytes count on neither side
+  const held = [...publisher, cache(TARGET, 5.4, '2027-01-02T04:20:00Z')];
+  assert.equal(budget(held, REF, saving(9)).peak, budget(held, REF, saving(5.4)).peak, 'held keys suppress new bytes on both sides');
 });
