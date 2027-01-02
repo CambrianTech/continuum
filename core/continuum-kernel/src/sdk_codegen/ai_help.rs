@@ -97,7 +97,20 @@ fn depth(name: &str) -> usize {
 /// the schema), then an argument list. A pure function of the command's declaration: its name
 /// (through the function her tool list is named by), description and params schema.
 pub fn render_ai_help(command: &CommandDescriptor) -> String {
-    render_manual(command.name, command.description, &command.params_schema)
+    let manual = render_manual(command.name, command.description, &command.params_schema);
+    if command.native {
+        return manual;
+    }
+    // A verb outside her listed tools becomes callable when she asks for its manual (`tool_head::found_by_finder`),
+    // and her prompt's tool list does not change (a context is a FIFO). Without these words she read the manual,
+    // found no such function in her list and made no call: the M5, 2027-01-02, builds 12291e21eb and 9954e02690,
+    // 64 turns holding such a verb, 0 calls opened (`inference.generate.exit`, `tail_marked`), card 21601ad6.
+    let offered = wire_name(command.name);
+    format!(
+        "{manual}\n\n`{offered}` is not in the tool list you were given at the start, and that is expected: asking for \
+         this manual made it callable. From your next step, call `{offered}` as a tool call, exactly the way you call \
+         any tool in that list."
+    )
 }
 
 /// [`render_ai_help`] over the declaration's parts.
@@ -618,5 +631,18 @@ mod tests {
         let (name, args) = super::super::read_call(&out).expect("the example reads back as a call");
         assert_eq!(name, "code_list", "the name her tool list offers (its path), never the slash form");
         assert_eq!(args.get("path"), Some(&json!("<replace-with-string>")));
+    }
+
+    // what this catches: a verb outside her listed tools whose manual does not say it is callable now. She read
+    // the manual, saw no such function in her list, and never opened a call (the M5, 2027-01-02, card 21601ad6:
+    // 64 turns holding such a verb, 0 calls). A listed tool's manual must not carry the sentence: it would be false.
+    #[test]
+    fn a_verb_outside_her_list_is_told_it_is_callable_now() {
+        let commands = super::super::command_registry();
+        let outside = commands.iter().find(|c| !c.native).expect("a command outside the native list");
+        let listed = commands.iter().find(|c| c.native).expect("a native command");
+        let said = render_ai_help(outside);
+        assert!(said.contains("made it callable") && said.contains(&format!("call `{}` as a tool call", wire_name(outside.name))), "{said}");
+        assert!(!render_ai_help(listed).contains("made it callable"), "a listed tool is not told it was missing");
     }
 }
