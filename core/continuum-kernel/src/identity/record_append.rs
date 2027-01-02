@@ -98,6 +98,8 @@ pub enum AppendRefusal {
     /// back and nothing is given.
     #[error("who holds the run's seats could not be read: {0}")]
     SeatsUnread(#[source] Box<dyn std::error::Error + Send + Sync>),
+    #[error("this node's clock reads {0:?}, which is not a time the record's format writes")]
+    ClockUnspelled(String),
     #[error("{0}: each seat is named once, with its own card")]
     SeatsListedTwice(#[from] continuum_workspec::keeper::ListedTwice),
     #[error("this entry is written for work she does not hold: {0}")]
@@ -470,6 +472,16 @@ mod tests {
             }
         }
 
+        /// A board that marks that it was asked.
+        struct Asked<'a>(SeatHeld, &'a std::cell::Cell<bool>);
+
+        impl Seats for Asked<'_> {
+            fn held(&self) -> Result<Vec<Seat<'_>>, Box<dyn std::error::Error + Send + Sync>> {
+                self.1.set(true);
+                Ok(vec![Seat { seat: "analyst", card: CARD, held: self.0 }])
+            }
+        }
+
         /// A board that lists its one seat twice.
         struct Twice(SeatHeld);
 
@@ -541,7 +553,18 @@ mod tests {
             assert!(matches!(keeper.keep(&record, "r.1", &twice), Err(AppendRefusal::SeatsListedTwice(_))));
             assert_eq!(bytes(), before);
             // a pass timed after her vouch would have lapsed judges by that time, not by the record's last entry
-            assert!(matches!(keeper.keep_as_of(&record, "r.1", &board, "2999-01-01T00:00:00Z"), Ok(Kept { withdrew: 0, vouched: 0, .. })), "no end on a pass's vouch: still settled");
+            assert!(matches!(keeper.keep_as_of(&record, "r.1", &board, || "2999-01-01T00:00:00Z".to_owned()), Ok(Kept { withdrew: 0, vouched: 0, .. })), "no end on a pass's vouch: still settled"); // cold: a test clock
+            // the clock is asked only after the board has answered, and a clock the format cannot write refuses
+            // the pass with the record unchanged
+            let asked = std::cell::Cell::new(false);
+            let ordered = Asked(by(2, true), &asked);
+            let before = bytes();
+            let clock = || {
+                assert!(asked.get(), "the clock was read before the board");
+                "not a time".to_owned() // cold: a test clock
+            };
+            assert!(matches!(keeper.keep_as_of(&record, "r.1", &ordered, clock), Err(AppendRefusal::ClockUnspelled(_))));
+            assert_eq!(bytes(), before);
 
             // released: taken back, nothing given, and she no longer writes
             board.says(Some(SeatHeld::Vacant));

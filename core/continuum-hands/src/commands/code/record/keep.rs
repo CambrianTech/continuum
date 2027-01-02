@@ -28,6 +28,17 @@ use crate::code::path_security::PathSecurity;
 use crate::modules::code::CodeState;
 use crate::sdk_codegen::CommandError;
 
+/// A document's id as her manual shows it: a string, with an example that reads as an id and names no
+/// document, so a copied call fails on what it names and never on its shape.
+fn document_id(_: &mut schemars::gen::SchemaGenerator) -> schemars::schema::Schema {
+    let names_nothing = continuum_workspec::Id::of(&[]).to_string(); // cold: once, when the contract is published
+    schemars::schema::Schema::Object(schemars::schema::SchemaObject {
+        instance_type: Some(schemars::schema::InstanceType::String.into()),
+        metadata: Some(Box::new(schemars::schema::Metadata { examples: vec![serde_json::Value::String(names_nothing)], ..Default::default() })),
+        ..Default::default()
+    })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
 #[ts(export, export_to = "../../../protocol/typescript/code/RecordOpenParams.ts")]
 pub struct RecordOpenParams {
@@ -37,11 +48,11 @@ pub struct RecordOpenParams {
     pub run: String,
     /// The order this run fills: the id of its document (`sha256:` and 64 hex digits).
     #[ts(type = "string")]
-    #[schemars(with = "String")]
+    #[schemars(schema_with = "document_id")]
     pub order: continuum_workspec::Id,
     /// The recipe the order names: the id of its document.
     #[ts(type = "string")]
-    #[schemars(with = "String")]
+    #[schemars(schema_with = "document_id")]
     pub recipe: continuum_workspec::Id,
     /// The seats the recipe lets decide: once claimed, they may vouch too. None: you alone vouch.
     #[serde(default)]
