@@ -69,6 +69,8 @@ pub mod conformance;
 pub mod emit;
 pub mod events;
 pub mod handler;
+mod herself;
+pub use herself::NotHerself;
 mod refusal;
 pub use refusal::{Category, CommandId, NextCall, NextCallArgs, NextMoves, NoMove, Refusal, RefusalCause};
 mod verb_ref;

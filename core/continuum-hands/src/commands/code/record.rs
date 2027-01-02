@@ -128,9 +128,8 @@ crate::action_command! {
     output: RecordAppendResult,
     run(this, ctx, p) => {
         // her immutable id, never a display name: no identity, no signature
-        let Some(persona) = this.state.acting.acting_peer_id(ctx) else {
-            return Err(CommandError::Internal("no acting identity yet: a record entry is signed as someone".into()));
-        };
+        // and never the node's in her place: a call that is not hers is refused (`Ctx::herself`)
+        let persona = ctx.herself()?.as_uuid();
         let root = workspace_root_for(&this.state, ctx).await?;
         let record = match PathSecurity::new(&root).and_then(|within| within.validate_write(&p.record)) {
             Ok(record) => record,
@@ -163,6 +162,34 @@ crate::action_command! {
             Err(NotSigned::Key(refusal)) => Err(CommandError::Internal(refusal.to_string())), // cold: her key file refused, once per call
             Err(NotSigned::Entry(AppendRefusal::Io(failed))) => Err(CommandError::Internal(failed.to_string())), // cold: a failed call
             Err(NotSigned::Entry(refusal)) => Err(refused(NotAppended::Refused(refusal), named)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sdk_codegen::{ActionCommand, Ctx, NotHerself};
+
+    // what this catches: an entry signed as the node. The acting resolver answers a call with no caller,
+    // or from a socket nobody signed, as the operator, so a shell in her workspace would have signed with
+    // the node's key. Both are refused before the workspace, her key file or the record is touched: the
+    // state here has no workspace and no boards, and a call that got that far would fail another way.
+    #[tokio::test]
+    async fn a_call_that_is_not_a_mind_of_this_node_signs_nothing() {
+        let unsigned = crate::routing::CallerIdentity::ws(PeerId::from_uuid(uuid::Uuid::nil()));
+        for (caller, not) in [(None, NotHerself::NoCaller), (Some(unsigned), NotHerself::NotAMindHere)] {
+            let append = CodeRecordAppend { state: crate::test_acting::state_with_default_policy(tokio::runtime::Handle::current()) };
+            let entry = RecordAppendParams {
+                card: uuid::Uuid::from_u128(1),
+                record: "run.jsonl".into(),
+                run: "run".into(),
+                kind: "produced".into(),
+                body: serde_json::Map::new(),
+            };
+            let refused = append.run(&Ctx { caller, ..Ctx::default() }, entry).await;
+            // the refusal is this one by name, not another denial met further in
+            assert!(matches!(refused, Err(CommandError::Refused(why)) if why.category() == Category::Denied && why.cause().to_string() == not.to_string()));
         }
     }
 }

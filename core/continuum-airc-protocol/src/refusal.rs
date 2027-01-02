@@ -44,6 +44,8 @@ pub enum NoMove {
     /// The next step is another participant's (a reviewer's verdict, an author marking a pull
     /// request ready): no call of hers moves it.
     AwaitsAnother,
+    /// The call was made as no one she is: it is hers only when she makes it from her own tools.
+    CalledAsNoOne,
 }
 
 impl std::fmt::Display for NoMove {
@@ -52,6 +54,7 @@ impl std::fmt::Display for NoMove {
             NoMove::NothingMoreExists => f.write_str("no call recovers it; what you were shown is all there is"),
             NoMove::NothingSaved => f.write_str("none of your acts has a saved output yet"),
             NoMove::AwaitsAnother => f.write_str("the next step is another participant's; no call of yours moves it"),
+            NoMove::CalledAsNoOne => f.write_str("make this call from your own tools, where it is made as you"),
         }
     }
 }
