@@ -331,7 +331,9 @@ impl Preserved {
         self.take_custody(persona).map_err(HandOverError::Custody)?;
         let tokens = generation.tokens(persona);
         // her history's own bytes, written as they lie in memory: no per-token encode, no staging copy
+        let writing = std::time::Instant::now();
         continuum_host::durable::write_replace(&self.path(&tokens), bytemuck::cast_slice(held)).map_err(HandOverError::Tokens)?;
+        let tokens_took = writing.elapsed();
         // her checkpoints before her blocks go: the fork checks each against them as they are; one that is not written
         // is a probe, and the rest still go
         let began = std::time::Instant::now();
@@ -436,9 +438,14 @@ impl Preserved {
             continuum_base::probe!(class = "persona.engine.checkpoint_not_preserved", persona = %persona, end = end, slot = ?slot, why = %why, "a checkpoint of hers was not handed over; a rewind past it after the restart re-prefills from the one below"); // cold: a stop-time loss, once per point
         }
         let checkpoints = crossed; // cold: every point the manifest will name is durable beside its header before it can
-        continuum_base::probe!(class = "persona.engine.checkpoints_preserved", persona = %persona, count = checkpoints.len() as u64, bytes, took_ms = began.elapsed().as_millis() as u64, warm_attempted = cost.warm_attempted, warm_crossed = cost.warm_crossed, warm_bytes = cost.warm_bytes, warm_ms = cost.warm.as_millis() as u64, sealed_attempted = cost.sealed_attempted, sealed_crossed = cost.sealed_crossed, sealed_fresh = cost.sealed_fresh, sealed_known = cost.sealed_known, sealed_claimed = cost.sealed_claimed, proved_at_rewind = proved, sealed_header_ms = cost.sealed_headers.as_millis() as u64, slab_ms = cost.slabs.as_millis() as u64, slab_digest_ms = within.digested.as_millis() as u64, slab_digest_bytes = within.digested_bytes, slab_flush_ms = within.flushed.as_millis() as u64, slab_name_ms = within.named.as_millis() as u64, companion_ms = cost.companions.as_millis() as u64, names_ms = cost.names.as_millis() as u64, "her checkpoints handed over with her blocks");
         let (record, kv) = (generation.record(persona), generation.kv(persona));
-        let in_kv = blocks.hand_over(&self.path(&record), &self.path(&kv), generation.number())?;
+        // her blocks last (record durable, KV synced, unmapped and renamed), timed with her history's write beside her
+        // checkpoints: on the M5's 00:17Z stop of 2027-01-02 these two were about 40 s of 55 s over 50 streams, unsaid
+        let checkpoints_took = began.elapsed();
+        let moving = std::time::Instant::now();
+        let moved = blocks.hand_over(&self.path(&record), &self.path(&kv), generation.number());
+        continuum_base::probe!(class = "persona.engine.checkpoints_preserved", persona = %persona, count = checkpoints.len() as u64, bytes, took_ms = checkpoints_took.as_millis() as u64, tokens_ms = tokens_took.as_millis() as u64, blocks_ms = moving.elapsed().as_millis() as u64, warm_attempted = cost.warm_attempted, warm_crossed = cost.warm_crossed, warm_bytes = cost.warm_bytes, warm_ms = cost.warm.as_millis() as u64, sealed_attempted = cost.sealed_attempted, sealed_crossed = cost.sealed_crossed, sealed_fresh = cost.sealed_fresh, sealed_known = cost.sealed_known, sealed_claimed = cost.sealed_claimed, proved_at_rewind = proved, sealed_header_ms = cost.sealed_headers.as_millis() as u64, slab_ms = cost.slabs.as_millis() as u64, slab_digest_ms = within.digested.as_millis() as u64, slab_digest_bytes = within.digested_bytes, slab_flush_ms = within.flushed.as_millis() as u64, slab_name_ms = within.named.as_millis() as u64, companion_ms = cost.companions.as_millis() as u64, names_ms = cost.names.as_millis() as u64, "her checkpoints handed over with her blocks");
+        let in_kv = moved?;
         Ok(PreservedMind {
             persona,
             epoch,

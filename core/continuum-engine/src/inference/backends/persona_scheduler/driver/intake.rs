@@ -101,21 +101,29 @@ impl Driver<'_, '_> {
         let generation = preserve::Generation::fresh();
         let mut entries = Vec::new();
         let mut retained = Vec::new();
+        let handing = std::time::Instant::now();
         for id in minds {
             match self.preserve(id, &mut store, generation) {
                 Ok(entry) => entries.push(entry),
                 Err(why) => retained.push((id.0, why.to_string())), // the stop's report: Display at the edge // cold: once, at a stop
             }
         }
+        let minds_took = handing.elapsed();
+        let keeping = std::time::Instant::now();
         self.keep_in_work(&mut store);
+        let in_work_took = keeping.elapsed();
         let preserved = entries.len();
         let manifest = preserve::next_manifest(store.last(), store.held(), &entries);
         let served = preserve::ServedModel { model: self.model_id.clone() }; // cold: once, at a stop
-        match store.publish(&served, &manifest) {
+        let published = store.publish(&served, &manifest);
+        let publish = published.cost;
+        match published.outcome {
             Ok(unremoved) => retained.extend(unremoved.into_iter().map(|(path, why)| (Uuid::nil(), format!("an unnamed block file {} was not removed: {why}", path.display())))),
             Err(why) => retained.push((Uuid::nil(), format!("this stop's manifest was not saved, so the last complete generation stands: {why}"))),
         }
-        continuum_base::probe!(class = "persona.engine.suspended", preserved = preserved as u64, retained = retained.len() as u64, "the engine's stop preserved its minds");
+        continuum_base::probe!(class = "persona.engine.suspended", preserved = preserved as u64, retained = retained.len() as u64,
+            minds_ms = minds_took.as_millis() as u64, in_work_ms = in_work_took.as_millis() as u64, save_ms = publish.saved.as_millis() as u64,
+            list_ms = publish.listed.as_millis() as u64, sweep_ms = publish.swept.as_millis() as u64, removed = publish.removed, "the engine's stop preserved its minds");
         // logged too: a stop's probes can be lost as the process ends (none reached the probe file on
         // the M5's first suspend, 2026-11-19 03:57Z)
         runtime::logger("persona-scheduler").info(&format!("the stop preserved {preserved} minds; not preserved: {retained:?}"));
