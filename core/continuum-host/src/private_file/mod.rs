@@ -1,0 +1,117 @@
+//! **A secret this node makes for itself is a file only its owner reads, made once.**
+//!
+//! A key made at first use (a mind's record-signing key) has no operator to type it into a config file, so it
+//! needs a store that can create. This is that store and nothing more: a directory only we can enter
+//! ([`PrivateDir`]), and in it a file of exactly the secret's length ([`PrivateDir::held_or_made`]). The file is
+//! private before a byte of the secret is written (its staging file is created owner-only), it is published
+//! whole or not at all, and two makers racing end with one file and the same bytes. A file already at the name
+//! that is not ours alone, not a plain file, or not the right length is refused and never replaced: a key that
+//! cannot be read is a fault someone must look at, not a reason to mint another identity.
+//!
+//! What differs by OS is how "ours alone" is made and checked (`os`): permission bits and the owning uid on
+//! Unix. Windows has no adapter yet and refuses ([`PrivateRefusal::Unsupported`]): inherited profile
+//! permissions are not a verified restricted ACL, so nothing is written there until one is set and read back.
+
+use std::io::{self, Read};
+use std::path::Path;
+
+use cap_std::fs::Dir;
+
+use crate::durable::Staging;
+
+#[cfg_attr(unix, path = "unix.rs")]
+#[cfg_attr(windows, path = "windows.rs")]
+mod os;
+
+/// Bytes nobody prints: no `Display`, a `Debug` that shows nothing, and zeroed when dropped.
+pub struct Secret<const N: usize>([u8; N]);
+
+impl<const N: usize> Secret<N> {
+    /// The bytes, for the one owner that turns them into a capability.
+    pub fn expose(&self) -> &[u8; N] {
+        &self.0
+    }
+}
+
+impl<const N: usize> std::fmt::Debug for Secret<N> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(..)")
+    }
+}
+
+impl<const N: usize> Drop for Secret<N> {
+    fn drop(&mut self) {
+        self.0.fill(0);
+        std::hint::black_box(&mut self.0);
+    }
+}
+
+/// What about a directory or file makes it not private to us.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Why {
+    #[error("it is not a directory")]
+    NotADirectory,
+    #[error("it is not a plain file (a link, or something else)")]
+    NotAFile,
+    #[error("others may read or change it")]
+    OpenToOthers,
+    #[error("it belongs to another user")]
+    NotOurs,
+    #[error("it holds {found} bytes, not the secret's length")]
+    Length { found: u64 },
+}
+
+/// Why no secret was read or made. Never carries a byte of one.
+#[derive(Debug, thiserror::Error)]
+pub enum PrivateRefusal {
+    #[error("this OS has no verified owner-only file yet")]
+    Unsupported,
+    #[error("what is there is not private to us: {0}")]
+    NotPrivate(#[from] Why),
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
+/// A directory only we can enter, held open: every file below is resolved against this handle.
+#[derive(Debug)]
+pub struct PrivateDir {
+    dir: Dir,
+}
+
+impl PrivateDir {
+    /// The directory at `path`, made owner-only if it is not there (its parent must exist). One that is there
+    /// must already be ours alone and reached by no link; it is never re-permissioned.
+    pub fn open_or_make(path: &Path) -> Result<Self, PrivateRefusal> {
+        Ok(Self { dir: os::private_dir(path)? })
+    }
+
+    /// The secret at `name`: read if a maker already published it, otherwise made by `make`, written private
+    /// and published whole. When another maker publishes first, theirs is returned and ours is dropped, so
+    /// every caller holds the same bytes.
+    pub fn held_or_made<const N: usize>(&self, name: &Path, make: impl FnOnce() -> [u8; N]) -> Result<Secret<N>, PrivateRefusal> {
+        if let Some(held) = self.held(name)? {
+            return Ok(held);
+        }
+        let made = Secret(make());
+        let mut staged = Staging::opened(&self.dir, os::create_private)?;
+        staged.write_all(made.expose())?;
+        match staged.publish_new(name) {
+            Ok(()) => Ok(made),
+            Err(taken) if taken.kind() == io::ErrorKind::AlreadyExists => self.held(name)?.ok_or(PrivateRefusal::Io(taken)),
+            Err(failed) => Err(failed.into()),
+        }
+    }
+
+    fn held<const N: usize>(&self, name: &Path) -> Result<Option<Secret<N>>, PrivateRefusal> {
+        let Some(mut file) = os::open_private(&self.dir, name)? else { return Ok(None) };
+        let found = file.metadata()?.len();
+        if found != N as u64 {
+            return Err(Why::Length { found }.into());
+        }
+        let mut secret = Secret([0; N]);
+        file.read_exact(&mut secret.0)?;
+        Ok(Some(secret))
+    }
+}
+
+mod tests;

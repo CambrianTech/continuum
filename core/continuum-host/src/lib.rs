@@ -34,6 +34,7 @@ pub mod own_helper;
 pub mod owned_launch;
 pub mod page;
 pub mod positioned;
+pub mod private_file;
 pub mod process_class;
 pub mod process_end;
 pub mod process_exit;

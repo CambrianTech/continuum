@@ -45,10 +45,16 @@ impl Staging {
     /// sequence restarts in every process and a container's core is PID 1 every boot (Cormac on
     /// #5651); each attempt takes a fresh number, so the walk ends at the first free name.
     pub fn new(dir: &Dir) -> io::Result<Self> {
+        Self::opened(dir, |dir, name| dir.open_with(name, OpenOptions::new().write(true).create_new(true)))
+    }
+
+    /// [`Self::new`] for a file whose creation is its owner's to say: `create` makes the new, exclusive file at
+    /// the name it is given ([`crate::private_file`] creates it unreadable to others before a byte is written).
+    pub(crate) fn opened(dir: &Dir, create: impl Fn(&Dir, &str) -> io::Result<File>) -> io::Result<Self> {
         let dir = dir.try_clone()?;
         loop {
             let name = format!(".{}-{}{STAGING_SUFFIX}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed));
-            match dir.open_with(&name, OpenOptions::new().write(true).create_new(true)) {
+            match create(&dir, &name) {
                 Ok(file) => return Ok(Staging { dir, name, file }),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(error),
