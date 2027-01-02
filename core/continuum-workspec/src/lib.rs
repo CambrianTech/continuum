@@ -10,6 +10,7 @@
 //!   that encodes: the spec's wire.
 //! - [`Signs`]: whoever holds a key. The crate holds none: the core's key owner implements it, so a key never
 //!   leaves its owner and never enters a prompt.
+//! - [`keeper`]: what a run's keeper writes so its record admits exactly who holds its seats.
 //! - [`record`]: the chain. [`record::verify`] recomputes every id, link and signature from the file alone;
 //!   [`record::next`] makes the next entry of a run and signs it.
 //!
@@ -22,6 +23,7 @@
 pub mod admission;
 pub mod canonical;
 pub mod id;
+pub mod keeper;
 pub mod proof;
 pub mod record;
 pub mod signs;

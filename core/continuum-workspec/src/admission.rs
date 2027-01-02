@@ -26,7 +26,8 @@ use crate::proof::Unpadded;
 use crate::signs::PUBLIC_KEY_LEN;
 use crate::time::Time;
 
-type Key = [u8; PUBLIC_KEY_LEN];
+/// A public key, as an entry's proof carries it.
+pub type Key = [u8; PUBLIC_KEY_LEN];
 
 /// Why an entry may not be where it is. The words are the spec's own (`fixtures/refused/index.json`).
 #[derive(Debug, thiserror::Error, PartialEq, Eq, Clone, Copy)]
@@ -194,6 +195,14 @@ struct Claim {
     under: Under,
 }
 
+/// A standing vouch of the keeper's that names held work.
+pub(crate) struct WorkVouch<'a> {
+    pub(crate) id: Id,
+    pub(crate) key: &'a Key,
+    pub(crate) seat: Option<&'a str>,
+    pub(crate) work: Holding,
+}
+
 /// Who may write to a record, as far as the record has been read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Admission {
@@ -218,6 +227,12 @@ impl Admission {
     /// The time of the last entry: the next one's is not before it.
     pub fn at(&self) -> Time {
         self.at
+    }
+
+    /// The keeper's own vouches that name held work and hold at `at`: what [`Admission::pass`] sets against
+    /// the board.
+    pub(crate) fn keepers_work(&self, at: Time) -> impl Iterator<Item = WorkVouch<'_>> {
+        self.vouches.iter().filter(move |vouch| vouch.by == self.keeper && vouch.holds(at).is_ok()).filter_map(|vouch| Some(WorkVouch { id: vouch.id, key: &vouch.key, seat: vouch.seat.as_deref(), work: vouch.work? }))
     }
 
     /// How the vouches an entry rests on (what [`Admission::take`] said of it) stand to `held`, the work its

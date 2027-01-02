@@ -307,3 +307,77 @@ fn each_admitted_run_is_admitted_whole() {
         assert_eq!(verify(record).map(|verified| verified.head.seq + 1), Ok(entries), "{name}");
     }
 }
+
+// what this catches (card d1ae5a0e): a record that admits someone who no longer holds a seat, or does not admit
+// someone who does. The same holder claiming her card again (old vouch taken back, new one given, one pass); a
+// card another worker took; a key changed under the same claim; a holder with no proven key and the keeper's own
+// key on a seat card (neither vouched); a pass cut short between taking back and giving (the next pass gives, and
+// takes nothing back twice); a vouch that names no work left alone; and a settled record giving an empty pass.
+#[test]
+fn the_keepers_pass_is_the_difference_between_the_record_and_the_board() {
+    use crate::admission::Holding;
+    use crate::keeper::{Grant, Held, Holder, Seat, Unseated};
+    let vectors = vectors();
+    let (keeper, analyst, reviewer) = (key(&vectors, "person"), key(&vectors, "analyst"), key(&vectors, "reviewer"));
+    let spelled = |of: &SigningKey| serde_json::to_value(crate::Unpadded(Signs::key(of))).expect("a key");
+    let (card, other_card) = (uuid::Uuid::from_u128(7), uuid::Uuid::from_u128(8));
+    let claim = uuid::Uuid::from_u128;
+    let mut record = String::new();
+    let mut head: Option<Head> = None;
+    let mut second = 0_u32;
+    let mut write = |record: &mut String, kind: &str, body: Value| -> Head {
+        let Value::Object(body) = body else { panic!("a body is an object") };
+        second += 1;
+        let at = format!("2027-01-02T00:00:{second:02}Z");
+        let (line, written) = next(head.as_ref(), Draft { run: "kept.1", at: &at, by: "keeper", kind, body }, &keeper).expect("it signs");
+        record.push_str(&line);
+        record.push('\n');
+        head = Some(written);
+        written
+    };
+    let vouch = |of: &SigningKey, seat: &str, work: Holding| serde_json::json!({ "identity": seat, "key": spelled(of), "seat": seat, "work": work });
+    let pass = |record: &str, seats: &[Seat<'_>]| {
+        let admission = verify(record).expect("the record holds").admission;
+        admission.pass(seats, admission.at())
+    };
+    let seat = |held: Held| Seat { seat: "analyst", card, held };
+    let who = uuid::Uuid::from_u128(40);
+    let by = |claim: uuid::Uuid, of: Option<&SigningKey>| Held::By(Holder { who, claim, key: of.map(Signs::key) });
+    let grant = |of: &SigningKey, claim: uuid::Uuid| Grant { identity: who, seat: "analyst".to_owned(), key: Signs::key(of), work: Holding { card, claim } };
+    let zero = format!("sha256:{}", "0".repeat(64));
+    write(&mut record, "opened", serde_json::json!({ "order": zero, "recipe": zero }));
+    // by hand, naming no work: never the pass's to take back
+    write(&mut record, "vouched", serde_json::json!({ "identity": "reviewer", "key": spelled(&reviewer), "seat": "reviewer" }));
+
+    // she holds the card with a proven key and no vouch: one grant
+    let first = pass(&record, &[seat(by(claim(1), Some(&analyst)))]);
+    assert_eq!((first.withdraw.len(), first.grant.as_slice(), first.unseated.len()), (0, [grant(&analyst, claim(1))].as_slice(), 0));
+    let given = write(&mut record, "vouched", vouch(&analyst, "analyst", Holding { card, claim: claim(1) }));
+    assert!(pass(&record, &[seat(by(claim(1), Some(&analyst)))]).settled(), "settled: the same pass again writes nothing");
+
+    // the same holder claims again: the old vouch is taken back and the new claim vouched, in one pass
+    let again = pass(&record, &[seat(by(claim(2), Some(&analyst)))]);
+    assert_eq!((again.withdraw.as_slice(), again.grant.as_slice()), ([given.id].as_slice(), [grant(&analyst, claim(2))].as_slice()));
+    // another worker took the card; her key changed under the same claim; the card carries another seat
+    assert_eq!(pass(&record, &[seat(by(claim(3), Some(&reviewer)))]).grant, [grant(&reviewer, claim(3))]);
+    assert_eq!(pass(&record, &[seat(by(claim(1), Some(&reviewer)))]).withdraw, [given.id], "a changed key under the same claim");
+    assert_eq!(pass(&record, &[Seat { seat: "builder", card, held: by(claim(1), Some(&analyst)) }]).withdraw, [given.id], "another seat on the same card");
+    // released, or a card that is none of the run's seats: taken back, nothing given
+    let released = pass(&record, &[seat(Held::Vacant)]);
+    assert_eq!((released.withdraw.as_slice(), released.grant.len()), ([given.id].as_slice(), 0));
+    assert_eq!(pass(&record, &[Seat { seat: "analyst", card: other_card, held: Held::Vacant }]).withdraw, [given.id]);
+
+    // no proven key, and the keeper's own key on a seat: held, said, never vouched
+    let unproven = pass(&record, &[seat(by(claim(2), None))]);
+    assert_eq!((unproven.grant.len(), unproven.unseated.as_slice()), (0, [("analyst".to_owned(), Unseated::NoProvenKey)].as_slice()));
+    assert_eq!(pass(&record, &[seat(by(claim(2), Some(&keeper)))]).unseated, [("analyst".to_owned(), Unseated::KeeperHolds)]);
+
+    // cut short after the taking back: the record admits fewer, and the next pass only gives
+    write(&mut record, "withdrew", serde_json::json!({ "entry": given.id.to_string(), "reason": "claimed again" }));
+    let resumed = pass(&record, &[seat(by(claim(2), Some(&analyst)))]);
+    assert_eq!((resumed.withdraw.len(), resumed.grant.as_slice()), (0, [grant(&analyst, claim(2))].as_slice()));
+    // two vouches for one standing: one stands, the other is taken back
+    write(&mut record, "vouched", vouch(&analyst, "analyst", Holding { card, claim: claim(2) }));
+    let twin = write(&mut record, "vouched", vouch(&analyst, "analyst", Holding { card, claim: claim(2) }));
+    assert_eq!(pass(&record, &[seat(by(claim(2), Some(&analyst)))]).withdraw, [twin.id]);
+}
