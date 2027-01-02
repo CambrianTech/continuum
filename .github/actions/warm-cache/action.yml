@@ -31,19 +31,21 @@ runs:
         # stream into the log when a build is red (card 760d8496): without it this job's
         # whole receipt on failure was cargo's summary line and nothing else, because
         # --message-format=json sends the diagnostics to warm.jsonl instead of the console.
-        # One invocation for every crate job's tests: cargo unifies features per invocation, so a build per
-        # crate compiled the engine's native tree once per distinct resolution (four trees of 6.5 GB and the
-        # engine crate nine times, 2027-01-01). Each crate's own features are named as crate/feature.
-        packages=(); features=()
+        # One build per crate job, each with the arguments that job runs, into the one target dir.
+        # Cargo resolves features per invocation: built in one invocation, 33 third-party packages
+        # took more features than any single job asks for, so every job found its own dependencies
+        # missing and compiled about 290 registry crates again (run 53219831080, 517 job-minutes).
+        # Built apart, each job's own resolution is in the cache, and a unit two jobs resolve alike
+        # is compiled once: Cargo finds it fresh the second time. The engine's native tree is one
+        # for all of them (CONTINUUM_NATIVE_LLAMA, set by rust-ci-setup): built apart without that,
+        # it was four trees of 6.5 GB and the cache fitted nowhere (2027-01-01).
         for target in "${targets[@]}"; do
           IFS=$'\t' read -r crate crate_features <<< "$target"
-          packages+=(-p "$crate")
-          IFS=',' read -ra each <<< "$crate_features"
-          for feature in "${each[@]}"; do features+=("$crate/$feature"); done
+          started=$SECONDS
+          bash tools/scripts/ci-cargo-build.sh warm.jsonl -- \
+            cargo test --locked -p "$crate" --lib --profile dev-fast --features "$crate_features" --no-run --message-format=json
+          echo "warmed $crate in $((SECONDS - started)) s; target $(du -sm "$CARGO_TARGET_DIR" | cut -f1) MB"
         done
-        joined=$(IFS=,; echo "${features[*]}")
-        bash tools/scripts/ci-cargo-build.sh warm.jsonl -- \
-          cargo test --locked "${packages[@]}" --lib --profile dev-fast --features "$joined" --no-run --message-format=json
         core_features=$(node -p 'require("./tools/scripts/ci-change-scope.cjs").TEST_FEATURES["continuum-core"]')
         bash tools/scripts/ci-cargo-build.sh warm.jsonl -- \
           cargo test --locked -p continuum-core --bin continuum --profile dev-fast --features "$core_features" --no-run --message-format=json
@@ -52,9 +54,10 @@ runs:
         # The engine's native build trees were most of what was left (26 of 35 GB on 2027-01-01: four
         # feature sets at 6.5 GB each). A later job links their static libraries; the object files those
         # were archived from are never read again, and the compiler cache rebuilds them if a build script reruns.
-        objects=$(find "$CARGO_TARGET_DIR"/*/build/llama-*/out -type f \( -name '*.o' -o -name '*.obj' \) -print -delete | wc -l)
+        objects=$(find "$CONTINUUM_NATIVE_LLAMA" "$CARGO_TARGET_DIR"/*/build/llama-*/out -type f \( -name '*.o' -o -name '*.obj' \) -print -delete | wc -l)
         echo "Pruned $objects object files of the engine's native builds."
-        du -sm "$CARGO_TARGET_DIR"/*/build/llama-*/out/* | sort -rn | sed -n "1,8p"
+        du -sm "$CONTINUUM_NATIVE_LLAMA"/* | sort -rn | sed -n "1,8p"
+        echo "engine build directories: $(find "$CARGO_TARGET_DIR"/*/build -maxdepth 1 -name 'llama-*' | wc -l)"
         du -sh "$CARGO_TARGET_DIR" ~/.cargo/registry ~/.cargo/git ~/.cache/native-cc
         # What is left, by place and by kind of file: where the next gigabyte to drop is.
         du -sm "$CARGO_TARGET_DIR"/*/* | sort -rn | sed -n "1,12p"
