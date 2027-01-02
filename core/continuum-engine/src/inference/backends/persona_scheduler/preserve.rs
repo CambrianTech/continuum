@@ -421,53 +421,95 @@ impl Preserved {
     /// report the save as lost). Returns what cleanup could not do, named, never fatal: the next
     /// publish retries it.
     pub(super) fn publish(&mut self, served: &ServedModel, manifest: &[PreservedMind]) -> Published {
-        let mut cost = PublishCost::default();
-        let outcome = self.published(served, manifest, &mut cost);
-        Published { outcome, cost }
-    }
-
-    fn published(&mut self, served: &ServedModel, manifest: &[PreservedMind], cost: &mut PublishCost) -> Result<Vec<(PathBuf, std::io::Error)>, StoreError> {
         let manifest = Positional(manifest.to_vec()); // cold: once per stop, beside the manifest's durable write
         let saving = std::time::Instant::now();
-        self.store.save(&Singleton, served, &manifest)?;
-        cost.saved = saving.elapsed();
+        let saved = self.store.save(&Singleton, served, &manifest);
+        let save = saving.elapsed();
+        if let Err(refused) = saved {
+            return Published { outcome: Err(refused.into()), cost: PublishCost::NotSaved { save } };
+        }
         self.last = manifest.0;
         let listing = std::time::Instant::now();
-        let unnamed = match unreferenced(&self.dir, &self.last, &self.held) {
+        let unnamed = unreferenced(&self.dir, &self.last, &self.held);
+        let list = listing.elapsed();
+        let unnamed = match unnamed {
             Ok(unnamed) => unnamed,
-            Err(listing) => return Ok(vec![(self.dir.clone(), listing)]), // cold: a store directory that would not list
+            Err(failed) => {
+                let unlisted = vec![(self.dir.clone(), failed)]; // cold: a store directory that would not list
+                return Published { outcome: Ok(unlisted), cost: PublishCost::NotListed { save, list } };
+            }
         };
-        cost.listed = listing.elapsed();
         let sweeping = std::time::Instant::now();
-        let mut kept = Vec::new();
+        let (mut kept, mut removed) = (Vec::new(), 0);
         for path in unnamed {
             match std::fs::remove_file(&path) {
-                Ok(()) => cost.removed += 1,
+                Ok(()) => removed += 1,
                 Err(e) => kept.push((path, e)),
             }
         }
-        cost.swept = sweeping.elapsed();
-        Ok(kept)
+        Published { outcome: Ok(kept), cost: PublishCost::Swept { save, list, sweep: sweeping.elapsed(), removed } }
     }
 }
 
-/// A stop's publish: whether its manifest was saved (then the files it could not remove), and what each part cost.
+/// A stop's publish: whether its manifest was saved (then the files it could not remove), and how far it got.
 pub(super) struct Published {
     pub outcome: Result<Vec<(PathBuf, std::io::Error)>, StoreError>,
     pub cost: PublishCost,
 }
 
-/// Where a publish's time went. On the M5's 00:17Z stop of 2027-01-02, 32.8 s passed between the last mind's
-/// hand-over and the stop's end and no field said where; a part that did not run took no time.
-#[derive(Debug, Default, Clone, Copy)]
-pub(super) struct PublishCost {
-    /// The manifest's durable save.
-    pub saved: std::time::Duration,
-    /// Listing the store for files no manifest names.
-    pub listed: std::time::Duration,
-    /// Removing them, and how many went.
-    pub swept: std::time::Duration,
-    pub removed: u64,
+/// How far a publish got and what each part that ran cost. On the M5's 00:17Z stop of 2027-01-02, 32.8 s passed
+/// between the last mind's hand-over and the stop's end and no field said where. A part that did not run has no
+/// time at all: a long refused save read as three parts of zero, and a listing that failed as an instant sweep of
+/// nothing (Codex on #6808), which is what a reader of the slowest stops would have learned from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PublishCost {
+    /// The manifest's save was refused after this long: nothing was listed or removed.
+    NotSaved { save: std::time::Duration },
+    /// Saved; the store would not list after this long: nothing was removed.
+    NotListed { save: std::time::Duration, list: std::time::Duration },
+    /// Saved, listed, and `removed` files no manifest names are gone (none is a sweep of nothing, not an absent one).
+    Swept { save: std::time::Duration, list: std::time::Duration, sweep: std::time::Duration, removed: u64 },
+}
+
+/// The part a publish ended in, as a stop's event names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PublishEnded {
+    NotSaved,
+    NotListed,
+    Swept,
+}
+
+impl PublishCost {
+    pub(super) fn ended(&self) -> PublishEnded {
+        match self {
+            Self::NotSaved { .. } => PublishEnded::NotSaved,
+            Self::NotListed { .. } => PublishEnded::NotListed,
+            Self::Swept { .. } => PublishEnded::Swept,
+        }
+    }
+
+    /// The save's time: every publish attempts it.
+    pub(super) fn save(&self) -> std::time::Duration {
+        match self {
+            Self::NotSaved { save } | Self::NotListed { save, .. } | Self::Swept { save, .. } => *save,
+        }
+    }
+
+    /// The listing's time, where the save let it begin.
+    pub(super) fn list(&self) -> Option<std::time::Duration> {
+        match self {
+            Self::NotSaved { .. } => None,
+            Self::NotListed { list, .. } | Self::Swept { list, .. } => Some(*list),
+        }
+    }
+
+    /// The sweep's time and how many files went, where the listing gave it any to look at.
+    pub(super) fn swept(&self) -> Option<(std::time::Duration, u64)> {
+        match self {
+            Self::NotSaved { .. } | Self::NotListed { .. } => None,
+            Self::Swept { sweep, removed, .. } => Some((*sweep, *removed)),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -708,6 +750,30 @@ mod tests {
         let cleanup = preserved.publish(&ServedModel { model: "m".into() }, &manifest).outcome.expect("test: the save committed"); // expect: the test's own precondition
         assert_eq!(cleanup.len(), 1, "the listing failure is reported as cleanup: {cleanup:?}");
         assert_eq!(preserved.last(), manifest.as_slice(), "last is the committed generation");
+    }
+
+    // what this catches (Codex on #6808): a stop's event reporting parts that never ran as zero time. A refused
+    // save read as an instant save, listing and sweep; a failed listing as an instant sweep of nothing. Each
+    // publish says the part it ended in, and only the parts that ran have a time; an empty sweep is Some(0).
+    #[test]
+    fn a_publish_times_only_the_parts_that_ran_and_says_where_it_ended() {
+        let dir = tempfile::tempdir().expect("test: a temp dir"); // expect: the test's own precondition
+        let served = ServedModel { model: "m".into() };
+        let manifest = vec![mind(1, "a.g2.cpb")];
+        let mut swept = Preserved::at(dir.path().join("swept")).expect("test: a store"); // expect: the test's own precondition
+        let cost = swept.publish(&served, &manifest).cost;
+        assert_eq!((cost.ended(), cost.list().is_some(), cost.swept().map(|(_, removed)| removed)), (PublishEnded::Swept, true, Some(0)), "an empty sweep ran: {cost:?}");
+        let mut unlisted = Preserved::at(dir.path().join("unlisted")).expect("test: a store"); // expect: the test's own precondition
+        unlisted.dir = dir.path().join("listing-fails-here");
+        let cost = unlisted.publish(&served, &manifest).cost;
+        assert_eq!((cost.ended(), cost.list().is_some(), cost.swept()), (PublishEnded::NotListed, true, None), "the listing was attempted and timed, the sweep never ran: {cost:?}");
+        let mut unsaved = Preserved::at(dir.path().join("unsaved")).expect("test: a store"); // expect: the test's own precondition
+        std::fs::write(dir.path().join("a-file"), b"not a directory").expect("test: write"); // expect: the test's own precondition
+        unsaved.store = Store::at(dir.path().join("a-file").join("store"));
+        let refused = unsaved.publish(&served, &manifest);
+        assert!(refused.outcome.is_err(), "the save was refused");
+        assert_eq!((refused.cost.ended(), refused.cost.list(), refused.cost.swept()), (PublishEnded::NotSaved, None, None), "nothing after the save ran: {:?}", refused.cost);
+        assert!(unsaved.last().is_empty(), "a refused save leaves the last generation standing");
     }
 
     // what this catches (Codex on #6791): two of her kept points at one end handed over under one name, so the second

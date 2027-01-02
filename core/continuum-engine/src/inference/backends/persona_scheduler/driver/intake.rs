@@ -122,8 +122,8 @@ impl Driver<'_, '_> {
             Err(why) => retained.push((Uuid::nil(), format!("this stop's manifest was not saved, so the last complete generation stands: {why}"))),
         }
         continuum_base::probe!(class = "persona.engine.suspended", preserved = preserved as u64, retained = retained.len() as u64,
-            minds_ms = minds_took.as_millis() as u64, in_work_ms = in_work_took.as_millis() as u64, save_ms = publish.saved.as_millis() as u64,
-            list_ms = publish.listed.as_millis() as u64, sweep_ms = publish.swept.as_millis() as u64, removed = publish.removed, "the engine's stop preserved its minds");
+            minds_ms = minds_took.as_millis() as u64, in_work_ms = in_work_took.as_millis() as u64, publish = ?publish.ended(), save_ms = publish.save().as_millis() as u64,
+            list_ms = publish.list().map(|took| took.as_millis() as u64), sweep_ms = publish.swept().map(|(took, _)| took.as_millis() as u64), removed = publish.swept().map(|(_, removed)| removed), "the engine's stop preserved its minds");
         // logged too: a stop's probes can be lost as the process ends (none reached the probe file on
         // the M5's first suspend, 2026-11-19 03:57Z)
         runtime::logger("persona-scheduler").info(&format!("the stop preserved {preserved} minds; not preserved: {retained:?}"));
