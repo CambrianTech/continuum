@@ -1181,6 +1181,15 @@ invariants; code that cites "invariant 4" for repeats means item 4 here):
      (not folded, collapsed, summarized or itself a repeat), so a repeat never points at
      what her view lacks; a turnover re-renders every item as itself; an explicit reopen
      (`tool/output`) is always whole; a repeat never discharges a whole-result obligation;
+   - and only within a cycle: the walk back along her chain ends at the first act that is
+     not itself an observation. Asking again after she changed the world is work, not a
+     circle, and "held whole in the epoch" can be thousands of messages up. Measured on the
+     M5, 2027-01-02, build 8b14ff5483: a second `commands/help` arrived as an 89-character
+     repeat; replayed offline, that turn as sent (all 17 messages, the repeat line newest)
+     called the verb 1 time in 3; the same 17 messages with only the newest result swapped
+     for the manual, 4 in 4; and as sent with its nine middle messages removed, 0 in 4. A
+     refusal before any effect changed nothing and does not end the chain. Observations alone, of any period
+     (read A, read B, read A, read B), still repeat;
    - the effect is the command's own declaration (`CommandSpec::EFFECT`: `Observes`,
      `Changes`, `Reopens`, `Undeclared`), never inferred from a name or output;
      `Undeclared` authorizes nothing; an act mixing effects takes the strongest;

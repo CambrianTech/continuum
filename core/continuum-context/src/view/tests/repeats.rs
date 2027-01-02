@@ -99,6 +99,63 @@ fn an_unchanged_read_repeated_mid_epoch_arrives_as_a_repeat() {
     assert_eq!(levels, [(Some(id(1)), Level::Full), (Some(id(2)), Level::Repeat { of: id(1) })], "{levels:?}");
 }
 
+// what this catches (Benchy on the M5, 2027-01-02, build 8b14ff5483): she asked help for a verb, wrote a note, and
+// asked again; the second manual arrived as a repeat of one far up her view and she never made the call (replayed
+// offline: 0 of 4 with the repeat line, 4 of 4 with the manual). An act that changed the world between two equal
+// observations ends the chain, so the second arrives whole; observations alone, of any period, still repeat.
+#[test]
+fn an_observation_asked_again_after_she_acted_arrives_whole_and_a_cycle_of_observations_repeats() {
+    let manual = body("manual");
+    let mut acts = Acts(Vec::new());
+    let (mut view, _) = View::start(&crate::cost::Chars, vec!["identity".into()], &[&acts], all_full).unwrap(); // unwrap: one grant per claim cannot mismatch
+    acts.push("commands/help", r#"{"name":"code/record/key"}"#, ToolEffect::Observes, &manual);
+    view.advance(&[&acts]);
+    acts.push("work/note", r#"{"known":["asked"]}"#, ToolEffect::Changes, "OK");
+    view.advance(&[&acts]);
+    acts.push("commands/help", r#"{"name":"code/record/key"}"#, ToolEffect::Observes, &manual);
+    assert_eq!(view.advance(&[&acts]).repeats, 0, "she acted between them: not a cycle");
+    assert_eq!(rendered(&view).matches(&manual).count(), 2, "her second manual is in front of her whole");
+    // asked a third time with nothing between: that is the cycle
+    acts.push("commands/help", r#"{"name":"code/record/key"}"#, ToolEffect::Observes, &manual);
+    assert_eq!(view.advance(&[&acts]).repeats, 1);
+
+    // read a, read b, read a, read b: nothing but observations, so the second round repeats the first
+    let mut acts = Acts(Vec::new());
+    let (mut view, _) = View::start(&crate::cost::Chars, vec!["identity".into()], &[&acts], all_full).unwrap(); // unwrap: one grant per claim cannot mismatch
+    for (round, expected) in [(1, 0), (2, 1)] {
+        for name in ["a.rs", "b.rs"] {
+            let args: &'static str = if name == "a.rs" { r#"{"path":"a.rs"}"# } else { r#"{"path":"b.rs"}"# };
+            acts.push("code/read", args, ToolEffect::Observes, &body(name));
+            assert_eq!(view.advance(&[&acts]).repeats, expected, "round {round} of {name}");
+        }
+    }
+}
+
+// what this catches (Codex on #6821): a refusal that came before any effect changed nothing, whatever its tool
+// declares, so it does not end the chain (she asked, was refused, asked again: still the cycle); and the same rule
+// on the route her newest act actually takes, her tail, where the live fault was.
+#[test]
+fn a_refusal_before_any_effect_keeps_the_chain_and_her_tail_is_judged_by_the_same_rule() {
+    let manual = body("manual");
+    let help = r#"{"name":"code/record/key"}"#;
+    let mut acts = Acts(Vec::new());
+    let (mut view, _) = View::start(&crate::cost::Chars, vec!["identity".into()], &[&acts], all_full).unwrap(); // unwrap: one grant per claim cannot mismatch
+    acts.push("commands/help", help, ToolEffect::Observes, &manual);
+    view.advance(&[&acts]);
+    acts.push_refused(Attempt { verb: "code/github/pr-merge", args: r#"{"number":1707}"#, effect: ToolEffect::Changes }, REFUSED, review_gap(b"87e6bfaa"));
+    view.advance(&[&acts]);
+    acts.push("commands/help", help, ToolEffect::Observes, &manual);
+    let refused_between = view.judge_tail(&Tail(vec![tail_item(&acts, 3)]), &acts.through(2), |_| Level::Full);
+    assert!(refused_between[0].text.contains("repeat of #1"), "nothing changed between them: {}", refused_between[0].text);
+    view.append_tail(refused_between);
+    acts.push("work/note", r#"{"known":["asked"]}"#, ToolEffect::Changes, "OK");
+    view.advance(&[&acts]);
+    acts.push("commands/help", help, ToolEffect::Observes, &manual);
+    let acted_between = view.judge_tail(&Tail(vec![tail_item(&acts, 5)]), &acts.through(4), |_| Level::Full);
+    assert_eq!(acted_between.len(), 1);
+    assert!(acted_between[0].text.contains(&manual), "she acted between them: her tail carries the manual whole");
+}
+
 // what this catches (Codex on #5652): a cause cycle among earlier acts (1 -> 2 -> 1, a malformed
 // chain) looping the ancestor walk forever when a later act arrives under it. Each step must land
 // strictly before the last; the walk runs on a thread so a regression fails instead of hanging.

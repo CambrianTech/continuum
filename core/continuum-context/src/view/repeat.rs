@@ -16,6 +16,15 @@
 //! after a repeat's pointer, always arrives whole, while reopening the same saved output again
 //! with its whole in front of her is the repeat (IntelMac, 2026-11-11: 20+ identical reopens).
 //!
+//! And only within a cycle (Benchy on the M5, 2027-01-02, build 8b14ff5483): the walk back along her chain ends at
+//! the first act that is not itself an observation. She asked `commands/help` for a verb, wrote notes, and asked
+//! again: the second answer arrived as an 89-character repeat of a manual thousands of messages up, and replayed
+//! offline her turn as sent (17 messages, the repeat line newest) called the verb 1 time in 3; the same 17 with only
+//! the newest result swapped for the manual, 4 in 4; as sent with its nine middle messages removed, 0 in 4. A
+//! refusal before any effect changed nothing, whatever its tool declares, and does not end the chain. An act that changed the world between two equal observations means she is working,
+//! not circling, and her newest result arrives whole through the one allocation. A cycle of observations alone, of
+//! any period (read A, read B, read A, read B), is still a run of repeats.
+//!
 //! Her newest act is judged the same way as her act's tail arrives ([`View::judge_tail`](super::View::judge_tail)):
 //! an act judged only once it reached her sources was never seen as a repeat on its own arrival.
 
@@ -65,8 +74,9 @@ pub(super) fn resolve<T: Block>(
 
 /// For each arriving act, the position of the occurrence it repeats: walking its `Cause::Of` chain
 /// back through earlier items of this source, the nearest act with its fingerprint and content
-/// hash whose whole is held. An ancestor that matches but is not whole (folded, collapsed, itself
-/// a repeat) is passed over for an older one. Every step lands strictly before the previous one,
+/// hash whose whole is held, with nothing but observations between them. An ancestor that matches but is not
+/// whole (folded, collapsed, itself a repeat) is passed over for an older one, as is an observation of
+/// something else; an act that is not an observation ends the walk. Every step lands strictly before the previous one,
 /// so a malformed chain (a cause cycle) ends the walk instead of looping.
 fn ancestors<T>(
     items: &[Item<T>],
@@ -87,7 +97,11 @@ fn ancestors<T>(
             while let Cause::Of(parent) = cause {
                 let earlier = at.get(&parent).copied().filter(|&earlier| earlier < bound)?;
                 let ancestor = &items[earlier];
-                if observed(ancestor) == Some(identity) && whole(ancestor) {
+                // An act between them that is not itself an observation (she changed the world, or its tool
+                // declares nothing) ends the chain: asking again after acting is not a cycle, and the whole
+                // she is pointed at may be thousands of messages up.
+                let seen = observed(ancestor)?;
+                if seen == identity && whole(ancestor) {
                     return Some(earlier);
                 }
                 bound = earlier;
