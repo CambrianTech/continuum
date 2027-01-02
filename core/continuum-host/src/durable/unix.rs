@@ -46,6 +46,11 @@ pub(super) fn links(path: &Path) -> io::Result<u64> {
     u64::try_from(meta.nlink()).map_err(|_| io::Error::other("a link count past u64"))
 }
 
+/// Every name placed in `dir` is an entry of it: one sync of the directory holds them all.
+pub(super) fn sync_names(dir: &cap_std::fs::Dir, _names: &[std::path::PathBuf]) -> io::Result<()> {
+    dir.open_with(".", cap_std::fs::OpenOptions::new().read(true))?.sync_all()
+}
+
 /// A filesystem with no hard links answers `link` with ENOTSUP (exFAT on macOS) or EPERM (vfat on Linux, per link(2):
 /// "the filesystem containing oldpath and newpath does not support the creation of hard links"). From the manual
 /// pages, not measured on such a volume here. The trial's own file was just written in the same directory, so EPERM

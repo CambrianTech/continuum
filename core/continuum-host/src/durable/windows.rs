@@ -56,6 +56,12 @@ pub(super) fn links(_: &Path) -> io::Result<u64> {
     Err(io::Error::new(io::ErrorKind::Unsupported, "link count is not measured on this OS yet"))
 }
 
+/// No directory can be synced here, so each placed file is flushed, under the same contract and the same limit
+/// as [`sync_placed`].
+pub(super) fn sync_names(dir: &cap_std::fs::Dir, names: &[std::path::PathBuf]) -> io::Result<()> {
+    names.iter().try_for_each(|name| sync_placed(dir, name))
+}
+
 /// A filesystem with no hard links (FAT, exFAT) answers `CreateHardLinkW` with ERROR_INVALID_FUNCTION (1) or
 /// ERROR_NOT_SUPPORTED (50, which the standard library names `Unsupported`). From Microsoft's documentation of
 /// CreateHardLinkW ("supported only on NTFS"), not measured on such a volume here.
