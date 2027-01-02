@@ -57,6 +57,8 @@ pub trait ColdKVWorld: Send + Sync {
     /// caches across calls. Name is what matches: entry personas are role-seat ids in a space stream file names
     /// never live in (Codex 02:20Z), so no persona comparison below can ever be true of these files.
     fn published(&self) -> Vec<String>;
+    /// Whether a stop is writing `generation` now: its files are named by no manifest yet and are her newest state.
+    fn writing(&self, generation: u64) -> bool;
     /// The store owner removes one entry under its own custody: fresh manifest evidence loaded at the moment of
     /// removal, every fact re-verified there, and the unlink inside that same hold — never a check here followed
     /// by an unlink there (Codex on fc2f6dd8). Returns only bytes confirmed gone — allocated, and zero for a name
@@ -80,33 +82,32 @@ fn parse(name: &str) -> Option<(Uuid, u64)> {
 
 /// What the published manifest's names say of one listed file.
 enum Standing {
-    /// The manifest carries a committed newer generation OF THE SAME STREAM ID: her attention rows here are
-    /// replaced by committed evidence and nothing needs them — the only standing relief may rank out.
+    /// The manifest carries ANOTHER generation of the same stream id, this name is in no manifest, and no stop is
+    /// writing this generation: her attention rows here are a replaced generation's, or those of a stop that never
+    /// published. The only standing relief may rank out.
     Superseded,
     /// The manifest carries this very name: her current state, not superseded.
     Named,
-    /// Nothing proves replacement — no name of this stream's id at all, or none newer. Relief never ranks these
-    /// (their `Remake::Only` has no cost).
+    /// Nothing proves replacement: a stop is writing this generation now, or the manifest carries no name of this
+    /// stream's id at all. Relief never ranks these (their `Remake::Only` has no cost).
     Unproven,
 }
 
-/// The facts of one file against the manifest's names. An adoption outranks everything, WHEREVER in the list it
-/// sits (Codex on 6574ac65: `next_manifest` explicitly preserves held records even for a replaced persona, so the
-/// manifest can name both a newer generation of this stream and an older one — her refused mind's last saved state;
-/// a loop returning Superseded at its first match would rank that file out without ever seeing its own name). Then
-/// a committed newer generation of the same stream id — strictly newer, never merely different (Codex on fc2f6dd8:
-/// a random or older generation proves nothing; Codex 02:20Z: same id, because the manifest's personas are not the
-/// file names' ids).
-fn standing(published: &[String], stream: Uuid, generation: u64, name: &str) -> Standing {
+/// The facts of one file against the manifest's names and the stops in flight. An adoption outranks everything,
+/// WHEREVER in the list it sits (Codex on 6574ac65: `next_manifest` explicitly preserves held records even for a
+/// replaced persona, so the manifest can name both generations of a stream). Then a generation a stop is writing
+/// (`writing`): it is her newest state and no manifest can name it yet. Only then another committed generation of
+/// the same stream id. Generations are random numbers and are never compared: the M5, 2027-01-02, lost 30 files of
+/// a stop in flight to `other > this` on two of them (preserve.rs, `Custody`).
+fn standing(published: &[String], stream: Uuid, writing: bool, name: &str) -> Standing {
     if published.iter().any(|named| named == name) {
         return Standing::Named;
     }
-    for named in published {
-        if let Some((other_id, other_generation)) = parse(named) {
-            if other_id == stream && other_generation > generation {
-                return Standing::Superseded;
-            }
-        }
+    if writing {
+        return Standing::Unproven;
+    }
+    if published.iter().filter_map(|named| parse(named)).any(|(other, _)| other == stream) {
+        return Standing::Superseded;
     }
     Standing::Unproven
 }
@@ -157,7 +158,7 @@ impl Holder for ColdKVRetirement {
             // removing a linked name frees no blocks (Codex 02:20Z): declared at zero, so relief never believes
             // bytes it cannot have back — and its worth ranks on what removal would truly return
             let bytes = if links > 1 { 0 } else { allocated };
-            let remake = if matches!(standing(&published, stream, generation, name), Standing::Superseded) { Remake::Record } else { Remake::Only };
+            let remake = if matches!(standing(&published, stream, self.world.writing(generation), name), Standing::Superseded) { Remake::Record } else { Remake::Only };
             // no pin: the residency and writer guards this holder once carried matched nothing in production (Codex
             // 02:20Z — registry personas are not file names' stream ids); their protection is the manifest evidence
             // above plus the owner-side gate at removal, where an active hand shows as a newer committed name or none
@@ -181,7 +182,7 @@ impl Holder for ColdKVRetirement {
 
 /// The production world: the `persona-blocks` store directory itself. Its manifest is read fresh from disk at every
 /// call — what the owner committed, never a snapshot taken earlier — and its removal holds
-/// [`store_gate`](super::preserve::store_gate), the same gate `Preserved::publish` holds across save-and-sweep, so an
+/// [`Custody`](super::preserve::Custody), the same gate `Preserved::publish` holds across save-and-sweep, so an
 /// adoption cannot land between this world's evidence and its unlink. A store that will not load proves nothing: no
 /// name ranks anything out (fail closed).
 pub struct PersonaBlocks {
@@ -190,14 +191,18 @@ pub struct PersonaBlocks {
     store: continuum_saved_state::Store<super::preserve::PreservedMinds>,
     /// The manifest's contract field, owned once beside it.
     contract: super::preserve::ServedModel,
+    /// The writer lock of the store this world was made for. Relief's holder list is process-wide and outlives
+    /// the store (Codex on ffcca1dc69): once the store is dropped its lock is gone, another writer may hold the
+    /// directory with a custody this process cannot see, and this world then names and removes nothing.
+    writer: std::sync::Weak<continuum_host::durable::Lock>,
 }
 
 impl PersonaBlocks {
     /// The world for the store at `dir`, valid against the model `model` — the manifest's own contract field.
-    pub fn at(dir: &Path, model: &str) -> Self {
+    pub fn at(dir: &Path, model: &str, writer: std::sync::Weak<continuum_host::durable::Lock>) -> Self {
         let rooted = dir.to_path_buf(); // cold: once per engine start, beside relief's registration — this world's only directory copy
         let served = super::preserve::ServedModel { model: model.to_owned() }; // cold: as above; her model names the manifest this build may trust
-        Self { store: continuum_saved_state::Store::<super::preserve::PreservedMinds>::at(rooted), contract: served }
+        Self { store: continuum_saved_state::Store::<super::preserve::PreservedMinds>::at(rooted), contract: served, writer }
     }
 
     /// The published manifest's KV names as the store holds it now. A load that is not `Matched` — absent, diverged,
@@ -205,6 +210,9 @@ impl PersonaBlocks {
     /// Held entries ride every published manifest (`next_manifest` chains them beside their newer ones), so this
     /// fresh read carries the same exclusions `unreferenced()` keeps — held included (Codex 03:14Z).
     fn load_published(&self) -> Vec<String> {
+        if self.writer.strong_count() == 0 {
+            return Vec::new(); // the store this world served is gone: nothing is evidence, nothing ranks
+        }
         // Fresh at every call through the owned handle: the store's slot cache is keyed by (kind, path), so this
         // reads exactly what a per-call construction read — whatever the owner committed since the last pass.
         let loaded = self.store.load(&continuum_saved_state::Singleton, &self.contract);
@@ -229,6 +237,12 @@ impl ColdKVWorld for PersonaBlocks {
         self.load_published()
     }
 
+    /// An unrooted store has no stop writing in it that this world can see: nothing ranks there anyway
+    /// (`retire_under_custody` refuses it).
+    fn writing(&self, generation: u64) -> bool {
+        self.store.dir().is_some_and(|dir| super::preserve::Custody::of(dir).is_writing(generation))
+    }
+
     /// The owner-side removal: the gate first, then fresh evidence, then accounting and unlink inside that same hold.
     /// A failure to account other than `NotFound` is a refusal, never a quiet number (Codex 02:20Z): only an absent
     /// file frees nothing by being gone; an OS this build has not measured refuses here until it can be.
@@ -237,9 +251,11 @@ impl ColdKVWorld for PersonaBlocks {
         // fail closed when the directory is absent (Benchy, card 949e0c2d): an unrooted store has no manifest to
         // verify against, and nothing is removed. Production always roots this world; the guard is for shape.
         let Some(dir) = self.store.dir() else { return Err(Kept::Refused(std::io::ErrorKind::Other)) };
-        let gate = super::preserve::store_gate(dir);
-        let _held = gate.lock();
-        if !matches!(standing(&self.load_published(), stream, generation, key), Standing::Superseded) {
+        // held through the unlink: while it is, this process is the directory's one writer and `Custody` is whole
+        let Some(_writer) = self.writer.upgrade() else { return Err(Kept::Changed) };
+        let custody = super::preserve::Custody::of(dir);
+        let held = custody.gate();
+        if !matches!(standing(&self.load_published(), stream, held.contains(&generation), key), Standing::Superseded) {
             // an adoption (Named) or nothing that proves replacement (Unproven): the entry is no longer what relief
             // ranked — Changed, and relief re-ranks from this holder's next list
             return Err(Kept::Changed);
@@ -279,6 +295,8 @@ mod tests {
     struct TestWorld {
         dir: PathBuf,
         published: Mutex<Vec<String>>,
+        /// Generations a stop is writing, as the store's custody would hold them.
+        writing: Mutex<Vec<u64>>,
     }
 
     impl ColdKVWorld for TestWorld {
@@ -286,12 +304,16 @@ mod tests {
             self.published.lock().clone() // cold: the test world's own facts, behind its lock, off every hot path
         }
 
+        fn writing(&self, generation: u64) -> bool {
+            self.writing.lock().contains(&generation)
+        }
+
         /// The owner-side removal the production world performs under its gate: fresh names read now, the verdict,
         /// then accounting and unlink — one hold here as there, so a fact moved between `stored` and this call is
         /// what decides. Accounting goes through the same host layer production uses.
         fn retire_under_custody(&self, key: &str) -> Result<u64, Kept> {
             let Some((stream, generation)) = parse(key) else { return Err(Kept::Changed) };
-            if !matches!(standing(&self.published(), stream, generation, key), Standing::Superseded) {
+            if !matches!(standing(&self.published(), stream, self.writing(generation), key), Standing::Superseded) {
                 return Err(Kept::Changed);
             }
             let path = self.dir.join(key);
@@ -349,7 +371,7 @@ mod tests {
         touch(&dir.join(not_ours), 700);
         assert!(std::fs::create_dir_all(dir.join("live")).is_ok());
         let published = vec![current.clone()]; // cold: the manifest entry owns its own name string, off every hot path
-        let world = Arc::new(TestWorld { dir: dir.clone(), published: Mutex::new(published) }); // cold: the test's own store directory reference
+        let world = Arc::new(TestWorld { dir: dir.clone(), published: Mutex::new(published), writing: Mutex::new(Vec::new()) }); // cold: the test's own store directory reference
         let holder = ColdKVRetirement::new(&dir, world);
 
         let stored = holder.stored();
@@ -376,29 +398,87 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // what this catches (Codex on fc2f6dd8, the random-generation fallacy; Codex 02:20Z, same-id evidence): a manifest
-    // name of an OLDER stop proves nothing about a newer file on disk — supersession is a strictly newer committed
-    // generation OF THE SAME STREAM ID, never a difference of names. The old rule ranked this file out as "superseded"
-    // by evidence that actually predates it; now it declares Unproven (never ranked) and release refuses Changed.
+    // what this catches (the M5, 2027-01-02 13:49:47Z, build 9954e02690): relief ran between a stop's first write
+    // and its publish. Generations are random numbers; the old rule compared them, so a stop that drew the lower
+    // one had its fresh files judged superseded by the manifest it was about to replace, and 30 were removed.
+    // Both orderings: a file of the generation in flight is never ranked and never released; once the stop has
+    // published and ended, the generation it replaced is the one that goes.
     #[test]
-    fn an_older_generation_of_hers_does_not_prove_replacement() {
-        let dir = temp_store("generation");
-        let a = persona(4);
-        let on_disk = format!("{a}.{}.kv", gen(0x55));
-        touch(&dir.join(&on_disk), 200);
-        // her only published name is at an older stop than the file on disk: nothing committed replaces this one
-        let published = vec![format!("{a}.{}.kv", gen(0x11))]; // cold: a test's own manifest name, off every hot path
-        let world = Arc::new(TestWorld { dir: dir.clone(), published: Mutex::new(published) }); // cold: the test's own store directory reference
-        let holder = ColdKVRetirement::new(&dir, world);
+    fn a_generation_in_flight_is_never_retired_whichever_number_it_drew() {
+        for (committed, in_flight) in [(0x11u64, 0x55u64), (0x55, 0x11)] {
+            let dir = temp_store("in-flight");
+            let a = persona(4);
+            let (old, fresh) = (format!("{a}.{}.kv", gen(committed)), format!("{a}.{}.kv", gen(in_flight)));
+            touch(&dir.join(&old), 200);
+            touch(&dir.join(&fresh), 300);
+            let published = vec![old.clone()]; // cold: a test's own manifest name, off every hot path
+            let world = Arc::new(TestWorld { dir: dir.clone(), published: Mutex::new(published), writing: Mutex::new(vec![in_flight]) }); // cold: the test's own store directory reference
+            let concrete: Arc<TestWorld> = Arc::clone(&world);
+            let holder = ColdKVRetirement::new(&dir, concrete);
 
-        let stored = holder.stored();
-        let entry = stored.iter().find(|s| s.key == on_disk);
-        assert_eq!(entry.map(|s| s.remake), Some(Remake::Only), "an older manifest generation proves nothing: the file is unproven, not a record");
-        assert!(Remake::Only.cost().is_none(), "and Only never ranks");
+            assert!(holder.stored().iter().all(|s| s.remake == Remake::Only), "nothing ranks while her stop writes: committed {committed:x}, in flight {in_flight:x}");
+            assert_eq!(holder.release(&fresh), Err(Kept::Changed), "a key ranked before the stop began is refused while it writes");
+            assert_eq!(holder.release(&old), Err(Kept::Changed), "and her committed state stands");
 
-        assert_eq!(holder.release(&on_disk), Err(Kept::Changed), "release refuses what ranking never declared");
-        assert!(dir.join(&on_disk).is_file(), "the file stands");
+            // the stop publishes its generation and ends
+            *world.published.lock() = vec![fresh.clone()]; // cold: the test's own manifest name
+            world.writing.lock().clear();
+            assert_eq!(holder.release(&fresh), Err(Kept::Changed), "her newly committed state is named");
+            assert!(holder.release(&old).is_ok(), "the generation it replaced goes");
+            assert!(dir.join(&fresh).is_file() && !dir.join(&old).exists());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
 
+    // what this catches: a stop that ends without publishing (its save refused). Its files are named by no manifest
+    // and her committed generation still stands: they are kept while the stop holds its generation, and are what
+    // relief may take once it has let go.
+    #[test]
+    fn an_aborted_stops_files_go_only_after_it_lets_go_of_its_generation() {
+        let dir = temp_store("aborted");
+        let a = persona(6);
+        let (committed, aborted) = (format!("{a}.{}.kv", gen(0x71)), format!("{a}.{}.kv", gen(0x22)));
+        touch(&dir.join(&committed), 100);
+        touch(&dir.join(&aborted), 400);
+        let store = preserve::Preserved::at(PathBuf::from(&dir)).expect("test: this process is the store's writer"); // expect: the test's own precondition // cold: a test
+        let world = PersonaBlocks::at(&dir, "m", store.writer());
+        world.store.save(&continuum_saved_state::Singleton, &world.contract, &continuum_saved_state::Positional(vec![mind(6, 0x71, Some(&committed))])).expect("the fixture manifest saves"); // expect: the test's own precondition
+        let writing = preserve::Generation::reserve(&dir).expect("the store lists"); // expect: the test's own precondition
+        let drawn = format!("{a}.{:016x}.kv", writing.generation().number());
+        touch(&dir.join(&drawn), 300);
+
+        assert!(world.writing(writing.generation().number()), "the stop's generation is in flight from its reservation");
+        assert_eq!(world.retire_under_custody(&drawn), Err(Kept::Changed), "its file stands while it writes");
+        let number = writing.generation().number();
+        drop(writing);
+        assert!(!world.writing(number), "and no longer once the stop has ended");
+        assert!(world.retire_under_custody(&drawn).is_ok() && world.retire_under_custody(&aborted).is_ok(), "an ended stop's unnamed files are what relief may take");
+        assert_eq!(world.retire_under_custody(&committed), Err(Kept::Changed), "her committed state stands");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // what this catches (Codex on ffcca1dc69): relief's holder list is process-wide and keeps this world after its
+    // store is dropped. Another writer then holds the directory, its stop's generation is in a custody this world
+    // cannot see, and the old world would judge that stop's fresh file superseded. Once its store's writer lock is
+    // gone, a retained world names nothing and removes nothing, a key it ranked earlier included.
+    #[test]
+    fn a_world_kept_past_its_store_removes_nothing() {
+        let dir = temp_store("handoff");
+        let a = persona(9);
+        let (committed, next_writers) = (format!("{a}.{}.kv", gen(0x41)), format!("{a}.{}.kv", gen(0x13)));
+        touch(&dir.join(&committed), 100);
+        touch(&dir.join(&next_writers), 300);
+        let store = preserve::Preserved::at(PathBuf::from(&dir)).expect("test: this process is the store's writer"); // expect: the test's own precondition // cold: a test
+        let world = Arc::new(PersonaBlocks::at(&dir, "m", store.writer()));
+        world.store.save(&continuum_saved_state::Singleton, &world.contract, &continuum_saved_state::Positional(vec![mind(9, 0x41, Some(&committed))])).expect("the fixture manifest saves"); // expect: the test's own precondition
+        let concrete: Arc<PersonaBlocks> = Arc::clone(&world);
+        let holder = ColdKVRetirement::new(&dir, concrete);
+        assert!(holder.stored().iter().any(|s| s.key == next_writers && s.remake == Remake::Record), "ranked while its own store stands");
+
+        drop(store);
+        assert!(holder.stored().iter().all(|s| s.remake == Remake::Only), "nothing ranks once the store is gone");
+        assert_eq!(holder.release(&next_writers), Err(Kept::Changed), "and the key ranked before the handoff is refused");
+        assert!(dir.join(&next_writers).is_file() && dir.join(&committed).is_file());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -415,7 +495,7 @@ mod tests {
         touch(&dir.join(&current), 100);
         touch(&dir.join(&old), 200);
         let published = vec![current.clone()]; // cold: a test's own manifest name, off every hot path
-        let world = Arc::new(TestWorld { dir: dir.clone(), published: Mutex::new(published) }); // cold: the test's own store directory reference
+        let world = Arc::new(TestWorld { dir: dir.clone(), published: Mutex::new(published), writing: Mutex::new(Vec::new()) }); // cold: the test's own store directory reference
         // Two-step binding (Codex's rustc-verified form): a single annotated binding still fails E0308
         // because rustc infers Arc::clone's Self from the expected type; binding concrete first lets the
         // argument-site coercion in new() fire.
@@ -445,7 +525,7 @@ mod tests {
         touch(&dir.join(&current), 100);
         touch(&dir.join(&old), 200);
         let published = vec![current.clone()]; // cold: a test's own manifest name, off every hot path
-        let world = Arc::new(TestWorld { dir: dir.clone(), published: Mutex::new(published) }); // cold: the test's own store directory reference
+        let world = Arc::new(TestWorld { dir: dir.clone(), published: Mutex::new(published), writing: Mutex::new(Vec::new()) }); // cold: the test's own store directory reference
         // Two-step binding (Codex's rustc-verified form): a single annotated binding still fails E0308
         // because rustc infers Arc::clone's Self from the expected type; binding concrete first lets the
         // argument-site coercion in new() fire.
@@ -478,7 +558,7 @@ mod tests {
         let newer_first = vec![newer.clone(), held.clone()]; // cold: a test's own manifest names, off every hot path
         let held_first = vec![held.clone(), newer.clone()]; // cold: as above
         for published in [newer_first, held_first] {
-            let world = Arc::new(TestWorld { dir: dir.clone(), published: Mutex::new(published) }); // cold: the test's own store directory reference
+            let world = Arc::new(TestWorld { dir: dir.clone(), published: Mutex::new(published), writing: Mutex::new(Vec::new()) }); // cold: the test's own store directory reference
             let holder = ColdKVRetirement::new(&dir, world);
             let stored = holder.stored();
             assert!(stored.iter().all(|s| s.remake == Remake::Only), "both named files stand unranked in every order");
@@ -490,7 +570,7 @@ mod tests {
     }
 
     // what this catches: the safe default. An entry whose provenance cannot be shown — no manifest name of its own
-    // stream id at a newer generation — declares Remake::Only, which has no cost, so disk_relief::rank's filter never
+    // stream id — declares Remake::Only, which has no cost, so disk_relief::rank's filter never
     // ranks it: relief cannot ask for an unprovable file. A stranger's file and her current named state both stand.
     #[test]
     fn entries_without_provable_replacement_never_rank() {
@@ -503,7 +583,7 @@ mod tests {
         touch(&dir.join(&old), 200);
         touch(&dir.join(&unprovable), 300);
         let published = vec![current.clone()]; // cold: a test's own manifest name, off every hot path
-        let world = Arc::new(TestWorld { dir: dir.clone(), published: Mutex::new(published) }); // cold: the test's own store directory reference
+        let world = Arc::new(TestWorld { dir: dir.clone(), published: Mutex::new(published), writing: Mutex::new(Vec::new()) }); // cold: the test's own store directory reference
         let holder = ColdKVRetirement::new(&dir, world);
 
         let stored = holder.stored();
@@ -544,14 +624,15 @@ mod tests {
         let (old, current) = (format!("{a}.{}.kv", gen(0x31)), format!("{a}.{}.kv", gen(0x32)));
         touch(&dir.join(&current), 100);
         touch(&dir.join(&old), 500);
-        let world = PersonaBlocks::at(&dir, "m"); // her owned handle: the commits below ride it too, so the test drives exactly what published() reads fresh
+        let owner = preserve::Preserved::at(PathBuf::from(&dir)).expect("test: this process is the store's writer"); // expect: the test's own precondition // cold: a test
+        let world = PersonaBlocks::at(&dir, "m", owner.writer()); // her owned handle: the commits below ride it too, so the test drives exactly what published() reads fresh
 
         // her first stop commits her current generation; the owned handle reads it back fresh
         world.store.save(&continuum_saved_state::Singleton, &world.contract, &continuum_saved_state::Positional(vec![mind(21, 0x32, Some(&current))])).expect("the fixture manifest saves");
         assert_eq!(world.published(), vec![current.clone()], "her committed name is the evidence"); // cold: an assertion's own expected value
 
         // a diverged contract proves nothing: another model reads no names and every file stays unrankable
-        assert!(PersonaBlocks::at(&dir, "other-model").published().is_empty(), "a diverged manifest names nothing");
+        assert!(PersonaBlocks::at(&dir, "other-model", owner.writer()).published().is_empty(), "a diverged manifest names nothing");
 
         // her next stop chains the older generation back in — as `next_manifest` chains held entries. The fresh read
         // must see it: the adoption dominates wherever it sits, retirement refuses Changed, and both files stand.

@@ -98,7 +98,15 @@ impl Driver<'_, '_> {
         };
         // This stop's generation: every mind's blocks go to a file no published manifest names, and the
         // manifest naming them is published only once every write has landed (preserve.rs).
-        let generation = preserve::Generation::fresh();
+        // It is held in flight from here to the end of this stop, so relief never takes a file of it for an old one.
+        let writing = match preserve::Generation::reserve(store.dir()) {
+            Ok(writing) => writing,
+            Err(why) => {
+                self.store = Some(store);
+                return blocked(Uuid::nil(), format!("this stop's generation could not be reserved in the store: {why}"));
+            }
+        };
+        let generation = writing.generation();
         let mut entries = Vec::new();
         let mut retained = Vec::new();
         let handing = std::time::Instant::now();
