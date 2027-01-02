@@ -26,3 +26,24 @@ test('only the entries a newer one of their family replaced are stale', () => {
   assert.deepEqual(stale([newer, { ...newer }], REF, 'v0-rust-core-binaries-'), [], 'the newest listed twice is not its own older copy');
   assert.deepEqual(stale([older, newer, { ...older }, { ...newer }], REF, 'v0-rust-core-binaries-').map(c => c.id), [older.id], 'the older one, once');
 });
+
+// what this catches: a listing that is not JSON (an API error page) read as "nothing is stale": the selector
+// must fail, and the workflow must name its ids in a command of its own, because a failure inside a loop's
+// own substitution is an empty list and a green step (reproduced on e96e3c20ac under bash -eo pipefail).
+test('a selector that cannot read the listing fails, and the workflow cannot swallow it', () => {
+  const { spawnSync } = require('node:child_process');
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const selector = path.join(__dirname, '../ci-cache-stale.cjs');
+  const unread = spawnSync(process.execPath, [selector, REF, 'v0-rust-core-binaries-macos-arm64-build'], { input: 'not json' });
+  assert.notEqual(unread.status, 0);
+  assert.equal(unread.stdout.toString(), '');
+  const step = `set -eo pipefail\nstale=$("${process.execPath}" "${selector}" ${REF} family <<< 'not json')\nfor id in $stale; do :; done\necho reached\n`;
+  const ran = spawnSync('bash', ['-c', step]);
+  assert.notEqual(ran.status, 0, 'the step stops at the selector');
+  assert.ok(!ran.stdout.toString().includes('reached'));
+  const workflow = fs.readFileSync(path.join(__dirname, '../../../.github/workflows/core-binaries.yml'), 'utf8');
+  const uses = workflow.split('\n').filter(line => line.includes('ci-cache-stale.cjs'));
+  assert.equal(uses.length, 2);
+  for (const line of uses) assert.match(line, /^\s+stale=\$\(node tools\/scripts\/ci-cache-stale\.cjs /, line);
+});
