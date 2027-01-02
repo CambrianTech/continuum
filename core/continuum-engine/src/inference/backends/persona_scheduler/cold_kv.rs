@@ -544,12 +544,10 @@ mod tests {
         let (old, current) = (format!("{a}.{}.kv", gen(0x31)), format!("{a}.{}.kv", gen(0x32)));
         touch(&dir.join(&current), 100);
         touch(&dir.join(&old), 500);
-        let store = continuum_saved_state::Store::<preserve::PreservedMinds>::at(dir.clone()); // cold: the fixture's own handle to its directory, off every hot path
-        let contract = preserve::ServedModel { model: "m".into() }; // cold: as above — the fixture manifest's contract field
-        let world = PersonaBlocks::at(&dir, "m");
+        let world = PersonaBlocks::at(&dir, "m"); // her owned handle: the commits below ride it too, so the test drives exactly what published() reads fresh
 
         // her first stop commits her current generation; the owned handle reads it back fresh
-        store.save(&continuum_saved_state::Singleton, &contract, &continuum_saved_state::Positional(vec![mind(21, 0x32, Some(&current))])).expect("the fixture manifest saves");
+        world.store.save(&continuum_saved_state::Singleton, &world.contract, &continuum_saved_state::Positional(vec![mind(21, 0x32, Some(&current))])).expect("the fixture manifest saves");
         assert_eq!(world.published(), vec![current.clone()], "her committed name is the evidence"); // cold: an assertion's own expected value
 
         // a diverged contract proves nothing: another model reads no names and every file stays unrankable
@@ -557,13 +555,13 @@ mod tests {
 
         // her next stop chains the older generation back in — as `next_manifest` chains held entries. The fresh read
         // must see it: the adoption dominates wherever it sits, retirement refuses Changed, and both files stand.
-        store.save(&continuum_saved_state::Singleton, &contract, &continuum_saved_state::Positional(vec![mind(21, 0x32, Some(&current)), mind(21, 0x31, Some(&old))])).expect("the republished manifest saves");
+        world.store.save(&continuum_saved_state::Singleton, &world.contract, &continuum_saved_state::Positional(vec![mind(21, 0x32, Some(&current)), mind(21, 0x31, Some(&old))])).expect("the republished manifest saves");
         assert_eq!(world.published(), vec![current.clone(), old.clone()], "both names ride the republished manifest"); // cold: as above
         assert_eq!(world.retire_under_custody(&old), Err(Kept::Changed), "the held name protects its file whatever order the manifest lists");
 
         // the stop after publishes only her current generation: the older one is superseded by committed evidence,
         // and retirement frees exactly it — allocated bytes as the receipt, under the owner's gate.
-        store.save(&continuum_saved_state::Singleton, &contract, &continuum_saved_state::Positional(vec![mind(21, 0x32, Some(&current))])).expect("the final manifest saves");
+        world.store.save(&continuum_saved_state::Singleton, &world.contract, &continuum_saved_state::Positional(vec![mind(21, 0x32, Some(&current))])).expect("the final manifest saves");
         assert_eq!(world.published(), vec![current.clone()], "her older name left the published manifest"); // cold: as above
         let freed = world.retire_under_custody(&old).expect("the superseded file goes under its own gate");
         assert!(freed >= 500, "what the drive held for that name left the volume: {freed}");
