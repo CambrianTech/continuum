@@ -160,6 +160,9 @@ struct Chained {
     run: String,
     #[serde(default, deserialize_with = "timed")]
     at: Option<Time>,
+    /// An earlier entry this one takes the place of.
+    #[serde(default)]
+    replaces: Option<Id>,
     seq: u64,
     #[serde(default, deserialize_with = "written")]
     prev: Option<Option<Id>>,
@@ -186,6 +189,7 @@ pub(crate) struct Held {
     pub(crate) head: Head,
     pub(crate) run: String,
     at: Time,
+    replaces: Option<Id>,
     kind: Kind,
     /// The entry's `body`: an object, empty where the entry has none.
     body: Value,
@@ -196,7 +200,7 @@ pub(crate) struct Held {
 
 impl Held {
     fn written(&self) -> Written<'_> {
-        Written { id: self.head.id, key: self.key, at: self.at, kind: self.kind, body: &self.body }
+        Written { id: self.head.id, key: self.key, at: self.at, replaces: self.replaces, kind: self.kind, body: &self.body }
     }
 }
 
@@ -209,7 +213,7 @@ pub(crate) fn entry(line: &str, before: Option<&Head>) -> Result<Held, Why> {
     if computed != recorded {
         return Err(Why::Id(Box::new(Mismatch { recorded, computed })));
     }
-    let Chained { run, at, seq, prev: Some(prev), kind } = Chained::deserialize(&signed).map_err(|_| Why::NotChained)? else { return Err(Why::NotChained) };
+    let Chained { run, at, replaces, seq, prev: Some(prev), kind } = Chained::deserialize(&signed).map_err(|_| Why::NotChained)? else { return Err(Why::NotChained) };
     let expected = Head::following(before);
     if seq != expected {
         return Err(Why::Seq { expected, found: seq });
@@ -234,7 +238,7 @@ pub(crate) fn entry(line: &str, before: Option<&Head>) -> Result<Held, Why> {
         },
         _ => Value::Object(Map::new()),
     };
-    Ok(Held { head: Head { seq, id: computed }, run, at, kind, body, key: sig.key.0, opened })
+    Ok(Held { head: Head { seq, id: computed }, run, at, replaces, kind, body, key: sig.key.0, opened })
 }
 
 /// What an identity wants to add to a run: everything of an entry but its place in the chain and its proof.

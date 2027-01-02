@@ -72,6 +72,8 @@ pub(crate) struct Written<'a> {
     pub(crate) id: Id,
     pub(crate) key: Key,
     pub(crate) at: Time,
+    /// The entry this one says it takes the place of. Of a vouch by a vouch, that withdraws the old one.
+    pub(crate) replaces: Option<Id>,
     pub(crate) kind: Kind,
     /// The entry's `body`: an object, empty where the entry has none.
     pub(crate) body: &'a Value,
@@ -84,9 +86,6 @@ struct Vouching {
     seat: Option<String>,
     #[serde(default)]
     until: Option<Time>,
-    /// An earlier vouch this one takes the place of: that one is withdrawn by it.
-    #[serde(default)]
-    replaces: Option<Id>,
 }
 
 #[derive(Deserialize)]
@@ -199,7 +198,7 @@ impl Admission {
             // a vouch names the seat it gives, not one it is written from
             Kind::Vouched => {
                 self.admitted(entry, keeping)?;
-                let Vouching { key, seat, until, replaces } = read(entry.body)?;
+                let Vouching { key, seat, until } = read(entry.body)?;
                 if !keeping && !self.decides(&entry.key, entry.at) {
                     return Err(Refused::VouchByStranger);
                 }
@@ -207,7 +206,7 @@ impl Admission {
                 if !keeping && key.0 == entry.key {
                     return Err(Refused::VouchForItself);
                 }
-                let replaced = match replaces {
+                let replaced = match entry.replaces {
                     Some(old) => self.withdrawable(&old, entry, keeping)?,
                     None => None,
                 };
@@ -307,7 +306,11 @@ impl Admission {
                 Err(Ended::Withdrawn) => {}
             }
         }
-        Err(why)
+        // the claim is over. Vouched again since, the key is one that has not claimed: it claims again
+        match self.vouches_for(key, seat, at) {
+            Ok(_) => Err(Refused::NoClaim),
+            Err(_) => Err(why),
+        }
     }
 
     /// `key` holds, at `at`, a seat the recipe lets decide.

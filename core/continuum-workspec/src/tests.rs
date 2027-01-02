@@ -154,6 +154,9 @@ fn each_refused_run_is_refused_where_and_why_the_spec_says() {
         ("withdrawal-by-a-stranger.jsonl", include_str!("../fixtures/refused/withdrawal-by-a-stranger.jsonl")),
         ("other-run.jsonl", include_str!("../fixtures/refused/other-run.jsonl")),
         ("unvouched-entry.jsonl", include_str!("../fixtures/refused/unvouched-entry.jsonl")),
+        ("self-vouch.jsonl", include_str!("../fixtures/refused/self-vouch.jsonl")),
+        ("replaced-by-a-stranger.jsonl", include_str!("../fixtures/refused/replaced-by-a-stranger.jsonl")),
+        ("not-revived.jsonl", include_str!("../fixtures/refused/not-revived.jsonl")),
     ];
     assert_eq!(runs.len(), held.len(), "every refused run the spec lists is held here");
     for run in runs {
@@ -230,10 +233,10 @@ fn a_signed_next_entry_continues_a_run_and_a_fraction_is_refused() {
     assert!(matches!(next(Some(&head), fraction, &person), Err(NotCanonical::NotAnInteger(_))));
 }
 
-// what this catches: the points of the vouch rule the spec states and gives no vector for. A claimed deciding
-// seat that cannot vouch, or can for its own key; a vouch that replaces another leaving the old one holding;
-// a claim made under a withdrawn vouch coming back to life when the key is vouched again; and a writer's
-// question (`admits`) answered differently from the reader's at any of these.
+// what this catches: a writer's question (`admits`) answered differently from the reader's at any step of one
+// run that walks the rule: a deciding seat vouching before it is claimed, after, and for its own key; a claim
+// ended by a withdrawal, not revived by a new vouch, and made again; what a deciding seat vouched outliving
+// that seat's own vouch.
 #[test]
 fn a_deciding_seat_vouches_but_not_for_itself_and_a_new_vouch_revives_no_claim() {
     let vectors = vectors();
@@ -272,17 +275,35 @@ fn a_deciding_seat_vouches_but_not_for_itself_and_a_new_vouch_revives_no_claim()
     assert_eq!(write(&mut record, &owner, "vouched", &serde_json::json!({ "identity": "owner", "key": spelled(&owner), "seat": "owner" })), Err(Why::Refused(Refused::VouchForItself)));
     let first = write(&mut record, &owner, "vouched", &theirs).expect("a claimed deciding seat vouches");
     write(&mut record, &analyst, "claimed", &serde_json::json!({ "seat": "analyst" })).expect("claimed under it");
-    // the analyst may not replace a vouch she did not issue; its issuer may, and the old one then stops holding
-    let mut replacing = theirs.clone();
-    replacing["replaces"] = Value::String(first.id.to_string());
-    assert_eq!(write(&mut record, &analyst, "vouched", &replacing), Err(Why::Refused(Refused::VouchByStranger)));
-    write(&mut record, &owner, "vouched", &replacing).expect("its issuer replaces it");
-    // her claim rested on the replaced vouch: the new one does not revive it, she claims again
+    // its issuer withdraws it: her claim is over, and stays over when she is vouched again, until she claims again
+    write(&mut record, &owner, "withdrew", &serde_json::json!({ "entry": first.id.to_string(), "reason": "again" })).expect("its issuer withdraws it");
     assert_eq!(write(&mut record, &analyst, "submitted", &serde_json::json!({ "seat": "analyst" })), Err(Why::Refused(Refused::ActedWithdrawn)));
+    write(&mut record, &owner, "vouched", &theirs).expect("vouched again");
+    assert_eq!(write(&mut record, &analyst, "submitted", &serde_json::json!({ "seat": "analyst" })), Err(Why::Refused(Refused::NoClaim)));
     write(&mut record, &analyst, "claimed", &serde_json::json!({ "seat": "analyst" })).expect("claims again under the new vouch");
     write(&mut record, &analyst, "submitted", &serde_json::json!({ "seat": "analyst" })).expect("and acts from it");
     // what the deciding seat vouched outlives that seat's own vouch
     write(&mut record, &person, "withdrew", &serde_json::json!({ "entry": admitted.id.to_string(), "reason": "done" })).expect("the keeper withdraws the owner");
     assert_eq!(write(&mut record, &owner, "vouched", &theirs), Err(Why::Refused(Refused::Unvouched)));
     write(&mut record, &analyst, "submitted", &serde_json::json!({ "seat": "analyst" })).expect("still seated");
+}
+
+// what this catches: a run the spec admits whole that this verifier refuses (a deciding seat's vouch, a vouch
+// replaced by its issuer, a claim standing on the one of two vouches that still holds, a seat claimed again).
+#[test]
+fn each_admitted_run_is_admitted_whole() {
+    let index: Value = serde_json::from_str(include_str!("../fixtures/admitted/index.json")).expect("the index");
+    let runs = index["runs"].as_array().expect("runs");
+    let held = [
+        ("decider-vouches.jsonl", include_str!("../fixtures/admitted/decider-vouches.jsonl")),
+        ("replaced-by-its-issuer.jsonl", include_str!("../fixtures/admitted/replaced-by-its-issuer.jsonl")),
+        ("two-vouches-one-withdrawn.jsonl", include_str!("../fixtures/admitted/two-vouches-one-withdrawn.jsonl")),
+        ("claimed-again.jsonl", include_str!("../fixtures/admitted/claimed-again.jsonl")),
+    ];
+    assert_eq!(runs.len(), held.len(), "every admitted run the spec lists is held here");
+    for run in runs {
+        let (name, entries) = (run["file"].as_str().expect("file"), run["entries"].as_u64().expect("entries"));
+        let Some((_, record)) = held.iter().find(|(file, _)| *file == name) else { panic!("an admitted run this test does not hold: {name}") };
+        assert_eq!(verify(record).map(|verified| verified.head.seq + 1), Ok(entries), "{name}");
+    }
 }
