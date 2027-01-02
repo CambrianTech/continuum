@@ -118,8 +118,14 @@ crate::action_command! {
         };
         let home = continuum_kernel::paths::continuum_home().map_err(CommandError::Internal)?;
         let signer = RecordSigner::of(&home, PeerId::from_uuid(persona)).map_err(|refusal| CommandError::Internal(refusal.to_string()))?; // cold: her key file refused, once per call
-        let entry = Entry { run: &p.run, kind: &p.kind, body: p.body.clone() }; // cold: one entry's body, kept for the refusal's next call
-        match signer.append(&record, entry) {
+        // lock, read, verify, append and sync are one transaction of file work: it runs whole on a blocking
+        // worker, never on the async worker this call arrived on
+        let written = continuum_host::blocking::on_blocking_worker("a signed record append", move || {
+            let appended = signer.append(&record, Entry { run: &p.run, kind: &p.kind, body: p.body.clone() }); // cold: one entry's body, kept for the refusal's next call
+            (appended, p)
+        });
+        let (appended, p) = written.await.map_err(|lost| CommandError::Internal(lost.to_string()))?; // cold: a lost worker, once
+        match appended {
             Ok(appended) => Ok(RecordAppendResult { seq: appended.head.seq, id: appended.head.id, key: continuum_workspec::Unpadded(appended.key), by: persona.to_string() }), // cold: one id rendered per call
             Err(AppendRefusal::Io(failed)) => Err(CommandError::Internal(failed.to_string())), // cold: a failed call
             Err(refusal) => Err(refused(NotAppended::Refused(refusal), p)),
