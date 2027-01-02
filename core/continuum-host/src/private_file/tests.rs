@@ -34,25 +34,29 @@ mod unix {
         let again = PrivateDir::open_or_make(&keys).expect("held").held_or_made::<32>(Path::new(NAME), || unreachable!("a held secret is never made again")).expect("read");
         assert!(first.expose() == &[7u8; 32] && again.expose() == first.expose(), "the same bytes, both times");
         assert_eq!((mode(&keys), mode(&keys.join(NAME))), (0o700, 0o600), "the directory and the file are ours alone");
-        assert_eq!(std::fs::read_dir(&keys).expect("listed").count(), 1, "no staging file is left beside it");
+        let beside: Vec<_> = std::fs::read_dir(&keys).expect("listed").map(|entry| entry.expect("an entry").file_name()).collect();
+        assert!(beside.len() == 2 && beside.iter().all(|name| name == NAME || name == "record.key.lock"), "the key and its lock, no staging file: {beside:?}");
         assert_eq!(format!("{first:?}"), "Secret(..)", "a secret prints nothing of itself");
     }
 
-    // what this catches: two makers at first use ending with different keys (Codex on the signer design, 2027-01-02):
-    // the second publisher must adopt the first's bytes. The race is made exact: the inner maker publishes while
-    // the outer one, which already found nothing, is still making.
+    // what this catches: two makers at first use ending with different keys (Codex on the signer design, 2027-01-02).
+    // The order is exact, not a sleep: the second maker starts while the first is making, so it waits on the key's
+    // lock, then finds the first's key and never makes its own.
     #[test]
-    fn a_maker_that_loses_the_race_holds_the_winners_bytes() {
+    fn a_second_maker_waits_and_holds_the_firsts_bytes() {
         let root = tempfile::tempdir().expect("a directory");
         let keys = PrivateDir::open_or_make(&root.path().join("keys")).expect("made");
-        let late = keys
-            .held_or_made(Path::new(NAME), || {
-                let won = keys.held_or_made(Path::new(NAME), || [1u8; 32]).expect("the winner");
-                assert!(won.expose() == &[1u8; 32]);
-                [2u8; 32]
-            })
-            .expect("the loser reads the winner's");
-        assert!(late.expose() == &[1u8; 32], "one key, whoever asked");
+        std::thread::scope(|scope| {
+            let mut second = None;
+            let first = keys
+                .held_or_made(Path::new(NAME), || {
+                    second = Some(scope.spawn(|| keys.held_or_made::<32>(Path::new(NAME), || unreachable!("the key was already being made"))));
+                    [1u8; 32]
+                })
+                .expect("the first maker");
+            let second = second.expect("started").join().expect("ran").expect("the second reads the first's");
+            assert!(first.expose() == &[1u8; 32] && second.expose() == first.expose(), "one key, whoever asked");
+        });
     }
 
     // what this catches: a damaged, foreign-readable or redirected key file being trusted, or being replaced by a
@@ -83,6 +87,26 @@ mod unix {
         std::os::unix::fs::symlink(&elsewhere, &file).expect("a link at the key's name");
         assert!(matches!(keys.held_or_made(Path::new(NAME), never), Err(PrivateRefusal::NotPrivate(Why::NotAFile))), "a link is not followed");
         assert!(std::fs::read(&elsewhere).expect("kept") == [5u8; 32], "and its target is untouched");
+
+        std::fs::remove_file(&file).expect("cleared");
+        std::fs::hard_link(&elsewhere, &file).expect("a second name for another private file");
+        assert!(matches!(keys.held_or_made(Path::new(NAME), never), Err(PrivateRefusal::NotPrivate(Why::Linked))), "a file with two names is not the key");
+    }
+
+    // what this catches: a name that is a path reaching a child directory nobody judged (Codex on #6802), or out of
+    // the directory: refused before anything is opened, locked or made.
+    #[test]
+    fn a_name_that_is_a_path_is_refused_before_anything_is_made() {
+        let root = tempfile::tempdir().expect("a directory");
+        let path = root.path().join("keys");
+        let keys = PrivateDir::open_or_make(&path).expect("made");
+        std::fs::create_dir(path.join("sub")).expect("a child directory, open to others by default");
+        let never = || -> [u8; 32] { unreachable!("nothing is made for a path") };
+        for name in ["sub/record.key", "../record.key", "/record.key", "", ".", ".."] {
+            assert!(matches!(keys.held_or_made(Path::new(name), never), Err(PrivateRefusal::NotPrivate(Why::NotAName))), "{name:?}");
+        }
+        assert_eq!(std::fs::read_dir(path.join("sub")).expect("listed").count(), 0, "nothing reached the child directory");
+        assert_eq!(std::fs::read_dir(&path).expect("listed").count(), 1, "and no lock or key was made for any of them");
     }
 
     // what this catches: keys placed in a directory others can list or write into, or one reached through a link

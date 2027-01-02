@@ -4,9 +4,10 @@
 //! needs a store that can create. This is that store and nothing more: a directory only we can enter
 //! ([`PrivateDir`]), and in it a file of exactly the secret's length ([`PrivateDir::held_or_made`]). The file is
 //! private before a byte of the secret is written (its staging file is created owner-only), it is published
-//! whole or not at all, and two makers racing end with one file and the same bytes. A file already at the name
-//! that is not ours alone, not a plain file, or not the right length is refused and never replaced: a key that
-//! cannot be read is a fault someone must look at, not a reason to mint another identity.
+//! whole or not at all, and two makers racing end with one file and the same bytes (each use holds the key's own
+//! lock file, so nobody reads while a publication holds its second name). A file already at the name that is
+//! not ours alone, not a plain file under one name, or not the right length is refused and never replaced: a
+//! key that cannot be read is a fault someone must look at, not a reason to mint another identity.
 //!
 //! What differs by OS is how "ours alone" is made and checked (`os`): permission bits and the owning uid on
 //! Unix. Windows has no adapter yet and refuses ([`PrivateRefusal::Unsupported`]): inherited profile
@@ -57,6 +58,10 @@ pub enum Why {
     OpenToOthers,
     #[error("it belongs to another user")]
     NotOurs,
+    #[error("it has more than one name")]
+    Linked,
+    #[error("a secret's name is one plain file name, never a path")]
+    NotAName,
     #[error("it holds {found} bytes, not the secret's length")]
     Length { found: u64 },
 }
@@ -89,6 +94,15 @@ impl PrivateDir {
     /// and published whole. When another maker publishes first, theirs is returned and ours is dropped, so
     /// every caller holds the same bytes.
     pub fn held_or_made<const N: usize>(&self, name: &Path, make: impl FnOnce() -> [u8; N]) -> Result<Secret<N>, PrivateRefusal> {
+        // one plain name, checked before anything is opened or made: a path would reach a child directory
+        // nobody judged (Codex on #6802)
+        let mut parts = name.components();
+        let (Some(std::path::Component::Normal(plain)), None) = (parts.next(), parts.next()) else { return Err(Why::NotAName.into()) };
+        // one maker or reader of this name at a time: publishing holds a second name for a moment, and a reader
+        // that met it would refuse a good key as linked
+        let mut lock = plain.to_os_string(); // cold: a file name, once per key use
+        lock.push(".lock");
+        let _one_at_a_time = crate::durable::lock(&self.dir, Path::new(&lock), true)?;
         if let Some(held) = self.held(name)? {
             return Ok(held);
         }
