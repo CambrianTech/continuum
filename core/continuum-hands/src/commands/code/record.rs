@@ -12,6 +12,7 @@
 //! The record must be inside her workspace, whatever else her trust lets her write: a signature is a statement
 //! that she did this work here.
 
+pub mod keep;
 pub mod key;
 
 use std::sync::Arc;

@@ -231,6 +231,8 @@ impl ServiceModule for CodeModule {
         ));
         objs.push(Arc::new(crate::commands::code::run::CodeRun { state: self.state.clone() }));
         objs.push(Arc::new(crate::commands::code::record::CodeRecordAppend { state: self.state.clone() }));
+        objs.push(Arc::new(crate::commands::code::record::keep::CodeRecordOpen { state: self.state.clone() }));
+        objs.push(Arc::new(crate::commands::code::record::keep::CodeRecordKeep { state: self.state.clone() }));
         objs
     }
 

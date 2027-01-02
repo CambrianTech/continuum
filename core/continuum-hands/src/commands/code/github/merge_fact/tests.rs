@@ -135,6 +135,10 @@ impl CardBoards for Board {
     async fn holding(&self, _ctx: &Ctx, _card: Uuid) -> Result<Option<Uuid>, BoardsUnread> {
         Ok(None)
     }
+
+    async fn holder(&self, _ctx: &Ctx, card: Uuid) -> Result<super::super::card_verdict::CardHolder, BoardsUnread> {
+        Err(BoardsUnread::NoSuchCard(card))
+    }
 }
 
 async fn ask(github: &Github, board: &Board, review: LinkedReview) -> Result<GithubPrMergeResult, CommandError> {

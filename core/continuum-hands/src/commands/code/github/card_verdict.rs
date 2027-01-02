@@ -29,6 +29,23 @@ pub enum BoardsUnread {
     NoIdentity(#[source] CommandError),
     #[error("the boards could not be read")]
     Board(#[source] airc_lib::AircError),
+    /// Not a vacant card: a card the caller's boards do not carry is one nothing is known of.
+    #[error("none of the caller's boards carries card {0}")]
+    NoSuchCard(Uuid),
+}
+
+/// Who holds a work card right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardHolder {
+    /// No live claim is on it: unclaimed, its lease lapsed, or the card is settled.
+    Vacant,
+    By {
+        /// The holder's identity, as the board authenticated her claim.
+        who: Uuid,
+        claim: Uuid,
+        /// Whether she is a mind of this node: her record key is then this node's to read.
+        resident: bool,
+    },
 }
 
 /// One board, with the room whose board it is: a card's facts are true of the room they were read in.
@@ -74,6 +91,9 @@ pub trait CardBoards: Send + Sync {
     /// The claim the caller holds on `card` right now, by her boards: `None` when she holds none (not hers, her
     /// lease lapsed, or the card is settled). Claiming a card again is another claim, with another id.
     async fn holding(&self, ctx: &Ctx, card: Uuid) -> Result<Option<Uuid>, BoardsUnread>;
+    /// Who holds `card` right now, whoever she is, by the boards the caller reads. A card none of them
+    /// carries is `NoSuchCard`, never `Vacant`.
+    async fn holder(&self, ctx: &Ctx, card: Uuid) -> Result<CardHolder, BoardsUnread>;
 }
 
 /// A review's verdict.
