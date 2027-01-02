@@ -11,8 +11,8 @@
 //! key that cannot be read is a fault someone must look at, not a reason to mint another identity.
 //!
 //! What differs by OS is how "ours alone" is made and checked (`os`): permission bits and the owning uid on
-//! Unix. Windows has no adapter yet and refuses ([`PrivateRefusal::Unsupported`]): inherited profile
-//! permissions are not a verified restricted ACL, so nothing is written there until one is set and read back.
+//! Unix; on Windows a protected DACL whose one entry grants this user, set when the directory is made and read
+//! back from every handle before it is trusted (inherited profile permissions are never assumed).
 
 use std::io::{self, Read};
 use std::path::Path;
@@ -70,8 +70,6 @@ pub enum Why {
 /// Why no secret was read or made. Never carries a byte of one.
 #[derive(Debug, thiserror::Error)]
 pub enum PrivateRefusal {
-    #[error("this OS has no verified owner-only file yet")]
-    Unsupported,
     #[error("what is there is not private to us: {0}")]
     NotPrivate(#[from] Why),
     #[error(transparent)]
