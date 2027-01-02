@@ -343,6 +343,16 @@ pub fn settled_card(state: &airc_work::model::CardState) -> bool {
     matches!(state, airc_work::model::CardState::Closed | airc_work::model::CardState::Merged)
 }
 
+/// The live claim on `card`: its holder and the claim she holds it by. `None` for a card nobody holds now:
+/// unclaimed, its lease lapsed, or settled. The rule [`held_of_owned`] keeps a card by, for any holder.
+pub fn live_claim(card: &WorkCard, now_ms: u64) -> Option<(uuid::Uuid, uuid::Uuid)> {
+    let held = !settled_card(&card.state) && hold_of(card, now_ms) == Hold::Held && !claimable_now(card, now_ms);
+    match (held, card.owner, card.claim_id) {
+        (true, Some(owner), Some(claim)) => Some((owner.as_uuid(), claim.as_uuid())),
+        _ => None,
+    }
+}
+
 /// The HELD subset of an owned walk: lease live, not claimable, not settled. Split from the
 /// walk so one board read can feed both the renewal (holds) and the handoff record (all of
 /// what she owns, whole) — never two walks for one seam.
@@ -352,14 +362,10 @@ pub fn held_of_owned(
 ) -> Vec<(airc_lib::Room, airc_lib::WorkCard)> {
     owned
         .into_iter()
-        .filter(|(_, card)| {
-            // A settled card is nobody's work, whatever its lease says: a closed card
-            // whose claim fields outlive the close read as HELD, focused her ticks on a
-            // finished room and made the pull think she had work (2026-09-13 14:0xZ).
-            !settled_card(&card.state) && hold_of(card, now_ms)
-                == Hold::Held
-                && !claimable_now(card, now_ms)
-        })
+        // A settled card is nobody's work, whatever its lease says: a closed card
+        // whose claim fields outlive the close read as HELD, focused her ticks on a
+        // finished room and made the pull think she had work (2026-09-13 14:0xZ).
+        .filter(|(_, card)| live_claim(card, now_ms).is_some())
         .collect()
 }
 

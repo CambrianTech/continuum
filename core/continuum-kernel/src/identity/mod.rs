@@ -91,6 +91,7 @@ pub mod hands_gate;
 pub mod activity;
 pub mod citizen_path;
 pub mod record_append;
+pub mod record_keep;
 pub mod record_signer;
 pub mod uuid_shape;
 pub use uuid_shape::is_uuid_shape;

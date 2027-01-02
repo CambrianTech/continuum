@@ -275,6 +275,13 @@ fn param_shape(spec: &Value, root: &Value) -> (String, Value) {
             // decode: UUID parsing failed ... found '<'`, 48 manuals, card 1d9c0a64). The nil
             // id decodes and names nothing, so a copy fails on meaning: not found.
             "string" if spec.get("format").and_then(Value::as_str) == Some("uuid") => json!(uuid::Uuid::nil()),
+            // A string whose contract gives an example shows it: its owner chose one that decodes and names
+            // nothing (a document id, `code/record/open`), where a placeholder fails on shape.
+            "string" => match <Exampled as serde::Deserialize>::deserialize(spec).map(|spec| spec.examples.into_iter().next()) {
+                Ok(Some(example)) => Value::String(example),
+                // no example given: the placeholder IS a valid string, it parses, then fails on content
+                Ok(None) | Err(_) => json!("<replace-with-string>"),
+            },
             // A string placeholder IS a valid string: it parses, then fails on content.
             _ => json!(format!("<replace-with-{ty}>")),
         };
@@ -372,6 +379,13 @@ fn required_object_example(spec: &Value, root: &Value) -> serde_json::Map<String
         }
     }
     result
+}
+
+/// A string schema as far as its example reads it: the examples its owner gave.
+#[derive(serde::Deserialize)]
+struct Exampled {
+    #[serde(default)]
+    examples: Vec<String>,
 }
 
 /// An array schema as far as its example reads it: how many items it requires, and their schema.
@@ -481,6 +495,9 @@ mod tests {
         let nested = json!({"type":"object","required":["envelope"],"properties":{"envelope":{"type":"object",
             "required":["eventId"],"properties":{"eventId":{"type":"string"},"note":{"type":"string"}}}}});
         assert_eq!(param_shape(&nested, &nested).1, json!({"envelope":{"eventId":"<replace-with-string>"}}));
+        // a string that carries its own example shows it (a document id decodes; a placeholder would not)
+        let exampled = json!({"type":"string","examples":["sha256:00"]});
+        assert_eq!(param_shape(&exampled, &exampled).1, json!("sha256:00"));
         let id = json!({"type":"string","format":"uuid"});
         assert_eq!(param_shape(&id, &id).1, json!("00000000-0000-0000-0000-000000000000"));
     }
