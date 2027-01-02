@@ -23,6 +23,14 @@ inputs:
     description: The same, of the engine's native compiler cache.
     required: false
     default: ''
+  base-target-prefix:
+    description: The key prefix the base's own setup gives its target cache.
+    required: false
+    default: ''
+  base-native-key:
+    description: The key the base's own setup gives its native compiler cache (the change's, where they agree).
+    required: false
+    default: ''
   evidence-name:
     description: The artifact name of this build's compiler stream (two builds in one run need two names).
     required: false
@@ -97,7 +105,8 @@ runs:
         GH_TOKEN: ${{ inputs.token }}
         SAVE: ${{ inputs.save }}
         TARGET_KEY: ${{ steps.setup.outputs.cache-prefix }}${{ github.sha }}
-        BASE_TARGET_KEY: ${{ steps.setup.outputs.cache-prefix }}base
+        BASE_TARGET_KEY: ${{ inputs.base-target-prefix }}base
+        BASE_NATIVE_KEY: ${{ inputs.base-native-key }}
         NATIVE_KEY: ${{ steps.setup.outputs.native-cache-key }}
         BASE_TARGET: ${{ inputs.base-target }}
         BASE_NATIVE: ${{ inputs.base-native }}
@@ -110,8 +119,9 @@ runs:
         judged=()
         if [ "$SAVE" != true ]; then
           judged=(--against-base)
-          if [ -n "$BASE_TARGET" ] && [ -n "$BASE_NATIVE" ]; then
-            judged+=(--base-unsaved "$BASE_TARGET_KEY=$BASE_TARGET" --base-unsaved "$NATIVE_KEY=$BASE_NATIVE")
+          # All four or none: a base half described is refused by the budget as unmeasured.
+          if [ -n "$BASE_TARGET$BASE_NATIVE$BASE_NATIVE_KEY" ]; then
+            judged+=(--base-unsaved "$BASE_TARGET_KEY=$BASE_TARGET" --base-unsaved "$BASE_NATIVE_KEY=$BASE_NATIVE")
           fi
         fi
         gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100" > caches.json

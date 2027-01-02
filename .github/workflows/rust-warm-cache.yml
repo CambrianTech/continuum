@@ -20,6 +20,7 @@ on:
       - 'tools/scripts/ci-cargo-freshness.cjs'
       - 'tools/scripts/ci-cache-budget.cjs'
       - 'tools/scripts/ci-cache-measure.sh'
+      - 'tools/scripts/ci-cache-base-steps.cjs'
 
 # Read-only by default; only the job that saves on a canary push may delete the entries it replaces.
 permissions:
@@ -86,30 +87,29 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: _change
-      # The base's steps as the base has them. Its own verdict on the allowance is not this job's: only
-      # what it built and pruned is read, below.
-      - uses: ./.github/actions/warm-cache
+      # The base's steps as the base has them, up to its build and prune and no further: a failed build or
+      # prune fails this job (a base half built, or not pruned, would weigh more and flatter the change),
+      # and the base's own verdict on the allowance is never reached. A base action of another shape is refused.
+      - name: The base's build and prune steps, as an action of their own
+        run: node _change/tools/scripts/ci-cache-base-steps.cjs .github/actions/warm-cache/action.yml .github/actions/warm-cache-base/action.yml
+      - uses: ./.github/actions/warm-cache-base
         id: built
-        continue-on-error: true
         with:
           save: 'false'
           token: ${{ github.token }}
       - name: Measure what the base built
         env:
           BASE: ${{ steps.base.outputs.sha }}
+          PREFIX: ${{ steps.built.outputs.cache-prefix }}
+          NATIVE_KEY: ${{ steps.built.outputs.native-cache-key }}
         run: |
           set -euo pipefail
           [ "$(git rev-parse HEAD)" = "$BASE" ] || { echo "::error::the tree measured is not the base $BASE"; exit 1; }
-          # Every build of the base's recipe finished, and none failed: a half-built base is not a base.
-          wanted=$(( $(wc -l < warm-targets.tsv) + 1 ))
-          finished=$(grep -c '"reason":"build-finished","success":true' warm.jsonl || true)
-          failed=$(grep -c '"reason":"build-finished","success":false' warm.jsonl || true)
-          if [ "$finished" -ne "$wanted" ] || [ "$failed" -ne 0 ]; then
-            echo "::error::the base built $finished of $wanted ($failed failed): it was not measured"
-            exit 1
-          fi
+          [ -n "$PREFIX" ] && [ -n "$NATIVE_KEY" ] || { echo "::error::the base's setup named no cache keys"; exit 1; }
           eval "$(bash _change/tools/scripts/ci-cache-measure.sh)"
-          printf '{"sha":"%s","target":%s,"native":%s,"image":"%s"}\n' "$BASE" "$target" "$native" "$ImageOS-$ImageVersion" | tee base-measure.json
+          jq -n --arg sha "$BASE" --arg image "$ImageOS-$ImageVersion" --arg prefix "$PREFIX" --arg native_key "$NATIVE_KEY" \
+            --argjson target "$target" --argjson native "$native" \
+            '{sha: $sha, image: $image, prefix: $prefix, native_key: $native_key, target: $target, native: $native}' | tee base-measure.json
       - uses: actions/upload-artifact@v4
         with:
           name: cache-measure-base
@@ -150,12 +150,15 @@ jobs:
           cat "$MEASURED"
           [ "$(jq -r .sha "$MEASURED")" = "$(git rev-parse HEAD^1)" ] || { echo "::error::the base measured is not this change's base"; exit 1; }
           [ "$(jq -r .image "$MEASURED")" = "$ImageOS-$ImageVersion" ] || { echo "::error::the base was measured on another image"; exit 1; }
-          echo "target=$(jq -r .target "$MEASURED")" >> "$GITHUB_OUTPUT"
-          echo "native=$(jq -r .native "$MEASURED")" >> "$GITHUB_OUTPUT"
+          for field in target native prefix native_key; do
+            echo "$field=$(jq -er ".$field" "$MEASURED")" >> "$GITHUB_OUTPUT"
+          done
       - uses: ./.github/actions/warm-cache
         with:
           save: 'false'
           token: ${{ github.token }}
           base-target: ${{ steps.base.outputs.target }}
           base-native: ${{ steps.base.outputs.native }}
+          base-target-prefix: ${{ steps.base.outputs.prefix }}
+          base-native-key: ${{ steps.base.outputs.native_key }}
           evidence-name: warm-cache-build-evidence-change

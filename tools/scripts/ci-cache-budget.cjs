@@ -82,13 +82,32 @@ function against(base, candidate) {
   return candidate.peak <= base.peak && !newlyLost ? VERDICT.NoWorse : VERDICT.Worse;
 }
 
+// `KEY=BYTES` pairs as a key -> bytes map. A size is a count of bytes somebody measured: a positive whole
+// number. Anything else (empty, a word, a fraction, zero) is refused here: as a number it would be NaN or
+// nothing, and every comparison after it would pass or fail by accident.
+class Unmeasured extends Error {}
+function measured(pairs) {
+  return Object.fromEntries(pairs.map(pair => {
+    const at = pair.lastIndexOf('=');
+    const [key, text] = [pair.slice(0, at), pair.slice(at + 1)];
+    if (at < 1 || !/^[1-9][0-9]*$/.test(text) || !Number.isSafeInteger(Number(text))) throw new Unmeasured(`not a key and its measured bytes: ${pair}`);
+    return [key, Number(text)];
+  }));
+}
+
 if (require.main === module) {
   const args = process.argv.slice(2);
   const option = name => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : undefined; };
   const ref = option('ref');
   if (!ref) { console.error('usage: <the actions/caches listing of the repository, slurped> | ci-cache-budget.cjs --ref refs/heads/BRANCH [--unsaved KEY=BYTES]... [--superseded | --against-base [--base-unsaved KEY=BYTES]...] | --stale FAMILY_PREFIX'); process.exit(2); }
-  const sized = flag => Object.fromEntries(args.flatMap((arg, i) => (arg === flag ? [args[i + 1].split('=')] : [])).map(([name, bytes]) => [name, Number(bytes)]));
-  const extra = sized('--unsaved');
+  const sized = flag => measured(args.flatMap((arg, i) => (arg === flag ? [args[i + 1]] : [])));
+  let extra;
+  let base;
+  try { extra = sized('--unsaved'); base = sized('--base-unsaved'); } catch (refused) {
+    if (!(refused instanceof Unmeasured)) throw refused;
+    console.log(`::error title=a cache size was not measured::${refused.message}`);
+    process.exit(1);
+  }
   // The listing arrives paginated and slurped into one array; a single page is one object.
   const pages = [].concat(JSON.parse(require('node:fs').readFileSync(0, 'utf8')));
   if (option('stale')) { for (const cache of stale(pages.flatMap(page => page.actions_caches), ref, option('stale'))) console.log(cache.id); process.exit(0); }
@@ -108,14 +127,13 @@ if (require.main === module) {
     if (!result.fits) { console.log(`::error title=the caches do not fit::${why}. The repository keeps ${gb(result.allowance)} GB.`); process.exit(1); }
     process.exit(0);
   }
-  const measured = sized('--base-unsaved');
-  const base = Object.keys(measured).length ? budget(caches, ref, measured) : undefined;
-  const verdict = against(base, result);
-  if (base) console.log(`${gb(base.peak).padStart(6)} GB  at the save of the base (${base.lost.length} lost), ${gb(result.peak)} GB of this change (${result.lost.length} lost)`);
+  const before = Object.keys(base).length ? budget(caches, ref, base) : undefined;
+  const verdict = against(before, result);
+  if (before) console.log(`${gb(before.peak).padStart(6)} GB  at the save of the base (${before.lost.length} lost), ${gb(result.peak)} GB of this change (${result.lost.length} lost)`);
   if (verdict === VERDICT.Fits) process.exit(0);
   if (verdict === VERDICT.NoWorse) { console.log(`::warning title=the caches do not fit, and did not before this change::${why}; ${deficit}.`); process.exit(0); }
   console.log(`::error title=the caches do not fit (${verdict})::${why}; ${deficit}. The repository keeps ${gb(result.allowance)} GB.`);
   process.exit(1);
 }
 
-module.exports = { ALLOWANCE, VERDICT, family, budget, stale, against };
+module.exports = { ALLOWANCE, VERDICT, Unmeasured, family, budget, stale, against, measured };

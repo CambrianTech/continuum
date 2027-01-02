@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { VERDICT, family, budget, stale, against } = require('../ci-cache-budget.cjs');
+const { VERDICT, Unmeasured, family, budget, stale, against, measured } = require('../ci-cache-budget.cjs');
 
 const REF = 'refs/heads/canary';
 const cache = (key, gb, last_accessed_at, ref = REF) => ({ id: key, key, size_in_bytes: gb * 1e9, created_at: last_accessed_at, last_accessed_at, ref });
@@ -102,4 +102,14 @@ test('a pull request is judged against its measured base on the same listing', (
   // a key already held is not saved again: its bytes count on neither side
   const held = [...publisher, cache(TARGET, 5.4, '2027-01-02T04:20:00Z')];
   assert.equal(budget(held, REF, saving(9)).peak, budget(held, REF, saving(5.4)).peak, 'held keys suppress new bytes on both sides');
+});
+
+// what this catches: a size that is not a measurement (an empty job output, `null` from a malformed
+// artifact, a fraction, zero) becoming NaN or 0 in the budget, where every comparison then passes or
+// fails by accident.
+test('a size is a positive whole number of bytes, or it is refused', () => {
+  assert.deepEqual(measured(['a-key=12', 'k=with=equals=7']), { 'a-key': 12, 'k=with=equals': 7 });
+  for (const bad of ['key=', 'key=null', 'key=NaN', 'key=1.5', 'key=0', 'key=-3', 'key=1e9', 'key= 12', '=12', 'key', `key=${'9'.repeat(20)}`]) {
+    assert.throws(() => measured([bad]), Unmeasured, bad);
+  }
 });
