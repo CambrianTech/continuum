@@ -5,6 +5,10 @@
 //! signs it with a key she never sees ([`RecordSigner`]), as her immutable id, after verifying every line
 //! already in the file, under the record's own lock. Nothing of the key is in the call, its result or a probe.
 //!
+//! Who may write is the record's own to say (spec, "Who may write to a record"): the key that signed `opened`
+//! keeps the run and vouches every other key, to a seat if it names one. Her entry is judged by that rule
+//! before a byte is written, exactly as a reader will judge it.
+//!
 //! The record must be inside her workspace, whatever else her trust lets her write: a signature is a statement
 //! that she did this work here.
 
@@ -67,14 +71,15 @@ enum NotAppended {
 impl RefusalCause for NotAppended {
     fn category(&self) -> Category {
         match self {
-            NotAppended::Outside(_) => Category::Denied,
+            // not in her workspace, or a run whose keeper has not admitted her to write this
+            NotAppended::Outside(_) | NotAppended::Refused(AppendRefusal::NotAdmitted(_)) => Category::Denied,
             NotAppended::Refused(_) => Category::Invalid,
         }
     }
 }
 
-/// What she can do about it. A record of another run is hers to name correctly; one that does not hold was
-/// signed by its writers and no call of hers repairs it.
+/// What she can do about it. A record of another run is hers to name correctly. One that does not hold was
+/// signed by its writers and no call of hers repairs it; one she is not admitted to waits on its keeper's vouch.
 fn refused(cause: NotAppended, asked: RecordAppendParams) -> CommandError {
     let next = match &cause {
         NotAppended::Refused(AppendRefusal::OtherRun { record }) => {

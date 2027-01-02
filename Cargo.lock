@@ -3499,6 +3499,7 @@ dependencies = [
  "continuum-kernel",
  "continuum-machine",
  "continuum-process",
+ "continuum-workspec",
  "dashmap",
  "fs2",
  "futures",

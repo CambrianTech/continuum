@@ -6,6 +6,7 @@
 use ed25519_dalek::SigningKey;
 use serde_json::{Map, Value};
 
+use crate::admission::Refused;
 use crate::record::{document, next, verify, Draft, Head, Opened, Why};
 use crate::{canonical, Id, NotCanonical, Signs};
 
@@ -65,10 +66,10 @@ fn the_specs_run_verifies_and_every_entry_reproduces_its_vector() {
     let vectors = vectors();
     let verified = verify(RUN).expect("the spec's run holds");
     let entries = vectors["entries"].as_array().expect("entries");
-    assert_eq!((verified.head.seq, verified.signers.len(), entries.len()), (12, 13, 13));
+    assert_eq!((verified.head.seq, verified.signers.len(), entries.len()), (15, 16, 16));
     assert_eq!(verified.opened.order, document(file("order.json")).expect("the order"));
     assert_eq!(verified.opened.recipe, document(file("recipe.json")).expect("the recipe"));
-    assert_eq!(verified.head.id.to_string(), entries[12]["id"].as_str().expect("id"));
+    assert_eq!(verified.head.id.to_string(), entries[15]["id"].as_str().expect("id"));
     for (line, vector) in RUN.lines().zip(entries) {
         let Value::Object(mut fields) = serde_json::from_str(line).expect("an entry") else { panic!("an object") };
         fields.remove("id");
@@ -126,7 +127,39 @@ fn a_broken_record_says_where_and_why() {
     assert!(matches!(verify(from_second), Err(broken) if broken.line == 1 && matches!(broken.why, Why::Seq { expected: 0, found: 1 })));
     assert!(matches!(verify(""), Err(broken) if broken.why == Why::Empty));
     let edited = RUN.replacen("\"by\":\"analyst\"", "\"by\":\"someone\"", 1);
-    assert!(matches!(verify(&edited), Err(broken) if broken.line == 2 && matches!(broken.why, Why::Id { .. })));
+    let first_of_theirs = RUN.lines().position(|line| line.contains("\"by\":\"analyst\"")).expect("the analyst wrote") + 1;
+    assert!(matches!(verify(&edited), Err(broken) if broken.line == first_of_theirs && matches!(broken.why, Why::Id(_))));
+}
+
+// what this catches: a record this verifier admits that the spec refuses (a claim with no vouch, the wrong seat,
+// a withdrawn or lapsed vouch, work from a seat after its vouch ended, a time that goes backwards, a second
+// opened, a vouch by one who may not, an entry by a key never admitted), or one refused at another entry or for
+// another reason than the spec's own index gives.
+#[test]
+fn each_refused_run_is_refused_where_and_why_the_spec_says() {
+    let index: Value = serde_json::from_str(include_str!("../fixtures/refused/index.json")).expect("the index");
+    let runs = index["runs"].as_array().expect("runs");
+    assert_eq!(runs.len(), 9);
+    for run in runs {
+        let (name, seq, because) = (run["file"].as_str().expect("file"), run["refused_at_seq"].as_u64().expect("seq"), run["because"].as_str().expect("because"));
+        let record = match name {
+            "no-vouch.jsonl" => include_str!("../fixtures/refused/no-vouch.jsonl"),
+            "wrong-seat.jsonl" => include_str!("../fixtures/refused/wrong-seat.jsonl"),
+            "withdrawn.jsonl" => include_str!("../fixtures/refused/withdrawn.jsonl"),
+            "withdrawn-then-acts.jsonl" => include_str!("../fixtures/refused/withdrawn-then-acts.jsonl"),
+            "lapsed.jsonl" => include_str!("../fixtures/refused/lapsed.jsonl"),
+            "backdated.jsonl" => include_str!("../fixtures/refused/backdated.jsonl"),
+            "second-opened.jsonl" => include_str!("../fixtures/refused/second-opened.jsonl"),
+            "vouch-by-a-stranger.jsonl" => include_str!("../fixtures/refused/vouch-by-a-stranger.jsonl"),
+            "unvouched-entry.jsonl" => include_str!("../fixtures/refused/unvouched-entry.jsonl"),
+            other => panic!("a refused run this test does not hold: {other}"),
+        };
+        let broken = verify(record).expect_err(name);
+        assert_eq!((broken.line as u64, broken.why.to_string().as_str()), (seq + 1, because), "{name}");
+        // and everything before the refused entry holds: the run breaks one rule, at its last entry
+        let before: String = record.split_inclusive('\n').take(seq as usize).collect();
+        assert_eq!(verify(&before).expect(name).head.seq + 1, seq, "{name}");
+    }
 }
 
 // what this catches: a JSON writer (a dependency bump) spelling a control character another way, which would
@@ -141,7 +174,8 @@ fn control_characters_have_one_spelling() {
 
 // what this catches: an entry this crate writes that its own verifier (or the spec's chain rule) refuses, a signer
 // other than the one asked, an entry appended to the spec's run that does not continue it, and a fraction signed
-// instead of refused; and an entry of another run accepted into this record because it chains and is signed.
+// instead of refused; an entry of another run accepted into this record because it chains and is signed; and a
+// writer told it may write what a reader then refuses (or the reverse), before and after the keeper's vouch.
 #[test]
 fn a_signed_next_entry_continues_a_run_and_a_fraction_is_refused() {
     let vectors = vectors();
@@ -155,12 +189,22 @@ fn a_signed_next_entry_continues_a_run_and_a_fraction_is_refused() {
     let (order, recipe) = (document(file("order.json")).expect("order"), document(file("recipe.json")).expect("recipe"));
     let opened = Draft { run: "a-run.1", at: "2027-01-01T00:00:00Z", by: "person", kind: "opened", body: body(serde_json::json!({ "order": order.to_string(), "recipe": recipe.to_string() })) };
     let (first, head) = next(None, opened, &person).expect("opened");
-    let claimed = Draft { run: "a-run.1", at: "2027-01-01T00:00:01Z", by: "analyst", kind: "claimed", body: body(serde_json::json!({ "seat": "analyst" })) };
-    let (second, head) = next(Some(&head), claimed, &analyst).expect("claimed");
-    let record = format!("{first}\n{second}\n");
+    let claimed = || Draft { run: "a-run.1", at: "2027-01-01T00:00:01Z", by: "analyst", kind: "claimed", body: body(serde_json::json!({ "seat": "analyst" })) };
+    // before the keeper vouches her, her claim is rightly signed and chained and still may not be written
+    let begun = verify(&format!("{first}\n")).expect("opened");
+    let (early, _) = next(Some(&head), claimed(), &analyst).expect("it signs");
+    assert_eq!(begun.admits(&early), Err(Why::Refused(Refused::ClaimNoVouch)));
+    let theirs = crate::Unpadded(Signs::key(&analyst));
+    let vouched = Draft { run: "a-run.1", at: "2027-01-01T00:00:00Z", by: "person", kind: "vouched", body: body(serde_json::json!({ "identity": "analyst", "key": theirs, "seat": "analyst" })) };
+    let (vouch, head) = next(Some(&head), vouched, &person).expect("vouched");
+    let (second, head) = next(Some(&head), claimed(), &analyst).expect("claimed");
+    let admitted = verify(&format!("{first}\n{vouch}\n")).expect("vouched");
+    assert_eq!(admitted.admits(&second), Ok(head), "the writer's question has the reader's answer");
+    let record = format!("{first}\n{vouch}\n{second}\n");
     let verified = verify(&record).expect("what this crate signs, it verifies");
     assert_eq!((verified.head, verified.opened), (head, Opened { order, recipe }));
-    assert_eq!(verified.signers, [Signs::key(&person), Signs::key(&analyst)]);
+    assert_eq!(verified.signers, [Signs::key(&person), Signs::key(&person), Signs::key(&analyst)]);
+    assert_eq!(verified.admission.keeper(), &Signs::key(&person));
 
     // the spec's own run, continued: the new entry chains to its head and the whole still holds
     let theirs = verify(RUN).expect("the spec's run");
@@ -175,7 +219,7 @@ fn a_signed_next_entry_continues_a_run_and_a_fraction_is_refused() {
     let lines = RUN.lines().count();
     assert!(matches!(verify(&format!("{RUN}{line}\n")), Err(broken) if broken.line == lines + 1 && broken.why == Why::OtherRun));
     assert_eq!(theirs.run, "question-2026-12-15-late-orders.1");
-    assert_eq!(after.seq, 13);
+    assert_eq!(after.seq, 16);
 
     let fraction = Draft { run: "a-run.1", at: "2027-01-01T00:00:03Z", by: "person", kind: "noted", body: body(serde_json::json!({ "score": 0.5 })) };
     assert!(matches!(next(Some(&head), fraction, &person), Err(NotCanonical::NotAnInteger(_))));

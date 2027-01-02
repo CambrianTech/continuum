@@ -14,7 +14,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use continuum_host::durable;
-use continuum_workspec::record::{next, verify, Broken, Draft, Head};
+use continuum_workspec::record::{next, verify, Broken, Draft, Head, Why};
 use continuum_workspec::{NotCanonical, Signs, PUBLIC_KEY_LEN};
 use serde_json::{Map, Value};
 
@@ -38,31 +38,28 @@ pub struct Appended {
     pub key: [u8; PUBLIC_KEY_LEN],
 }
 
-/// Where a record that does not hold stops holding: its last good entry, and the byte its line ends at.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Boundary {
-    pub head: Head,
-    pub bytes: u64,
-}
-
-impl Boundary {
-    /// The lines of `held` before the one `broken` names, if there are any and they hold on their own.
-    fn before(held: &str, broken: &Broken) -> Option<Self> {
-        let good: usize = held.split_inclusive('\n').take(broken.line.checked_sub(1)?).map(str::len).sum();
-        let head = verify(held.get(..good)?).ok()?.head;
-        Some(Self { head, bytes: good as u64 })
+/// The bytes of `held` before the line `broken` names, where the record held that far.
+fn holding(held: &str, broken: &Broken) -> u64 {
+    match broken.held {
+        Some(_) => held.split_inclusive('\n').take(broken.line.saturating_sub(1)).map(str::len).sum::<usize>() as u64,
+        None => 0,
     }
 }
 
 /// Nothing was written.
 #[derive(Debug, thiserror::Error)]
 pub enum AppendRefusal {
-    /// `verified` is how much of it does hold, for whoever keeps the record to recover from: nothing here
-    /// truncates or repairs, since a torn write and an edit look the same from the bytes.
+    /// `broken.held` is its last good entry and `holds_to` the byte that entry's line ends at, for whoever
+    /// keeps the record to recover from: nothing here truncates or repairs, since a torn write and an edit
+    /// look the same from the bytes.
     #[error("the record does not hold: {broken}")]
-    Broken { broken: Broken, verified: Option<Boundary> },
+    Broken { broken: Broken, holds_to: u64 },
     #[error("the record is run `{record}`, not the run this entry names")]
     OtherRun { record: String },
+    /// The record holds and this mind may not write this entry to it: its keeper has not vouched her key, or
+    /// not for this seat, or the vouch has ended (spec, "Who may write to a record").
+    #[error("this entry may not be written here: {0}")]
+    NotAdmitted(Why),
     #[error("the entry cannot be written canonically: {0}")]
     NotCanonical(#[from] NotCanonical),
     #[error("the record is not valid UTF-8 text")]
@@ -86,20 +83,29 @@ impl RecordSigner {
         let before = match held.is_empty() {
             true => None,
             false => {
-                let verified = verify(held).map_err(|broken| AppendRefusal::Broken { verified: Boundary::before(held, &broken), broken })?;
+                let verified = verify(held).map_err(|broken| AppendRefusal::Broken { holds_to: holding(held, &broken), broken })?;
                 if verified.run != entry.run {
                     return Err(AppendRefusal::OtherRun { record: verified.run });
                 }
-                Some(verified.head)
+                Some(verified)
             }
         };
-        let (at, by) = (chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true), self.persona().as_uuid().to_string()); // cold: one entry being written
-        let (mut line, head) = next(before.as_ref(), Draft { run: entry.run, at: &at, by: &by, kind: entry.kind, body: entry.body }, self)?;
+        let (now, by) = (chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true), self.persona().as_uuid().to_string()); // cold: one entry being written
+        // a record's time does not go backwards, and another node's clock may be ahead of this one: what this
+        // node knows then is that its entry is not before the last, and it says so
+        let at = match before.as_ref().map(|verified| verified.admission.at().to_string()) { // cold: one entry being written
+            Some(last) if now < last => last,
+            _ => now,
+        };
+        let (mut line, head) = next(before.as_ref().map(|verified| &verified.head), Draft { run: entry.run, at: &at, by: &by, kind: entry.kind, body: entry.body }, self)?;
+        // judged as a reader will judge it, before a byte is written: only `opened` begins a record, and
+        // after it only a key the record admits writes, and only what it may
+        match &before {
+            None => drop(verify(&line).map_err(|broken| AppendRefusal::Broken { broken, holds_to: 0 })?),
+            Some(verified) => drop(verified.admits(&line).map_err(AppendRefusal::NotAdmitted)?),
+        }
         line.push('\n');
-        if before.is_none() {
-            // only `opened` begins a record: judged by the verifier itself before a byte is written
-            verify(&line).map_err(|broken| AppendRefusal::Broken { broken, verified: None })?;
-        } else if !held.ends_with('\n') {
+        if before.is_some() && !held.ends_with('\n') {
             line.insert(0, '\n');
         }
         file.seek(SeekFrom::End(0))?;
@@ -116,6 +122,7 @@ impl RecordSigner {
 #[cfg(test)]
 mod tests {
     use continuum_host::private_file::PrivateRefusal;
+    use continuum_workspec::admission::Refused;
 
     use super::super::PeerId;
     use super::*;
@@ -123,6 +130,11 @@ mod tests {
     fn opened() -> Map<String, Value> {
         let id = format!("sha256:{}", "0".repeat(64));
         Map::from_iter([("order".to_owned(), Value::String(id.clone())), ("recipe".to_owned(), Value::String(id))])
+    }
+
+    fn vouch(whom: &RecordSigner) -> Map<String, Value> {
+        let key = serde_json::to_value(continuum_workspec::Unpadded(Signs::key(whom))).expect("a key as the spec spells it");
+        Map::from_iter([("identity".to_owned(), Value::from(whom.persona().as_uuid().to_string())), ("key".to_owned(), key)])
     }
 
     fn noted(what: u64) -> Map<String, Value> {
@@ -139,7 +151,8 @@ mod tests {
     }
 
     // what this catches: two writers reading the same head and both appending after it (a fork: the record no
-    // longer verifies), an entry lost, an entry signed by the wrong mind's key, or `by` not being her id.
+    // longer verifies), an entry lost, an entry signed by the wrong mind's key, `by` not being her id, or a mind
+    // the keeper never vouched writing to the run.
     #[test]
     fn two_minds_appending_at_once_leave_one_chain_that_verifies() {
         let home = tempfile::tempdir().expect("a home");
@@ -147,6 +160,11 @@ mod tests {
         let record = home.path().join("run.jsonl");
         let first = one.append(&record, Entry { run: "r.1", kind: "opened", body: opened() }).expect("opened");
         assert_eq!((first.head.seq, first.key), (0, Signs::key(&one)));
+        // the other mind is not yet in this run: her entry is refused and the record is as it was
+        let whole = std::fs::read(&record).expect("one line");
+        assert!(matches!(other.append(&record, Entry { run: "r.1", kind: "noted", body: noted(0) }), Err(AppendRefusal::NotAdmitted(Why::Refused(Refused::Unvouched)))));
+        assert_eq!(std::fs::read(&record).expect("unchanged"), whole);
+        one.append(&record, Entry { run: "r.1", kind: "vouched", body: vouch(&other) }).expect("the keeper vouches her");
         std::thread::scope(|both| {
             for who in [&one, &other] {
                 let record = &record;
@@ -155,9 +173,9 @@ mod tests {
         });
         let text = std::fs::read_to_string(&record).expect("the record");
         let verified = verify(&text).expect("one chain");
-        assert_eq!((verified.head.seq, verified.run.as_str()), (40, "r.1"));
+        assert_eq!((verified.head.seq, verified.run.as_str()), (41, "r.1"));
         let (ones, others) = (verified.signers.iter().filter(|key| **key == Signs::key(&one)).count(), verified.signers.iter().filter(|key| **key == Signs::key(&other)).count());
-        assert_eq!((ones, others), (21, 20), "each entry signed by the mind who appended it");
+        assert_eq!((ones, others), (22, 20), "each entry signed by the mind who appended it");
         assert!(text.contains(&format!("\"by\":\"{}\"", one.persona().as_uuid())), "and says who by her id");
     }
 
@@ -169,7 +187,7 @@ mod tests {
         let home = tempfile::tempdir().expect("a home");
         let Some((one, _)) = two(home.path()) else { return };
         let record = home.path().join("run.jsonl");
-        assert!(matches!(one.append(&record, Entry { run: "r.1", kind: "noted", body: noted(0) }), Err(AppendRefusal::Broken { verified: None, .. })), "a record begins with opened");
+        assert!(matches!(one.append(&record, Entry { run: "r.1", kind: "noted", body: noted(0) }), Err(AppendRefusal::Broken { holds_to: 0, .. })), "a record begins with opened");
         assert_eq!(std::fs::read(&record).expect("left empty").len(), 0);
         one.append(&record, Entry { run: "r.1", kind: "opened", body: opened() }).expect("opened");
 
@@ -185,13 +203,13 @@ mod tests {
         let edited = text.replacen("\"step\":1", "\"step\":2", 1);
         std::fs::write(&record, &edited).expect("an entry altered after it was signed");
         let first_line = edited.find('\n').expect("two lines") as u64 + 1;
-        assert!(matches!(one.append(&record, Entry { run: "r.1", kind: "noted", body: noted(3) }), Err(AppendRefusal::Broken { broken, verified: Some(good) }) if broken.line == 2 && good.head.seq == 0 && good.bytes == first_line));
+        assert!(matches!(one.append(&record, Entry { run: "r.1", kind: "noted", body: noted(3) }), Err(AppendRefusal::Broken { broken, holds_to }) if broken.line == 2 && broken.held.is_some_and(|good| good.seq == 0) && holds_to == first_line));
         assert_eq!(std::fs::read_to_string(&record).expect("unchanged"), edited);
 
         // a write the drive stopped part way: the bytes stay, every append is refused, and what holds is named
         let torn = format!("{whole}{}", &text[whole.len()..text.len() - 40]);
         std::fs::write(&record, &torn).expect("half a line");
-        assert!(matches!(one.append(&record, Entry { run: "r.1", kind: "noted", body: noted(4) }), Err(AppendRefusal::Broken { broken, verified: Some(good) }) if broken.line == 2 && good.bytes == whole.len() as u64));
+        assert!(matches!(one.append(&record, Entry { run: "r.1", kind: "noted", body: noted(4) }), Err(AppendRefusal::Broken { broken, holds_to }) if broken.line == 2 && holds_to == whole.len() as u64));
         assert_eq!(std::fs::read_to_string(&record).expect("kept as found"), torn);
     }
 }

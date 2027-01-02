@@ -19,14 +19,17 @@
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+pub mod admission;
 pub mod canonical;
 pub mod id;
 pub mod proof;
 pub mod record;
 pub mod signs;
+pub mod time;
 mod tests;
 
 pub use canonical::{canonical, NotCanonical};
 pub use id::{Id, NotAnId};
 pub use proof::Unpadded;
 pub use signs::{Signs, PUBLIC_KEY_LEN, SIGNATURE_LEN};
+pub use time::Time;
