@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::admission::{Admission, Kind, Refused, Written};
+use crate::admission::{Admission, Binding, Holding, Kind, Refused, Resting, Written};
 use crate::canonical::{canonical, NotCanonical};
 use crate::id::Id;
 use crate::proof::{Alg, Proof, Unpadded};
@@ -49,14 +49,27 @@ pub struct Verified {
 impl Verified {
     /// Would `line` hold as the next entry? Judged exactly as [`verify`] would judge it once written: its id,
     /// link, run, signature, and whether its signer may write it. A writer asks this before it writes.
-    pub fn admits(&self, line: &str) -> Result<Head, Why> {
+    pub fn admits(&self, line: &str) -> Result<Admitted, Why> {
         let held = entry(line, Some(&self.head))?;
         if held.run != self.run {
             return Err(Why::OtherRun);
         }
-        self.admission.clone().take(&held.written())?; // cold: one small state per entry being written
-        Ok(held.head)
+        let resting = self.admission.clone().take(&held.written())?; // cold: one small state per entry being written
+        Ok(Admitted { head: held.head, resting })
     }
+
+    /// How the vouches `admitted` rests on stand to `held`, the work its writer holds now
+    /// ([`Admission::binding`]): only the vouches the rule admitted that entry by are asked.
+    pub fn binding(&self, admitted: &Admitted, held: &Holding) -> Binding {
+        self.admission.binding(&admitted.resting, held)
+    }
+}
+
+/// An entry the record would take next: where it would stand, and what the rule admitted it by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Admitted {
+    pub head: Head,
+    pub resting: Resting,
 }
 
 /// What a run began on: the `opened` entry's body.

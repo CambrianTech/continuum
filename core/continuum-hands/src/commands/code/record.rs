@@ -16,14 +16,16 @@ pub mod key;
 
 use std::sync::Arc;
 
-use continuum_kernel::identity::record_append::{AppendRefusal, Entry};
+use continuum_kernel::identity::record_append::{AppendRefusal, Entry, NotHolding, Standing};
 use continuum_kernel::identity::record_signer::RecordSigner;
 use continuum_kernel::identity::PeerId;
+use continuum_workspec::admission::Holding;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use super::git::workspace_root_for;
+use super::github::card_verdict::{BoardsUnread, CardBoards};
 use crate::code::path_security::{PathSecurity, PathSecurityError};
 use crate::modules::code::CodeState;
 use crate::sdk_codegen::{Category, CommandError, NextCall, NextMoves, NoMove, Refusal, RefusalCause, VerbRef};
@@ -35,6 +37,10 @@ const READ: VerbRef<crate::modules::code_commands::CodeRead> = VerbRef::in_hands
 #[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
 #[ts(export, export_to = "../../../protocol/typescript/code/RecordAppendParams.ts")]
 pub struct RecordAppendParams {
+    /// The work card you hold for this run (its id from the board). An entry is written for held work: you
+    /// must hold a live claim on this card when it is written.
+    #[ts(type = "string")]
+    pub card: uuid::Uuid,
     /// The run record file, relative to the workspace root (one JSON entry per line).
     pub record: String,
     /// The run this record is, exactly as its first entry names it.
@@ -77,7 +83,9 @@ impl RefusalCause for NotAppended {
     fn category(&self) -> Category {
         match self {
             // not in her workspace, or a run whose keeper has not admitted her to write this
-            NotAppended::Outside(_) | NotAppended::Refused(AppendRefusal::NotAdmitted(_)) => Category::Denied,
+            NotAppended::Outside(_) | NotAppended::Refused(AppendRefusal::NotAdmitted(_) | AppendRefusal::NotHolding(_) | AppendRefusal::HeldElsewhere | AppendRefusal::NotKeeper) => {
+                Category::Denied
+            }
             NotAppended::Refused(_) => Category::Invalid,
         }
     }
@@ -109,7 +117,8 @@ fn refused(cause: NotAppended, record: String) -> CommandError {
 crate::action_command! {
     /// Append a signed entry to a run record in your workspace: what you did, as the next line of the record.
     /// Your node signs it as you. The record is checked first and nothing is written if it does not hold, is
-    /// another run, or its keeper has not vouched you to write this.
+    /// another run, its keeper has not vouched you to write this, or you do not hold the work card you name
+    /// (a vouch given for an earlier claim on it no longer counts: the keeper vouches the claim you hold now).
     pub struct CodeRecordAppend { state: Arc<CodeState> }
     name: "code/record/append",
     access: AiSafe,
@@ -128,13 +137,26 @@ crate::action_command! {
             Err(outside) => return Err(refused(outside.into(), p.record)),
         };
         let home = continuum_kernel::paths::continuum_home().map_err(CommandError::Internal)?;
-        let RecordAppendParams { record: named, run, kind, body } = p;
+        let RecordAppendParams { card, record: named, run, kind, body } = p;
+        // what she holds is read as her, by the layer that has her airc identity, while the record is locked
+        let Some(bound) = this.state.card_boards.get() else {
+            return Err(refused(NotAppended::Refused(AppendRefusal::NotHolding(NotHolding::Unread(Box::new(BoardsUnread::NotBound)))), named));
+        };
+        let boards: Arc<dyn CardBoards> = Arc::clone(bound);
+        let asking = ctx.clone(); // cold: one call's context, moved to the worker that asks as her
+        let rt = tokio::runtime::Handle::current();
         // her key's file (a waiting lock, a read, at first use a write) and the record's lock, read, verify,
         // append and sync are file work: all of it runs on a blocking worker, never on the async worker this
         // call arrived on (Codex on #6806: the key was read here, before the worker)
         let written = continuum_host::blocking::on_blocking_worker("a signed record append", move || {
             let signer = RecordSigner::of(&home, PeerId::from_uuid(persona)).map_err(NotSigned::Key)?;
-            signer.append(&record, Entry { run: &run, kind: &kind, body }).map_err(NotSigned::Entry)
+            // asked from this blocking worker, after the record admitted her entry and before a byte is written
+            let holds = || match rt.block_on(boards.holding(&asking, card)) {
+                Ok(Some(claim)) => Ok(Holding { card, claim }),
+                Ok(None) => Err(NotHolding::NotHeld),
+                Err(unread) => Err(NotHolding::Unread(Box::new(unread))),
+            };
+            signer.append(&record, Entry { run: &run, kind: &kind, body, standing: Standing::Holder(&holds) }).map_err(NotSigned::Entry)
         });
         match written.await.map_err(|lost| CommandError::Internal(lost.to_string()))? { // cold: a lost worker, once
             Ok(appended) => Ok(RecordAppendResult { seq: appended.head.seq, id: appended.head.id, key: continuum_workspec::Unpadded(appended.key), by: persona.to_string() }), // cold: one id rendered for the result

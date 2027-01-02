@@ -71,6 +71,9 @@ pub trait CardBoards: Send + Sync {
     /// Ask the board, as the caller, to record `merge` (`airc_lib::Airc::record_approved_merge`: only while its card
     /// is still what was approved; asks at once publish one fact).
     async fn record_merged(&self, ctx: &Ctx, merge: &airc_lib::ApprovedMerge) -> Result<airc_lib::MergeRecorded, MergeUnrecorded>;
+    /// The claim the caller holds on `card` right now, by her boards: `None` when she holds none (not hers, her
+    /// lease lapsed, or the card is settled). Claiming a card again is another claim, with another id.
+    async fn holding(&self, ctx: &Ctx, card: Uuid) -> Result<Option<Uuid>, BoardsUnread>;
 }
 
 /// A review's verdict.
