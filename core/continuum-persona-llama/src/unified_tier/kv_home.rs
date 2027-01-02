@@ -125,23 +125,30 @@ impl KvMemory {
     /// of 52 s handing 50 streams' blocks over, and nothing said where).
     pub(super) fn hand_over(&mut self, to: &Path) -> io::Result<Option<KvHandedOver>> {
         let Self::Mapped { block, file } = self else { return Ok(None) };
+        // writing her dirty pages and giving the mapping up are timed apart: together they were 29.1 s of the
+        // 36.3 s fifty streams' blocks took (the M5's stop of 2027-01-02 03:53Z), while a flush of 256 MB of dirty
+        // pages on this drive measured 45 ms
         let flushing = std::time::Instant::now();
-        if let Some(held) = block.take() {
-            if let Backing::Mapped(map) = held.region().backing() {
-                map.flush()?;
-            }
+        let held = block.take();
+        if let Some(Backing::Mapped(map)) = held.as_ref().map(|held| held.region().backing()) {
+            map.flush()?;
         }
         let flush = flushing.elapsed();
+        let unmapping = std::time::Instant::now();
+        drop(held);
+        let unmap = unmapping.elapsed();
         let placing = std::time::Instant::now();
         file.hand_over(to)?;
-        Ok(Some(KvHandedOver { flush, place: placing.elapsed() }))
+        Ok(Some(KvHandedOver { flush, unmap, place: placing.elapsed() }))
     }
 }
 
-/// What handing a mind's mapped KV file over cost: writing its dirty pages, then syncing and naming the file.
+/// What handing a mind's mapped KV file over cost: writing its dirty pages, giving its mapping up, then syncing and naming
+/// the file.
 #[derive(Debug, Clone, Copy)]
 pub struct KvHandedOver {
     pub flush: std::time::Duration,
+    pub unmap: std::time::Duration,
     pub place: std::time::Duration,
 }
 
