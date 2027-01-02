@@ -1,0 +1,101 @@
+{
+  "note": "Each run is well formed and rightly signed with the keys of question/vectors.json, and breaks one rule at its last entry. The order, recipe and trust file are those of question/.",
+  "runs": [
+    {
+      "file": "no-vouch.jsonl",
+      "what": "a claim by a key the record never vouched",
+      "refused_at_seq": 1,
+      "because": "claimed with no vouch"
+    },
+    {
+      "file": "wrong-seat.jsonl",
+      "what": "vouched for one seat, claims another",
+      "refused_at_seq": 2,
+      "because": "claimed a seat the vouch does not name"
+    },
+    {
+      "file": "withdrawn.jsonl",
+      "what": "the vouch was withdrawn before the claim",
+      "refused_at_seq": 3,
+      "because": "claimed under a withdrawn vouch"
+    },
+    {
+      "file": "withdrawn-then-acts.jsonl",
+      "what": "claimed rightly, the vouch is withdrawn, then hands in",
+      "refused_at_seq": 4,
+      "because": "acted from a seat after its vouch was withdrawn"
+    },
+    {
+      "file": "lapsed.jsonl",
+      "what": "the vouch ran until a time and the claim is after it",
+      "refused_at_seq": 2,
+      "because": "claimed after the vouch lapsed"
+    },
+    {
+      "file": "backdated.jsonl",
+      "what": "an entry whose time is before the one it follows",
+      "refused_at_seq": 3,
+      "because": "time goes backwards"
+    },
+    {
+      "file": "second-opened.jsonl",
+      "what": "a second opened entry",
+      "refused_at_seq": 1,
+      "because": "opened more than once"
+    },
+    {
+      "file": "vouch-by-a-stranger.jsonl",
+      "what": "a vouch issued by a key that is neither the keeper nor a deciding seat",
+      "refused_at_seq": 2,
+      "because": "vouched by one who may not"
+    },
+    {
+      "file": "unclaimed-seat.jsonl",
+      "what": "vouched for a seat, hands in from it without claiming it",
+      "refused_at_seq": 2,
+      "because": "acted from a seat it has not claimed"
+    },
+    {
+      "file": "withdrawal-by-a-stranger.jsonl",
+      "what": "a vouch withdrawn by one who is neither the keeper nor its issuer",
+      "refused_at_seq": 3,
+      "because": "withdrew a vouch that is not theirs to withdraw"
+    },
+    {
+      "file": "other-run.jsonl",
+      "what": "an entry that names another run",
+      "refused_at_seq": 2,
+      "because": "entry of another run"
+    },
+    {
+      "file": "lapsed-then-acts.jsonl",
+      "what": "claimed rightly, the vouch lapses, then hands in",
+      "refused_at_seq": 3,
+      "because": "acted from a seat after its vouch lapsed"
+    },
+    {
+      "file": "self-vouch.jsonl",
+      "what": "a deciding seat vouches for its own key",
+      "refused_at_seq": 3,
+      "because": "vouched for its own key"
+    },
+    {
+      "file": "replaced-by-a-stranger.jsonl",
+      "what": "a vouch replaced by one who is neither the keeper nor its issuer",
+      "refused_at_seq": 4,
+      "because": "withdrew a vouch that is not theirs to withdraw"
+    },
+    {
+      "file": "not-revived.jsonl",
+      "what": "claimed, the vouch is withdrawn, the key is vouched again, and it hands in without claiming again",
+      "refused_at_seq": 5,
+      "because": "acted from a seat it has not claimed"
+    },
+    {
+      "file": "unvouched-entry.jsonl",
+      "what": "an entry by a key the record never admitted",
+      "refused_at_seq": 1,
+      "because": "entry by a key with no vouch"
+    }
+  ]
+}

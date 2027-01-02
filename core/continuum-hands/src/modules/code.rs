@@ -230,6 +230,7 @@ impl ServiceModule for CodeModule {
             self.state.clone(),
         ));
         objs.push(Arc::new(crate::commands::code::run::CodeRun { state: self.state.clone() }));
+        objs.push(Arc::new(crate::commands::code::record::CodeRecordAppend { state: self.state.clone() }));
         objs
     }
 

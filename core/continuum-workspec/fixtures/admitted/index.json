@@ -1,0 +1,25 @@
+{
+  "note": "Each run is rightly signed with the keys of question/vectors.json and must be admitted whole. Where the keeper is the witness key, it stands for a program that opened the run.",
+  "runs": [
+    {
+      "file": "decider-vouches.jsonl",
+      "what": "a claimed deciding seat that is not the keeper vouches for another, who then claims",
+      "entries": 6
+    },
+    {
+      "file": "replaced-by-its-issuer.jsonl",
+      "what": "the keeper replaces a vouch with one for another seat; the key claims the new seat",
+      "entries": 4
+    },
+    {
+      "file": "two-vouches-one-withdrawn.jsonl",
+      "what": "two vouches named the key and seat when it claimed; one is withdrawn and the claim stands on the other",
+      "entries": 6
+    },
+    {
+      "file": "claimed-again.jsonl",
+      "what": "claimed, the vouch is withdrawn, the key is vouched again, claims again and hands in",
+      "entries": 7
+    }
+  ]
+}

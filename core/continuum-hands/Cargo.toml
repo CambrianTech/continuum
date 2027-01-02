@@ -10,6 +10,7 @@ repository = "https://github.com/CambrianTech/continuum"
 continuum-machine = { workspace = true } # cut 4: governor and paging moved here
 continuum-process = { workspace = true }
 continuum-kernel = { workspace = true }
+continuum-workspec = { workspace = true }
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
