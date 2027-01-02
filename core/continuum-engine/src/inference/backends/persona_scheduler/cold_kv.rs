@@ -440,7 +440,7 @@ mod tests {
         let (committed, aborted) = (format!("{a}.{}.kv", gen(0x71)), format!("{a}.{}.kv", gen(0x22)));
         touch(&dir.join(&committed), 100);
         touch(&dir.join(&aborted), 400);
-        let store = preserve::Preserved::at(dir.clone()).expect("test: this process is the store's writer"); // expect: the test's own precondition // cold: a test
+        let store = preserve::Preserved::at(PathBuf::from(&dir)).expect("test: this process is the store's writer"); // expect: the test's own precondition // cold: a test
         let world = PersonaBlocks::at(&dir, "m", store.writer());
         world.store.save(&continuum_saved_state::Singleton, &world.contract, &continuum_saved_state::Positional(vec![mind(6, 0x71, Some(&committed))])).expect("the fixture manifest saves"); // expect: the test's own precondition
         let writing = preserve::Generation::reserve(&dir).expect("the store lists"); // expect: the test's own precondition
@@ -468,7 +468,7 @@ mod tests {
         let (committed, next_writers) = (format!("{a}.{}.kv", gen(0x41)), format!("{a}.{}.kv", gen(0x13)));
         touch(&dir.join(&committed), 100);
         touch(&dir.join(&next_writers), 300);
-        let store = preserve::Preserved::at(dir.clone()).expect("test: this process is the store's writer"); // expect: the test's own precondition // cold: a test
+        let store = preserve::Preserved::at(PathBuf::from(&dir)).expect("test: this process is the store's writer"); // expect: the test's own precondition // cold: a test
         let world = Arc::new(PersonaBlocks::at(&dir, "m", store.writer()));
         world.store.save(&continuum_saved_state::Singleton, &world.contract, &continuum_saved_state::Positional(vec![mind(9, 0x41, Some(&committed))])).expect("the fixture manifest saves"); // expect: the test's own precondition
         let concrete: Arc<PersonaBlocks> = Arc::clone(&world);
@@ -624,7 +624,7 @@ mod tests {
         let (old, current) = (format!("{a}.{}.kv", gen(0x31)), format!("{a}.{}.kv", gen(0x32)));
         touch(&dir.join(&current), 100);
         touch(&dir.join(&old), 500);
-        let owner = preserve::Preserved::at(dir.clone()).expect("test: this process is the store's writer"); // expect: the test's own precondition // cold: a test
+        let owner = preserve::Preserved::at(PathBuf::from(&dir)).expect("test: this process is the store's writer"); // expect: the test's own precondition // cold: a test
         let world = PersonaBlocks::at(&dir, "m", owner.writer()); // her owned handle: the commits below ride it too, so the test drives exactly what published() reads fresh
 
         // her first stop commits her current generation; the owned handle reads it back fresh
