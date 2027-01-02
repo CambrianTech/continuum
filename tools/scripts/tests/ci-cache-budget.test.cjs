@@ -69,4 +69,9 @@ test('only the entries a newer one of their family replaced are stale', () => {
   ];
   assert.deepEqual(stale(caches, REF, 'v0-rust-core-binaries-').map(c => c.key), [arm('3fd52fb8')]);
   assert.deepEqual(stale(caches.slice(1), REF, 'v0-rust-core-binaries-'), []);
+  // a listing that changed between pages repeats entries: the only entry of a family listed twice is still
+  // its newest, and an older one listed twice is named once
+  const [older, newer] = caches;
+  assert.deepEqual(stale([newer, { ...newer }], REF, 'v0-rust-core-binaries-'), [], 'the newest listed twice is not its own older copy');
+  assert.deepEqual(stale([older, newer, { ...older }, { ...newer }], REF, 'v0-rust-core-binaries-').map(c => c.id), [older.id], 'the older one, once');
 });

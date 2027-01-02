@@ -227,7 +227,11 @@ jobs:
         run: |
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100" > "$RUNNER_TEMP/caches.json"
           for id in $(node tools/scripts/ci-cache-budget.cjs --ref "$GITHUB_REF" --stale "$FAMILY" < "$RUNNER_TEMP/caches.json"); do
-            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id"
+            # Another leg's cleanup or the repository's own eviction can take a listed entry first: gone is
+            # what this wanted. Any other refusal (a missing permission above all) fails the step.
+            if ! out=$(gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" 2>&1); then
+              if grep -q 'HTTP 404' <<< "$out"; then echo "cache $id was already gone"; else echo "$out"; exit 1; fi
+            fi
           done
 
       # The engine linked into the core (core/llama). Compiling it was 52.6 of 82 min of the Windows job (161912882115,
@@ -626,7 +630,11 @@ jobs:
         run: |
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100" > "$RUNNER_TEMP/caches.json"
           for id in $(node tools/scripts/ci-cache-budget.cjs --ref "$GITHUB_REF" --stale v0-rust-core-binaries-windows-x86_64-cli < "$RUNNER_TEMP/caches.json"); do
-            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id"
+            # Another leg's cleanup or the repository's own eviction can take a listed entry first: gone is
+            # what this wanted. Any other refusal (a missing permission above all) fails the step.
+            if ! out=$(gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" 2>&1); then
+              if grep -q 'HTTP 404' <<< "$out"; then echo "cache $id was already gone"; else echo "$out"; exit 1; fi
+            fi
           done
       - name: Build the CLI
         shell: bash

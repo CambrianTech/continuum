@@ -53,14 +53,18 @@ function budget(caches, ref, saving = {}) {
 // replaced. A cache action that keys on a lockfile hash saves a new entry beside the old one at every
 // dependency change and deletes nothing: canary held two macos-arm64 build caches of 1.75 GB on
 // 2027-01-02, which is what pushed the Linux target cache out of the 10 GB.
+//
+// The listing is paginated while other jobs save and evict, so one entry can arrive on two pages: an
+// entry is its id, counted once, and a family's newest is an id, never an object (listed twice, the only
+// entry of a family was its own older copy and was named for deletion: Codex on #6809).
 function stale(caches, ref, prefix) {
-  const mine = caches.filter(cache => cache.ref === ref && family(cache.key).startsWith(prefix));
+  const mine = new Map(caches.filter(cache => cache.ref === ref && family(cache.key).startsWith(prefix)).map(cache => [cache.id, cache]));
   const newest = new Map();
-  for (const cache of mine) {
+  for (const cache of mine.values()) {
     const held = newest.get(family(cache.key));
     if (!held || cache.created_at > held.created_at) newest.set(family(cache.key), cache);
   }
-  return mine.filter(cache => newest.get(family(cache.key)) !== cache);
+  return [...mine.values()].filter(cache => newest.get(family(cache.key)).id !== cache.id);
 }
 
 if (require.main === module) {
