@@ -102,14 +102,17 @@ pub fn render_ai_help(command: &CommandDescriptor) -> String {
         return manual;
     }
     // A verb outside her listed tools becomes callable when she asks for its manual (`tool_head::found_by_finder`),
-    // and her prompt's tool list does not change (a context is a FIFO). Without these words she read the manual,
-    // found no such function in her list and made no call: the M5, 2027-01-02, builds 12291e21eb and 9954e02690,
-    // 64 turns holding such a verb, 0 calls opened (`inference.generate.exit`, `tail_marked`), card 21601ad6.
+    // and her prompt's tool list does not change (a context is a FIFO). With the manual alone she found no such
+    // function in her list and made no call: the M5, 2027-01-02, builds 12291e21eb and 9954e02690, 64 turns
+    // holding such a verb, 0 calls (card 21601ad6). Measured the same day on the served model with one fixed
+    // request: a sentence saying it is callable drew 0 attempts of 4; its declaration in the form her tool list
+    // uses drew 3 of 4. The wording is conditional because an activity can already list an on-demand verb.
     let offered = wire_name(command.name);
+    let parameters = if command.params_schema.is_null() { serde_json::json!({"type": "object", "properties": {}}) } else { command.params_schema.clone() }; // cold: one manual, on request
+    let declared = serde_json::json!({"type": "function", "function": {"name": offered, "description": command.description, "parameters": parameters}});
     format!(
-        "{manual}\n\n`{offered}` is not in the tool list you were given at the start, and that is expected: asking for \
-         this manual made it callable. From your next step, call `{offered}` as a tool call, exactly the way you call \
-         any tool in that list."
+        "{manual}\n\nIf `{offered}` is not among your listed tools, it has been added to them now:\n<tools>\n{declared}\n</tools>\n\
+         Call `{offered}` as a tool call, exactly the way you call any listed tool."
     )
 }
 
@@ -637,12 +640,12 @@ mod tests {
     // the manual, saw no such function in her list, and never opened a call (the M5, 2027-01-02, card 21601ad6:
     // 64 turns holding such a verb, 0 calls). A listed tool's manual must not carry the sentence: it would be false.
     #[test]
-    fn a_verb_outside_her_list_is_told_it_is_callable_now() {
+    fn a_verb_outside_her_list_is_declared_in_its_manual() {
         let commands = super::super::command_registry();
         let outside = commands.iter().find(|c| !c.native).expect("a command outside the native list");
         let listed = commands.iter().find(|c| c.native).expect("a native command");
         let said = render_ai_help(outside);
-        assert!(said.contains("made it callable") && said.contains(&format!("call `{}` as a tool call", wire_name(outside.name))), "{said}");
-        assert!(!render_ai_help(listed).contains("made it callable"), "a listed tool is not told it was missing");
+        assert!(said.contains("<tools>") && said.contains(&format!("\"name\":\"{}\"", wire_name(outside.name))), "{said}");
+        assert!(!render_ai_help(listed).contains("<tools>"), "a listed tool is not declared a second time");
     }
 }
