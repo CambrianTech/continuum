@@ -24,9 +24,16 @@ runs:
     - name: Build every crate job's tests and the CLI's (no run)
       shell: bash
       run: |
-        mapfile -t targets < <(node -e '
+        # The list is written to a file and node's own status is read: a process substitution would hide a
+        # failed producer, and an empty list would warm nothing and save a cache of nothing.
+        node -e '
           const { TEST_FEATURES } = require("./tools/scripts/ci-change-scope.cjs");
-          for (const [crate, features] of Object.entries(TEST_FEATURES)) console.log(`${crate}\t${features}`);')
+          for (const [crate, features] of Object.entries(TEST_FEATURES)) console.log(`${crate}\t${features}`);' > warm-targets.tsv
+        mapfile -t targets < warm-targets.tsv
+        if [ "${#targets[@]}" -eq 0 ]; then
+          echo "::error::no crate jobs to warm: ci-change-scope.cjs named none"
+          exit 1
+        fi
         # ci-cargo-build.sh renders every error-level compiler-message record from the
         # stream into the log when a build is red (card 760d8496): without it this job's
         # whole receipt on failure was cargo's summary line and nothing else, because
@@ -56,6 +63,13 @@ runs:
         # were archived from are never read again, and the compiler cache rebuilds them if a build script reruns.
         objects=$(find "$CONTINUUM_NATIVE_LLAMA" "$CARGO_TARGET_DIR"/*/build/llama-*/out -type f \( -name '*.o' -o -name '*.obj' \) -print -delete | wc -l)
         echo "Pruned $objects object files of the engine's native builds."
+        # The engine's tools are built only because its multimodal library is configured with them
+        # (core/llama/build.rs, LLAMA_BUILD_TOOLS): their executables are never run or linked, and were
+        # 4.5 of the 5.9 GB kept (job 164860541682, 2027-01-02). The libraries a link reads stay.
+        programs=$(for tools in "$CONTINUUM_NATIVE_LLAMA"/bin "$CONTINUUM_NATIVE_LLAMA"/build/bin; do
+          if [ -d "$tools" ]; then find "$tools" -type f ! -name '*.a' ! -name '*.so*' -print -delete; fi
+        done | wc -l)
+        echo "Pruned $programs engine tool executables."
         du -sm "$CONTINUUM_NATIVE_LLAMA"/* | sort -rn | sed -n "1,8p"
         echo "engine build directories: $(find "$CARGO_TARGET_DIR"/*/build -maxdepth 1 -name 'llama-*' | wc -l)"
         du -sh "$CARGO_TARGET_DIR" ~/.cargo/registry ~/.cargo/git ~/.cache/native-cc
