@@ -58,5 +58,8 @@ pub(super) fn open_private(dir: &Dir, name: &Path) -> Result<Option<File>, Priva
         return Err(Why::NotAFile.into());
     }
     ours_alone(held.mode(), held.uid())?;
+    if held.nlink() != 1 {
+        return Err(Why::Linked.into());
+    }
     Ok(Some(file))
 }
