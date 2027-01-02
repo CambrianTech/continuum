@@ -8,8 +8,8 @@
 //! [`Admission`] is that rule as one state a record is folded through, entry by entry. A writer judges its own
 //! next entry with the same fold a reader uses, so what it may write and what a reader accepts cannot differ.
 //!
-//! One rule needs a document beside the record: a claimed seat the recipe lets `decide` may also vouch. The
-//! seats that decide are given by the caller ([`Admission::begun`]); with none given, only the keeper vouches.
+//! A claimed seat the recipe lets decide may also vouch, though never for its own key. Those seats are copied
+//! onto the `opened` entry (`decides`), so this too is read from the record; with none, only the keeper vouches.
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -46,6 +46,8 @@ pub enum Refused {
     NoClaim,
     #[error("vouched by one who may not")]
     VouchByStranger,
+    #[error("vouched for its own key")]
+    VouchForItself,
     #[error("withdrew a vouch that is not theirs to withdraw")]
     NotTheirsToWithdraw,
     #[error("the body lacks what its kind needs")]
@@ -82,6 +84,9 @@ struct Vouching {
     seat: Option<String>,
     #[serde(default)]
     until: Option<Time>,
+    /// An earlier vouch this one takes the place of: that one is withdrawn by it.
+    #[serde(default)]
+    replaces: Option<Id>,
 }
 
 #[derive(Deserialize)]
@@ -134,12 +139,13 @@ impl Vouch {
 }
 
 /// What a claim rests on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Under {
     /// The keeper needs no vouch.
     Keeping,
-    /// The vouch with this id.
-    Vouch(Id),
+    /// The vouches that named the key and the seat and held when the claim was made. A later vouch is not
+    /// among them: it does not revive the claim, the key claims again.
+    Vouches(Vec<Id>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -160,11 +166,10 @@ pub struct Admission {
 }
 
 impl Admission {
-    /// A record its `opened` entry, signed by `keeper` at `at`, began. `deciding` are the seats the recipe
-    /// lets decide: once claimed, they may vouch too.
-    pub(crate) fn begun(keeper: Key, at: Time, deciding: &[&str]) -> Self {
-        let deciding = deciding.iter().map(|seat| (*seat).to_owned()).collect(); // cold: once per record read
-        Self { keeper, at, deciding, vouches: Vec::new(), claims: Vec::new() }
+    /// A record its `opened` entry, signed by `keeper` at `at`, began. `deciding` are the seats that entry
+    /// says decide: once claimed, they may vouch too.
+    pub(crate) fn begun(keeper: Key, at: Time, deciding: &[String]) -> Self {
+        Self { keeper, at, deciding: deciding.to_vec(), vouches: Vec::new(), claims: Vec::new() } // cold: once per record read
     }
 
     pub fn keeper(&self) -> &Key {
@@ -188,17 +193,25 @@ impl Admission {
         let effect = match entry.kind {
             Kind::Claimed => {
                 let Seated { seat } = read(entry.body)?;
-                let under = if keeping { Under::Keeping } else { Under::Vouch(self.vouch_for(&entry.key, &seat, entry.at)?) };
+                let under = if keeping { Under::Keeping } else { Under::Vouches(self.vouches_for(&entry.key, &seat, entry.at)?) };
                 Effect::Claim(Claim { key: entry.key, seat, under })
             }
             // a vouch names the seat it gives, not one it is written from
             Kind::Vouched => {
                 self.admitted(entry, keeping)?;
-                let Vouching { key, seat, until } = read(entry.body)?;
+                let Vouching { key, seat, until, replaces } = read(entry.body)?;
                 if !keeping && !self.decides(&entry.key, entry.at) {
                     return Err(Refused::VouchByStranger);
                 }
-                Effect::Vouch(Vouch { id: entry.id, by: entry.key, key: key.0, seat, until, state: Held::Standing })
+                // a deciding seat's own vouch has a limit; vouching for itself would outlast it
+                if !keeping && key.0 == entry.key {
+                    return Err(Refused::VouchForItself);
+                }
+                let replaced = match replaces {
+                    Some(old) => self.withdrawable(&old, entry, keeping)?,
+                    None => None,
+                };
+                Effect::Vouch(Vouch { id: entry.id, by: entry.key, key: key.0, seat, until, state: Held::Standing }, replaced)
             }
             kind => {
                 // anything else naming a seat is done from it, and rests on its claim
@@ -211,11 +224,10 @@ impl Admission {
                     (Kind::Released, Some(seat)) => Effect::Release(seat),
                     (Kind::Withdrew, _) => {
                         let Withdrawing { entry: named } = read(entry.body)?;
-                        match self.vouches.iter().position(|vouch| vouch.id == named) {
+                        match self.withdrawable(&named, entry, keeping)? {
+                            Some(which) => Effect::Withdraw(which),
                             // taking back anything but a vouch is not this rule's to judge
                             None => Effect::None,
-                            Some(which) if keeping || self.vouches.get(which).is_some_and(|vouch| vouch.by == entry.key) => Effect::Withdraw(which),
-                            Some(_) => return Err(Refused::NotTheirsToWithdraw),
                         }
                     }
                     _ => Effect::None,
@@ -225,8 +237,17 @@ impl Admission {
         self.at = entry.at;
         match effect {
             Effect::None => {}
-            Effect::Claim(claim) => self.claims.push(claim),
-            Effect::Vouch(vouch) => self.vouches.push(vouch),
+            // claiming a seat again is a new claim, resting on what holds now: it takes the old one's place
+            Effect::Claim(claim) => {
+                self.claims.retain(|held| !(held.key == claim.key && held.seat == claim.seat));
+                self.claims.push(claim);
+            }
+            Effect::Vouch(vouch, replaced) => {
+                if let Some(old) = replaced.and_then(|which| self.vouches.get_mut(which)) {
+                    old.state = Held::Withdrawn;
+                }
+                self.vouches.push(vouch);
+            }
             Effect::Release(seat) => self.claims.retain(|claim| !(claim.key == entry.key && claim.seat == seat)),
             Effect::Withdraw(which) => {
                 if let Some(vouch) = self.vouches.get_mut(which) {
@@ -245,32 +266,48 @@ impl Admission {
         }
     }
 
-    /// The vouch `key` may claim `seat` under at `at`, or the nearest reason there is none.
-    fn vouch_for(&self, key: &Key, seat: &str, at: Time) -> Result<Id, Refused> {
-        let mut why = Refused::ClaimNoVouch;
+    /// The vouch `named` is, if it is one, and `entry`'s signer may take it back: the keeper any, anyone else
+    /// only one they issued.
+    fn withdrawable(&self, named: &Id, entry: &Written<'_>, keeping: bool) -> Result<Option<usize>, Refused> {
+        match self.vouches.iter().position(|vouch| vouch.id == *named) {
+            None => Ok(None),
+            Some(which) if keeping || self.vouches.get(which).is_some_and(|vouch| vouch.by == entry.key) => Ok(Some(which)),
+            Some(_) => Err(Refused::NotTheirsToWithdraw),
+        }
+    }
+
+    /// The vouches `key` may claim `seat` under at `at`, or the nearest reason there is none.
+    fn vouches_for(&self, key: &Key, seat: &str, at: Time) -> Result<Vec<Id>, Refused> {
+        let (mut under, mut why) = (Vec::new(), Refused::ClaimNoVouch);
         for vouch in self.vouches.iter().filter(|vouch| vouch.key == *key) {
             let names = vouch.seat.as_deref() == Some(seat);
             match (names, vouch.holds(at)) {
-                (true, Ok(())) => return Ok(vouch.id),
+                (true, Ok(())) => under.push(vouch.id),
                 (true, Err(Ended::Withdrawn)) => why = Refused::ClaimWithdrawn,
                 (true, Err(Ended::Lapsed)) if why != Refused::ClaimWithdrawn => why = Refused::ClaimLapsed,
                 (false, _) if why == Refused::ClaimNoVouch => why = Refused::ClaimWrongSeat,
                 _ => {}
             }
         }
-        Err(why)
+        match under.is_empty() {
+            true => Err(why),
+            false => Ok(under),
+        }
     }
 
-    /// `key` acts from `seat` at `at`: it claimed it, and what that claim rests on still holds.
+    /// `key` acts from `seat` at `at`: it claimed it, and a vouch that claim rests on still holds.
     fn seated(&self, key: &Key, seat: &str, at: Time) -> Result<(), Refused> {
         let Some(claim) = self.claims.iter().find(|claim| claim.key == *key && claim.seat == seat) else { return Err(Refused::NoClaim) };
-        let Under::Vouch(id) = claim.under else { return Ok(()) };
-        match self.vouches.iter().find(|vouch| vouch.id == id).map(|vouch| vouch.holds(at)) {
-            Some(Ok(())) => Ok(()),
-            Some(Err(Ended::Lapsed)) => Err(Refused::ActedLapsed),
-            // a claim's vouch is always on the record; one that is not is as good as withdrawn
-            Some(Err(Ended::Withdrawn)) | None => Err(Refused::ActedWithdrawn),
+        let Under::Vouches(under) = &claim.under else { return Ok(()) };
+        let mut why = Refused::ActedWithdrawn;
+        for vouch in self.vouches.iter().filter(|vouch| under.contains(&vouch.id)) {
+            match vouch.holds(at) {
+                Ok(()) => return Ok(()),
+                Err(Ended::Lapsed) => why = Refused::ActedLapsed,
+                Err(Ended::Withdrawn) => {}
+            }
         }
+        Err(why)
     }
 
     /// `key` holds, at `at`, a seat the recipe lets decide.
@@ -283,7 +320,8 @@ impl Admission {
 enum Effect {
     None,
     Claim(Claim),
-    Vouch(Vouch),
+    /// A vouch, and the one it takes the place of.
+    Vouch(Vouch, Option<usize>),
     Release(String),
     Withdraw(usize),
 }

@@ -50,6 +50,30 @@
       "because": "vouched by one who may not"
     },
     {
+      "file": "unclaimed-seat.jsonl",
+      "what": "vouched for a seat, hands in from it without claiming it",
+      "refused_at_seq": 2,
+      "because": "acted from a seat it has not claimed"
+    },
+    {
+      "file": "withdrawal-by-a-stranger.jsonl",
+      "what": "a vouch withdrawn by one who is neither the keeper nor its issuer",
+      "refused_at_seq": 3,
+      "because": "withdrew a vouch that is not theirs to withdraw"
+    },
+    {
+      "file": "other-run.jsonl",
+      "what": "an entry that names another run",
+      "refused_at_seq": 2,
+      "because": "entry of another run"
+    },
+    {
+      "file": "lapsed-then-acts.jsonl",
+      "what": "claimed rightly, the vouch lapses, then hands in",
+      "refused_at_seq": 3,
+      "because": "acted from a seat after its vouch lapsed"
+    },
+    {
       "file": "unvouched-entry.jsonl",
       "what": "an entry by a key the record never admitted",
       "refused_at_seq": 1,

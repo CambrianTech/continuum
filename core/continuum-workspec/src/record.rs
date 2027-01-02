@@ -60,10 +60,14 @@ impl Verified {
 }
 
 /// What a run began on: the `opened` entry's body.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Opened {
     pub order: Id,
     pub recipe: Id,
+    /// The seats the recipe lets decide, copied here so the record alone says who besides the keeper may
+    /// vouch. None: the keeper alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decides: Vec<String>,
 }
 
 /// The record does not hold, at this line (counted from 1; 0 for a record with no lines).
@@ -103,7 +107,7 @@ pub enum Why {
     Signature,
     #[error("the first entry is not `opened` naming an order and a recipe")]
     NotOpened,
-    #[error("it belongs to another run than the record's first entry")]
+    #[error("entry of another run")]
     OtherRun,
     #[error("no `at` that is a time as the spec writes one")]
     NotATime,
@@ -117,21 +121,16 @@ pub fn document(json: &[u8]) -> Result<Id, Why> {
     Ok(Id::of(&canonical(&value)?))
 }
 
-/// Checks the whole record from the file alone. Only the keeper may vouch: see [`verify_under`].
+/// Checks the whole record from the file alone: its chain, its signatures, and that each entry is by a key the
+/// record itself admits.
 pub fn verify(record: &str) -> Result<Verified, Broken> {
-    verify_under(record, &[])
-}
-
-/// [`verify`], told which seats the run's recipe lets decide: a key that has claimed one may vouch too. That is
-/// the one fact about who may write that the record does not carry.
-pub fn verify_under(record: &str, deciding: &[&str]) -> Result<Verified, Broken> {
     let mut so_far: Option<Verified> = None;
     for (line, text) in record.split_terminator('\n').enumerate() {
         let before = so_far.as_ref().map(|so_far| so_far.head);
         let broken = |why| Broken { line: line + 1, why, held: before };
-        let held = entry(text, before.as_ref()).map_err(broken)?;
-        so_far = Some(match (so_far, held.opened) {
-            (None, Some(opened)) => Verified { admission: Admission::begun(held.key, held.at, deciding), run: held.run, head: held.head, opened, signers: vec![held.key] },
+        let mut held = entry(text, before.as_ref()).map_err(broken)?;
+        so_far = Some(match (so_far, held.opened.take()) {
+            (None, Some(opened)) => Verified { admission: Admission::begun(held.key, held.at, &opened.decides), run: held.run, head: held.head, opened, signers: vec![held.key] },
             (None, None) => return Err(broken(Why::NotOpened)),
             // the chain orders entries; only this ties each of them to the run the first one opened
             (Some(so_far), _) if so_far.run != held.run => return Err(broken(Why::OtherRun)),
