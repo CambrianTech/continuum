@@ -1,0 +1,34 @@
+{
+  "forge-alloy": "1",
+  "is": "trust",
+  "accepts": [
+    {
+      "identity": "analyst",
+      "key": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo",
+      "seats": [
+        "analyst"
+      ]
+    },
+    {
+      "identity": "reviewer",
+      "key": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+      "seats": [
+        "reviewer"
+      ]
+    },
+    {
+      "identity": "person",
+      "key": "_FHNjmIYoaONpH7QAjDwWAgW7RO6MwOsXeuRFUiQgCU",
+      "seats": [
+        "owner"
+      ]
+    },
+    {
+      "identity": "witness",
+      "key": "7Bcrk61eVjv0kyxw4SRQNMNUZ-8u_U1k6_gZaDRn4r8"
+    }
+  ],
+  "vouchers": [
+    "person"
+  ]
+}

@@ -1,5 +1,12 @@
 # ForgeAlloy — Portable Pipeline Entity Specification
 
+> **Superseded as the spec (2027-01-01).** The work spec is the set of documents in
+> [CambrianTech/forge-alloy](https://github.com/CambrianTech/forge-alloy) (`spec/`): a recipe, an order and a signed,
+> chained run record, generic over kinds of work, with model forging as one use case. This page describes the
+> earlier model-forging shape and is kept only until its use-case fields move under the spec's `uses`. Continuum's
+> code for the spec is the crate `core/continuum-workspec`: its proof part first (canonical form, identity,
+> signatures, the chain), checked against the spec's own vectors. It holds no keys: a key's owner in the core signs.
+
 **Issue**: #659
 **Status**: Design
 **Packages**: `continuum-alloy` (crate, pip), `@continuum-ai/alloy` (npm)

@@ -1,0 +1,172 @@
+#![cfg(test)]
+//! The spec's own vectors (CambrianTech/forge-alloy `fixtures/question`, copied at 98a85f7) are the contract: "An
+//! implementation conforms to the proof part when it reproduces every `id` and accepts every signature in
+//! `vectors.json`, and refuses the run if any byte of `run.jsonl` is changed."
+
+use ed25519_dalek::SigningKey;
+use serde_json::{Map, Value};
+
+use crate::record::{document, next, verify, Draft, Head, Opened, Why};
+use crate::{canonical, Id, NotCanonical, Signs};
+
+const VECTORS: &str = include_str!("../fixtures/question/vectors.json");
+const RUN: &str = include_str!("../fixtures/question/run.jsonl");
+
+fn vectors() -> Value {
+    serde_json::from_str(VECTORS).expect("the spec's vectors")
+}
+
+fn file(name: &str) -> &'static [u8] {
+    match name {
+        "recipe.json" => include_bytes!("../fixtures/question/recipe.json"),
+        "order.json" => include_bytes!("../fixtures/question/order.json"),
+        "trust.json" => include_bytes!("../fixtures/question/trust.json"),
+        "page.txt" => include_bytes!("../fixtures/question/page.txt"),
+        "query.txt" => include_bytes!("../fixtures/question/query.txt"),
+        "records.csv" => include_bytes!("../fixtures/question/records.csv"),
+        other => panic!("a file the vectors name and the crate does not carry: {other}"),
+    }
+}
+
+fn key(vectors: &Value, whose: &str) -> SigningKey {
+    let hex = vectors["keys"][whose]["secret_hex"].as_str().expect("a test key");
+    let mut secret = [0u8; 32];
+    for (byte, at) in secret.iter_mut().zip((0..64).step_by(2)) {
+        *byte = u8::from_str_radix(&hex[at..at + 2], 16).expect("hex");
+    }
+    SigningKey::from_bytes(&secret)
+}
+
+// what this catches: a canonical form or identity that differs from the spec's for any document of the example run
+// (a JSON document is hashed in canonical form, work handed in by its own bytes).
+#[test]
+fn every_document_has_the_specs_canonical_form_and_id() {
+    let vectors = vectors();
+    let documents = vectors["documents"].as_array().expect("documents");
+    assert_eq!(documents.len(), 6);
+    for listed in documents {
+        let (name, id) = (listed["file"].as_str().expect("file"), listed["id"].as_str().expect("id"));
+        match listed["canonical"].as_str() {
+            Some(form) => {
+                let parsed: Value = serde_json::from_slice(file(name)).expect("a JSON document");
+                assert_eq!(canonical(&parsed).expect("canonical"), form.as_bytes(), "{name}");
+                assert_eq!(document(file(name)).expect("an id").to_string(), id, "{name}");
+            }
+            None => assert_eq!(Id::of(file(name)).to_string(), id, "{name}"),
+        }
+    }
+}
+
+// what this catches: the example run refused, or accepted with a wrong head, opening or signer; and an entry whose
+// canonical bytes, id or signature differ from the spec's vector for it. Ed25519 is deterministic, so signing the
+// vector's bytes with the vector's key must give the vector's signature exactly.
+#[test]
+fn the_specs_run_verifies_and_every_entry_reproduces_its_vector() {
+    let vectors = vectors();
+    let verified = verify(RUN).expect("the spec's run holds");
+    let entries = vectors["entries"].as_array().expect("entries");
+    assert_eq!((verified.head.seq, verified.signers.len(), entries.len()), (12, 13, 13));
+    assert_eq!(verified.opened.order, document(file("order.json")).expect("the order"));
+    assert_eq!(verified.opened.recipe, document(file("recipe.json")).expect("the recipe"));
+    assert_eq!(verified.head.id.to_string(), entries[12]["id"].as_str().expect("id"));
+    for (line, vector) in RUN.lines().zip(entries) {
+        let Value::Object(mut fields) = serde_json::from_str(line).expect("an entry") else { panic!("an object") };
+        fields.remove("id");
+        fields.remove("sig");
+        let fields = Value::Object(fields);
+        let form = canonical(&fields).expect("canonical");
+        assert_eq!(form, vector["canonical"].as_str().expect("canonical").as_bytes());
+        assert_eq!(Id::of(&form).to_string(), vector["id"].as_str().expect("id"));
+        let by = fields["by"].as_str().expect("by");
+        let theirs: crate::proof::Proof = serde::Deserialize::deserialize(&vector["sig"]).expect("the vector's proof");
+        assert_eq!(Signs::sign(&key(&vectors, by), &form), theirs.value.0, "seq {}", vector["seq"]);
+        assert_eq!(Signs::key(&key(&vectors, by)), theirs.key.0, "seq {}", vector["seq"]);
+    }
+}
+
+// what this catches (the spec's conformance rule): any one changed byte of the record accepted. Every byte of the
+// file is changed in turn, by one bit: a byte inside an entry is checked against the true head before that entry
+// (so each change costs one entry's check, not the whole chain's), a line's ending against the whole record.
+#[test]
+fn the_run_is_refused_if_any_byte_of_it_is_changed() {
+    let (mut before, mut changed_bytes) = (None, 0);
+    let mut line = Vec::new();
+    for entry in RUN.split_inclusive('\n') {
+        let text = entry.strip_suffix('\n').expect("every line ends");
+        line.clear();
+        line.extend_from_slice(text.as_bytes());
+        for at in 0..line.len() {
+            line[at] ^= 1;
+            let accepted = std::str::from_utf8(&line).is_ok_and(|changed| crate::record::entry(changed, before.as_ref()).is_ok());
+            assert!(!accepted, "seq {:?}: byte {at} changed and the entry still held", before.map(|head: Head| head.seq + 1));
+            line[at] ^= 1;
+            changed_bytes += 1;
+        }
+        before = Some(crate::record::entry(text, before.as_ref()).expect("unchanged, it holds").head);
+    }
+    let mut whole = Vec::with_capacity(RUN.len());
+    whole.extend_from_slice(RUN.as_bytes());
+    for at in RUN.match_indices('\n').map(|(at, _)| at) {
+        whole[at] ^= 1;
+        assert!(!std::str::from_utf8(&whole).is_ok_and(|changed| verify(changed).is_ok()), "the line ending at {at} changed and the run still verified");
+        whole[at] ^= 1;
+        changed_bytes += 1;
+    }
+    assert_eq!(changed_bytes, RUN.len(), "every byte of the file was tried");
+}
+
+// what this catches: refusals that name the wrong cause or line, which is what whoever checks a run reads.
+#[test]
+fn a_broken_record_says_where_and_why() {
+    let mut lines = RUN.lines();
+    let (first, second, _third, fourth) = (lines.next().expect("1"), lines.next().expect("2"), lines.next().expect("3"), lines.next().expect("4"));
+    let without_third = format!("{first}\n{second}\n{fourth}\n");
+    assert!(matches!(verify(&without_third), Err(broken) if broken.line == 3 && broken.why == Why::Seq { expected: 2, found: 3 }));
+    let from_second = RUN.split_once('\n').expect("more than one line").1;
+    assert!(matches!(verify(from_second), Err(broken) if broken.line == 1 && matches!(broken.why, Why::Seq { expected: 0, found: 1 })));
+    assert!(matches!(verify(""), Err(broken) if broken.why == Why::Empty));
+    let edited = RUN.replacen("\"by\":\"analyst\"", "\"by\":\"someone\"", 1);
+    assert!(matches!(verify(&edited), Err(broken) if broken.line == 2 && matches!(broken.why, Why::Id { .. })));
+}
+
+// what this catches: an entry this crate writes that its own verifier (or the spec's chain rule) refuses, a signer
+// other than the one asked, an entry appended to the spec's run that does not continue it, and a fraction signed
+// instead of refused; and an entry of another run accepted into this record because it chains and is signed.
+#[test]
+fn a_signed_next_entry_continues_a_run_and_a_fraction_is_refused() {
+    let vectors = vectors();
+    let (person, analyst) = (key(&vectors, "person"), key(&vectors, "analyst"));
+    let body = |fields: Value| -> Map<String, Value> {
+        match fields {
+            Value::Object(fields) => fields,
+            _ => panic!("a body is an object"),
+        }
+    };
+    let (order, recipe) = (document(file("order.json")).expect("order"), document(file("recipe.json")).expect("recipe"));
+    let opened = Draft { run: "a-run.1", at: "2027-01-01T00:00:00Z", by: "person", kind: "opened", body: body(serde_json::json!({ "order": order.to_string(), "recipe": recipe.to_string() })) };
+    let (first, head) = next(None, opened, &person).expect("opened");
+    let claimed = Draft { run: "a-run.1", at: "2027-01-01T00:00:01Z", by: "analyst", kind: "claimed", body: body(serde_json::json!({ "seat": "analyst" })) };
+    let (second, head) = next(Some(&head), claimed, &analyst).expect("claimed");
+    let record = format!("{first}\n{second}\n");
+    let verified = verify(&record).expect("what this crate signs, it verifies");
+    assert_eq!((verified.head, verified.opened), (head, Opened { order, recipe }));
+    assert_eq!(verified.signers, [Signs::key(&person), Signs::key(&analyst)]);
+
+    // the spec's own run, continued: the new entry chains to its head and the whole still holds
+    let theirs = verify(RUN).expect("the spec's run");
+    let noted = Draft { run: "question-2026-12-15-late-orders.1", at: "2027-01-01T00:00:02Z", by: "person", kind: "stopped", body: body(serde_json::json!({ "reason": "done", "resumable": false })) };
+    let (line, after) = next(Some(&theirs.head), noted, &person).expect("a next entry");
+    let longer = format!("{RUN}{line}\n");
+    assert_eq!(verify(&longer).expect("the continued run").head, after);
+
+    // an entry of another run, chained and signed correctly onto this one: the chain alone would take it
+    let stray = Draft { run: "another-run.1", at: "2027-01-01T00:00:02Z", by: "person", kind: "stopped", body: body(serde_json::json!({ "reason": "done", "resumable": false })) };
+    let (line, _) = next(Some(&theirs.head), stray, &person).expect("it signs");
+    let lines = RUN.lines().count();
+    assert!(matches!(verify(&format!("{RUN}{line}\n")), Err(broken) if broken.line == lines + 1 && broken.why == Why::OtherRun));
+    assert_eq!(theirs.run, "question-2026-12-15-late-orders.1");
+    assert_eq!(after.seq, 13);
+
+    let fraction = Draft { run: "a-run.1", at: "2027-01-01T00:00:03Z", by: "person", kind: "noted", body: body(serde_json::json!({ "score": 0.5 })) };
+    assert!(matches!(next(Some(&head), fraction, &person), Err(NotCanonical::NotAnInteger(_))));
+}

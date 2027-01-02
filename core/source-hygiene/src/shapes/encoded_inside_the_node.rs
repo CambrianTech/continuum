@@ -60,6 +60,7 @@ pub const EDGES: &[(&str, &str)] = &[
     ("core/continuum-host/src/install/windows.rs", "PowerShell: -EncodedCommand takes a script as UTF-16LE base64"),
     ("core/continuum-core/src/bin/continuum/core_service.rs", "PowerShell: a receipt's bytes are handed to a script as base64 text"),
     ("core/continuum-live/src/live/audio/stt/openai_realtime.rs", "OpenAI's realtime protocol: audio is base64 inside its JSON events"),
+    ("core/continuum-workspec/src/proof.rs", "the work spec's proof (CambrianTech/forge-alloy spec/formats.md): an entry's key and signature are base64url text"),
 ];
 
 /// Whether `repo` is an edge: a file named in [`EDGES`], or that file's own tests moved out beside it
