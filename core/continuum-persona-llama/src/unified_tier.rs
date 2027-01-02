@@ -22,6 +22,7 @@ use llama::{Batch, BindRefusal, ChatRefusal, Context, IoStep, LoraAdapter, Perso
 
 mod kv_home;
 mod kept;
+mod seal;
 mod visual;
 pub use visual::{Sight, SightError, SightStep, ViewInput};
 mod batch;
@@ -35,11 +36,12 @@ mod paging;
 mod sampling;
 pub use paging::{worth_a_row, Held};
 pub use gene_block::GeneBlock;
-pub use kv_home::{KvHome, LiveFiles};
+pub use kv_home::{KvCopied, KvHome, LiveFiles};
 pub use lesson::Learns;
 use graphs::{KeptGraphs, Resident};
 use kv_home::KvMemory;
-pub use kept::{HandedOver, KeptAt, KeptKey, KeptRefusal, KeptTake, Leaving, Lost, Restored, Seal, SealedName, TakenBack};
+pub use kept::{HandedOver, KeptAt, KeptKey, KeptRefusal, KeptTake, Leaving, Lost, Restored, SealedName, TakenBack};
+pub use seal::{KeptContent, KeptSeal, RowsDigest, Seal};
 pub use learn::LearnReply;
 
 
@@ -141,6 +143,13 @@ pub enum HandOverRefusal {
 }
 
 impl Blocks {
+    /// What taking her KV file over at this restore cost, where the filesystem makes no clones and it was copied:
+    /// for her restore's owner to report with her restore (bytes on the drive, time). `None` for a clone, for blocks
+    /// made here, and for storage that is no file of hers.
+    pub fn kv_copied(&self) -> Option<KvCopied> {
+        self.memory.copied()
+    }
+
     /// Room for one kept point of this stream, lent to be written in place (UNIFIED-PAGING "A kept point is a
     /// block"): `PersonaCheckpoint::take_into` writes her rows over `bytes_mut()`, and the caller commits it to the
     /// extent its ladder entry holds, or drops it when the take is refused, is stateless or lands off its end.
@@ -156,8 +165,8 @@ impl Blocks {
     }
 
     /// Her kept points back, after her blocks are restored from the same stop: the manifest's `kept`, each as its
-    /// extent where the stop recorded it. No row is read here; the ladder checks each point's digest
-    /// ([`Restored::sealed_by`]) with the header it read back and the basis it matched, before its first rewind.
+    /// extent where the stop recorded it. No row is read here; the ladder holds each point's claim
+    /// ([`Restored::claim`]) with the header it read back and the basis it matched, and proves it before its first rewind.
     pub fn restore_kept(&mut self, kept: &[KeptAt], from: &std::path::Path, generation: u64) -> TakenBack {
         self.kept.restored(kept, from, generation)
     }
@@ -466,16 +475,19 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
         let KvHome::Mapped(files) = &self.home else { return Err(refused(mind, "her KV file needs a mapped home on this node")) };
         // Rust drops locals in reverse declaration order. Keep the mapping alive on every
         // refusal, including a record that fails verification after its storage is attached.
-        let mut memory;
+        let memory;
         let mut native = PersonaBlocks::new(self.ctx, owner_of(mind)).ok_or_else(|| refused(mind, "this context's memory has no persona move"))?;
         let bytes = native.file_storage(self.ctx, record, generation).map_err(|e| self::native(mind, "the fork refused her storage layout", e))?;
-        let (mapped, at, len) = KvMemory::restored(mind, kv, files, bytes).map_err(|_| refused(mind, "her KV file is absent or not the length her storage maps"))?;
+        let (mapped, at, len) = KvMemory::restored(mind, kv, files, bytes).map_err(|why| match why {
+            kv_home::TakeoverRefusal::NoGrant { .. } => refused(mind, "the drive has no room for this core's copy of her KV file; the stop's stays as it is"),
+            kv_home::TakeoverRefusal::File(_) => refused(mind, "her KV file is absent or not the length her storage maps"),
+            kv_home::TakeoverRefusal::NoLinks => refused(mind, "this drive gives a file no second name"), // a KV file is copied, never read in place: not reached
+        })?;
         memory = mapped;
         // SAFETY: `memory` owns the mapping and is held in her `Blocks` after `native`, so it outlives the fork
         // blocks that view it; nothing but the fork writes it.
         unsafe { native.attach_storage(self.ctx, at, len) }.map_err(|refusal| self::native(mind, "the fork refused her KV file as her storage", refusal))?;
         native.read_file(record, generation).map_err(|e| self::native(mind, "the fork refused her record", e))?;
-        memory.adopt(mind, files).map_err(|_| refused(mind, "her KV file could not be moved into this core's directory"))?;
         let kept = self.kept_for(mind);
         Ok(Blocks { native, saved: Saved::Restored, sight: visual::Boundary::default(), memory, _resident: self.graphs.resident(), paging: continuum_blocks::Paging::default(), reached: 0, kept })
     }
