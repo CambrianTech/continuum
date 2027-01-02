@@ -58,10 +58,13 @@ function recipe(action) {
   return [...steps.slice(0, start), ...steps.slice(end)].join('\n');
 }
 
-// Paths the warm-up never reads: a change confined to them, with the same build and prune steps, builds
-// what its base builds. Everything else (the core, the lockfile, the setup action, the scripts the build
-// calls) may change what is built, so it is measured on both sides.
-const NOT_BUILT = [/^\.github\/workflows\//, /^\.github\/actions\/warm-cache\/action\.yml$/, /^tools\/scripts\/ci-cache-[a-z-]+\.(cjs|sh)$/, /^tools\/scripts\/tests\//, /^docs\//, /\.md$/];
+// The files the warm-up never reads, by name: the budget's own workflow, action, scripts and their tests.
+// No directory and no file kind is on it: crates include READMEs, files under docs/ and other workflows as
+// source (continuum-frame-graph's lib.rs, academy's gym.rs; Codex on #6809), so a place is never proof.
+// A test holds that no Rust source names one of these.
+const NOT_BUILT = [/^\.github\/workflows\/rust-warm-cache\.yml$/, /^\.github\/actions\/warm-cache\/action\.yml$/, /^tools\/scripts\/ci-cache-[a-z-]+\.(cjs|sh)$/, /^tools\/scripts\/tests\/ci-cache-[a-z-]+\.test\.cjs$/];
+// What a source file would have to contain to read one of them.
+const NOT_BUILT_NAMES = ['rust-warm-cache.yml', 'warm-cache/action.yml', 'ci-cache-'];
 
 // Whether the change builds exactly what its base builds: then two cold builds of it differ only by what
 // packing and build times leave in the bytes (two hosted builds of one tree never pack to the same byte:
@@ -96,4 +99,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { prefix, recipe, sameBuild, UnknownShape };
+module.exports = { prefix, recipe, sameBuild, UnknownShape, NOT_BUILT_NAMES };

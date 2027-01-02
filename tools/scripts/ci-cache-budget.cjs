@@ -49,24 +49,6 @@ function budget(caches, ref, saving = {}) {
   return { sizes, superseded, peak, evicted, lost, total, allowance: ALLOWANCE, fits: total <= ALLOWANCE && lost.length === 0 };
 }
 
-// The entries of the families named by `prefix` on `ref` that a newer entry of the same family has
-// replaced. A cache action that keys on a lockfile hash saves a new entry beside the old one at every
-// dependency change and deletes nothing: canary held two macos-arm64 build caches of 1.75 GB on
-// 2027-01-02, which is what pushed the Linux target cache out of the 10 GB.
-//
-// The listing is paginated while other jobs save and evict, so one entry can arrive on two pages: an
-// entry is its id, counted once, and a family's newest is an id, never an object (listed twice, the only
-// entry of a family was its own older copy and was named for deletion: Codex on #6809).
-function stale(caches, ref, prefix) {
-  const mine = new Map(caches.filter(cache => cache.ref === ref && family(cache.key).startsWith(prefix)).map(cache => [cache.id, cache]));
-  const newest = new Map();
-  for (const cache of mine.values()) {
-    const held = newest.get(family(cache.key));
-    if (!held || cache.created_at > held.created_at) newest.set(family(cache.key), cache);
-  }
-  return [...mine.values()].filter(cache => newest.get(family(cache.key)).id !== cache.id);
-}
-
 // A pull request's verdict: it is judged against its base on the same listing, each side saving its own
 // measured sizes under fresh keys. Where the base fits, the candidate must fit. Where the base already
 // fails (canary's caches exceeded the allowance on 2027-01-02 and every pull request that touched the
@@ -99,7 +81,7 @@ if (require.main === module) {
   const args = process.argv.slice(2);
   const option = name => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : undefined; };
   const ref = option('ref');
-  if (!ref) { console.error('usage: <the actions/caches listing of the repository, slurped> | ci-cache-budget.cjs --ref refs/heads/BRANCH [--unsaved KEY=BYTES]... [--superseded | --against-base [--base-unsaved KEY=BYTES]...] | --stale FAMILY_PREFIX'); process.exit(2); }
+  if (!ref) { console.error('usage: <the actions/caches listing of the repository, slurped> | ci-cache-budget.cjs --ref refs/heads/BRANCH [--unsaved KEY=BYTES]... [--superseded | --against-base [--base-unsaved KEY=BYTES]...]'); process.exit(2); }
   const sized = flag => measured(args.flatMap((arg, i) => (arg === flag ? [args[i + 1]] : [])));
   let extra;
   let base;
@@ -110,7 +92,6 @@ if (require.main === module) {
   }
   // The listing arrives paginated and slurped into one array; a single page is one object.
   const pages = [].concat(JSON.parse(require('node:fs').readFileSync(0, 'utf8')));
-  if (option('stale')) { for (const cache of stale(pages.flatMap(page => page.actions_caches), ref, option('stale'))) console.log(cache.id); process.exit(0); }
   const caches = pages.flatMap(page => page.actions_caches);
   const result = budget(caches, ref, extra);
   if (args.includes('--superseded')) { for (const cache of result.superseded) console.log(cache.id); process.exit(0); }
@@ -138,4 +119,4 @@ if (require.main === module) {
   process.exit(1);
 }
 
-module.exports = { ALLOWANCE, VERDICT, Unmeasured, family, budget, stale, against, measured };
+module.exports = { ALLOWANCE, VERDICT, Unmeasured, family, budget, against, measured };

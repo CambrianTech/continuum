@@ -155,8 +155,10 @@ jobs:
           done
           # Whether this change builds exactly what that base builds: nothing the build reads changed, and
           # the same build and prune steps.
+          # Renames are listed as a deletion and an addition: a source file moved into a place the build
+          # never opens still shows where it left.
           git show HEAD^1:.github/actions/warm-cache/action.yml > "$RUNNER_TEMP/base-action.yml"
-          same=$(git diff --name-only HEAD^1 HEAD | node tools/scripts/ci-cache-base-steps.cjs --same-build "$RUNNER_TEMP/base-action.yml" .github/actions/warm-cache/action.yml)
+          same=$(git diff --no-renames --name-only HEAD^1 HEAD | node tools/scripts/ci-cache-base-steps.cjs --same-build "$RUNNER_TEMP/base-action.yml" .github/actions/warm-cache/action.yml)
           echo "same=$same" | tee -a "$GITHUB_OUTPUT"
       - uses: ./.github/actions/warm-cache
         with:

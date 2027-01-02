@@ -2,7 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { prefix, recipe, sameBuild, UnknownShape } = require('../ci-cache-base-steps.cjs');
+const { prefix, recipe, sameBuild, UnknownShape, NOT_BUILT_NAMES } = require('../ci-cache-base-steps.cjs');
 
 const ACTION = fs.readFileSync(path.join(__dirname, '../../../.github/actions/warm-cache/action.yml'), 'utf8');
 const BUDGET = "    - name: The caches fit the repository's allowance together";
@@ -34,13 +34,40 @@ test('an action of another shape is refused, never measured', () => {
 // budget's own files measured twice and failed on packing noise (job 164933581520).
 test('a change builds what its base builds only when nothing the build reads changed', () => {
   const renamed = ACTION.replace('name: ${{ inputs.evidence-name }}', 'name: warm-cache-build-evidence');
-  const budgetOnly = ['.github/workflows/core-binaries.yml', '.github/actions/warm-cache/action.yml', 'tools/scripts/ci-cache-budget.cjs', 'tools/scripts/ci-cache-measure.sh', 'tools/scripts/tests/ci-cache-budget.test.cjs'];
+  const budgetOnly = ['.github/workflows/rust-warm-cache.yml', '.github/actions/warm-cache/action.yml', 'tools/scripts/ci-cache-budget.cjs', 'tools/scripts/ci-cache-measure.sh', 'tools/scripts/tests/ci-cache-budget.test.cjs'];
   assert.equal(recipe(renamed), recipe(ACTION), "the evidence upload's name is not part of what is built");
   assert.equal(sameBuild(budgetOnly, renamed, ACTION), true);
   assert.equal(sameBuild([...budgetOnly, 'core/llama/build.rs'], renamed, ACTION), false, 'a core file');
   assert.equal(sameBuild([...budgetOnly, 'core/Cargo.lock'], renamed, ACTION), false, 'the lockfile');
+  assert.equal(sameBuild([...budgetOnly, 'core/continuum-frame-graph/README.md'], renamed, ACTION), false, 'a README a crate includes is source');
+  assert.equal(sameBuild([...budgetOnly, 'README.md'], renamed, ACTION), false, 'no file kind is exempt');
+  assert.equal(sameBuild([...budgetOnly, 'docs/genome/hard-rs.jsonl'], renamed, ACTION), false, 'a file under docs a crate includes');
+  assert.equal(sameBuild([...budgetOnly, '.github/workflows/core-binaries.yml'], renamed, ACTION), false, 'a workflow a test includes');
+  assert.equal(sameBuild([...budgetOnly, 'tools/scripts/tests/ci-change-scope.test.cjs'], renamed, ACTION), false, "another script's test");
   assert.equal(sameBuild([...budgetOnly, '.github/actions/rust-ci-setup/action.yml'], renamed, ACTION), false, 'the setup the build runs in');
   assert.equal(sameBuild([...budgetOnly, 'tools/scripts/ci-change-scope.cjs'], renamed, ACTION), false, 'the list of what is built');
   assert.equal(sameBuild(budgetOnly, renamed, ACTION.replace('prune-test-executables warm.jsonl', 'prune-test-executables warm.jsonl --more')), false, 'another prune');
   assert.equal(sameBuild(budgetOnly, 'not an action', ACTION), false, 'an unknown shape is not the same');
+});
+
+// what this catches: a crate that starts to include one of the files sameBuild says the build never
+// reads (as crates include READMEs, docs and other workflows today): the one payload would then be
+// counted for a change that builds something else.
+test('no Rust source includes, and no build script names, a file the build is said never to read', () => {
+  const core = path.join(__dirname, '../../../core');
+  const naming = [];
+  const walk = dir => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === 'target' || entry.name === 'vendor' || entry.name.startsWith('.')) continue;
+      const at = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(at);
+      else if (entry.name.endsWith('.rs')) {
+        // a build script reads files by path at build time; any other source only through an include macro
+        const reads = line => NOT_BUILT_NAMES.some(name => line.includes(name)) && (entry.name === 'build.rs' || /\binclude(_str|_bytes)?!/.test(line));
+        if (fs.readFileSync(at, 'utf8').split('\n').some(reads)) naming.push(path.relative(core, at));
+      }
+    }
+  };
+  walk(core);
+  assert.deepEqual(naming, []);
 });
