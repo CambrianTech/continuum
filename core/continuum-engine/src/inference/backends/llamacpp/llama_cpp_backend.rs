@@ -124,6 +124,7 @@ impl LlamaCppBackend {
             held_views: Arc::default(),
             turn_blocks: OnceLock::new(),
             chat: OnceLock::new(),
+            declared: Default::default(),
             model: Arc::new(model),
             config,
             model_id,
@@ -400,11 +401,24 @@ impl LlamaCppBackend {
         Ok(templates.lock().unwrap_or_else(std::sync::PoisonError::into_inner)) // unwrap_or_else: a poisoned render lock guards immutable templates
     }
 
-    /// What this model's chat template writes to declare `tools` (a JSON array of OpenAI tools): the form a verb
-    /// outside her opening list is said in (`llama::ChatTemplates::declares`). `None` when the template gives no
-    /// one clean answer.
-    pub fn declares_tools(&self, tools: &str, fallback_template: impl FnOnce() -> Option<String>) -> Result<Option<String>, llama::ChatRefusal> {
-        self.chat_templates(fallback_template)?.declares(tools)
+    /// What this model's chat template writes to declare `tools`: the form a verb outside her opening list is
+    /// said in (`llama::ChatTemplates::declares`). `None` when the template gives no one clean answer, and when
+    /// it refuses the render. An answer is kept while this model is loaded (`declared`); a refusal is not, so
+    /// it is asked again. The template is asked with no lock of the kept answers held.
+    pub fn declares_tools(&self, tools: &[crate::ai::types::NativeToolSpec]) -> Option<Arc<str>> {
+        if tools.is_empty() {
+            return None;
+        }
+        let asked = serde_json::Value::Array(crate::inference::request_body::openai_tools(tools)).to_string(); // cold: once per act that carries tail verbs, a few hundred bytes
+        if let Some(known) = self.declared.known(&asked) {
+            return known;
+        }
+        let registry_template = || crate::model_registry::try_global().and_then(|reg| reg.model(&self.model_id)).and_then(|m| m.chat_template.as_deref().map(str::to_owned)); // cold: only at the templates' one-time init
+        // A template that refuses this stub render refuses her turn's render too, where the turn fails and
+        // says why (`render_chat_turn`): here it is "no declaration" for this act only.
+        let said = self.chat_templates(registry_template).and_then(|templates| templates.declares(&asked)).ok()?.map(Arc::<str>::from); // ok: the refusal is her turn's render's to report
+        self.declared.keep(&asked, said.as_ref());
+        said
     }
 
     /// Her turn's sampler on this model: from `render` when her turn has one (its tool grammar,

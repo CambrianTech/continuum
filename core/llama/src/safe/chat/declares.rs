@@ -17,13 +17,18 @@ const ASK: &str = "\u{E003}";
 
 impl ChatTemplates {
     /// The text this template adds to a prompt for `tools` (a JSON array of OpenAI tools), without the wrapper of the
-    /// message it puts it in. `None` when the template's answer is not one clean run of text: the tools change the
-    /// prompt in more than one place, add nothing, or what they add holds a piece of the template's message framing.
+    /// message it puts it in. `None` when the template's answer is not one clean run of text: the same conversation
+    /// renders differently twice, the tools change the prompt in more than one place, add nothing, or what they add
+    /// holds a piece of the template's message framing.
     pub fn declares(&self, tools: &str) -> Result<Option<String>, ChatRefusal> {
         let stub = format!(r#"{{"role":"system","content":"{SYSTEM}"}},{{"role":"user","content":"{ASK}"}}"#);
-        let plain = self.render(&format!(r#"{{"messages":[{stub}]}}"#), ReasoningFormat::Auto)?;
+        let plain = format!(r#"{{"messages":[{stub}]}}"#);
+        let (first, again) = (self.render(&plain, ReasoningFormat::Auto)?, self.render(&plain, ReasoningFormat::Auto)?);
+        if first.prompt() != again.prompt() {
+            return Ok(None); // a template that writes a clock or a drawn id: its difference is not its tools
+        }
         let tooled = self.render(&format!(r#"{{"messages":[{stub}],"tools":{tools}}}"#), ReasoningFormat::Auto)?;
-        Ok(added(plain.prompt(), tooled.prompt()))
+        Ok(added(first.prompt(), tooled.prompt()))
     }
 }
 
@@ -55,8 +60,25 @@ fn added(without: &str, with: &str) -> Option<String> {
         None => run,
     };
     let body = body.trim();
-    let mut framing = [open, close, after].into_iter().flat_map(str::lines).map(str::trim).filter(|piece| !piece.is_empty());
-    (!body.is_empty() && !body.contains(SYSTEM) && !body.contains(ASK) && !framing.any(|piece| body.contains(piece))).then(|| body.to_owned())
+    let framing = [open, close, after];
+    let mut lines = framing.into_iter().flat_map(str::lines).map(str::trim).filter(|piece| !piece.is_empty());
+    let framed = lines.any(|piece| body.contains(piece)) || framing.into_iter().flat_map(markers).any(|marker| body.contains(marker));
+    (!body.is_empty() && !body.contains(SYSTEM) && !body.contains(ASK) && !framed).then(|| body.to_owned())
+}
+
+/// The delimiters in a piece of message framing: each bracketed run with no space in it (`<|im_start|>`, `</s>`,
+/// `[INST]`). A role name beside one (`<|im_start|>system`) is a word a declaration may use; the delimiter is not.
+fn markers(framing: &str) -> impl Iterator<Item = &str> {
+    framing.char_indices().filter_map(move |(at, open)| {
+        let close = match open {
+            '<' => '>',
+            '[' => ']',
+            _ => return None,
+        };
+        let rest = &framing[at..];
+        let end = rest.find(|c: char| c == close || c.is_whitespace() || (c == open && !rest.starts_with(c)))?;
+        rest[end..].starts_with(close).then(|| &rest[..end + close.len_utf8()]).filter(|marker| marker.len() > 2)
+    })
 }
 
 #[cfg(test)]
@@ -80,5 +102,11 @@ mod tests {
         assert_eq!(added(&plain, &plain), None, "nothing added");
         let framed = format!("<s>tools\nkey</s>\n<s>user\nmore</s>\n{plain}");
         assert_eq!(added(&plain, &framed), None, "the run holds a piece of the framing");
+        // a role delimiter alone, on no line of its own: no whole framing line is in the run, the delimiter is
+        let role = |system: &str, ask: &str| format!("<|im_start|>system\n{system}<|im_end|>\n<|im_start|>user\n{ask}<|im_end|>\n<|im_start|>assistant\n");
+        let delimited = role(&format!("# Tools for the user <|im_start|> key\n\n{SYSTEM}"), ASK);
+        assert_eq!(added(&role(SYSTEM, ASK), &delimited), None, "a standalone role delimiter");
+        let worded = role(&format!("# Tools to assist the user and system\n<tools>\nkey\n</tools>\n\n{SYSTEM}"), ASK);
+        assert_eq!(added(&role(SYSTEM, ASK), &worded).as_deref(), Some("# Tools to assist the user and system\n<tools>\nkey\n</tools>"), "role words and its own tags are the declaration's to use");
     }
 }
