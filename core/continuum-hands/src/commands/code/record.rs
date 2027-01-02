@@ -26,7 +26,9 @@ use crate::code::path_security::{PathSecurity, PathSecurityError};
 use crate::modules::code::CodeState;
 use crate::sdk_codegen::{Category, CommandError, NextCall, NextMoves, NoMove, Refusal, RefusalCause, VerbRef};
 
-const APPEND: VerbRef<CodeRecordAppend> = VerbRef::in_hands();
+/// The verb a refusal offers: reading the record shows which run it is. This command is found through help and
+/// is not in her standing tools, so a refusal never names it.
+const READ: VerbRef<crate::modules::code_commands::CodeRead> = VerbRef::in_hands();
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
 #[ts(export, export_to = "../../../protocol/typescript/code/RecordAppendParams.ts")]
@@ -83,9 +85,10 @@ impl RefusalCause for NotAppended {
 /// signed by its writers and no call of hers repairs it; one she is not admitted to waits on its keeper's vouch.
 fn refused(cause: NotAppended, asked: RecordAppendParams) -> CommandError {
     let next = match &cause {
-        NotAppended::Refused(AppendRefusal::OtherRun { record }) => {
-            let named = RecordAppendParams { run: record.clone(), ..asked }; // cold: a refusal being written
-            match NextCall::new(APPEND, &named, "the record is this run: append to it by its own name, if this entry belongs to it") {
+        // the refusal's own words name the run the record is; her next step is to look at the record
+        NotAppended::Refused(AppendRefusal::OtherRun { .. }) => {
+            let first = crate::modules::code_commands::CodeReadParams { file_path: asked.record, start_line: Some(1), end_line: Some(1) };
+            match NextCall::new(READ, &first, "the record's first entry names the run it is: check this entry belongs there") {
                 Ok(call) => NextMoves::call(call),
                 Err(unwritable) => return CommandError::Internal(unwritable.to_string()), // cold: a refusal being written
             }
@@ -102,7 +105,7 @@ crate::action_command! {
     pub struct CodeRecordAppend { state: Arc<CodeState> }
     name: "code/record/append",
     access: AiSafe,
-    native: true, // the refusal below names this verb again (its VerbRef), so it must be in her hands
+    native: false, // found through help when a run asks for it; never in her standing tools (Codex on #6806)
     disclosure: OnDemand,
     params: RecordAppendParams,
     output: RecordAppendResult,
